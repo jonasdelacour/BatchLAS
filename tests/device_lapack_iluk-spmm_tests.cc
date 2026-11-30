@@ -61,7 +61,7 @@ template <class Scalar> std::vector<Scalar> batched(int per_item, std::uint64_t 
     return h;
 }
 
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 
 // The test's queue and device buffers; no queue when no SYCL device is visible (the fixture skips).
 struct Dev {

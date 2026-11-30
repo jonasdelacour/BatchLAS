@@ -79,10 +79,7 @@ std::vector<Scalar> batched(int per_item, std::uint64_t seed) {
     return batched<Scalar>(per_item, seed, [](Scalar*, int) {});
 }
 
-template <class T>
-bool same_bits(const T& a, const T& b) {
-    return std::memcmp(&a, &b, sizeof(T)) == 0;
-}
+using test_utils::same_bits;
 template <class T>
 int twin_diffs(const std::vector<T>& h, std::size_t per_item) {
     int d = 0;

@@ -60,7 +60,7 @@ template <class Real> std::vector<Real> batched(int n, int inc, std::uint64_t se
         for (int i = 0; i < n; ++i) h[(std::size_t(b) * n + i) * inc] = uval<Real>(seed + std::uint64_t(b % kPeriod) * 1000003u + i);
     return h;
 }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class Real> double rel(Real got, long double ref, long double scale) {
     const long double d = std::fabs((long double)got - ref);
     if (std::isnan(d)) return std::numeric_limits<double>::infinity();

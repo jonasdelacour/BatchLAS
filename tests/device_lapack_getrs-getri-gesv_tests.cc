@@ -68,7 +68,7 @@ template <class T, class Make> std::vector<T> batched(int per_item, Make make, i
     return h;
 }
 
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 
 // Items whose bits differ from their representative's.
 template <class T> int twin_diffs(const std::vector<T>& h, int per_item, int items = kBatch) {

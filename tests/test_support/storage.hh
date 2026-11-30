@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <tests/test_utils.hh>
 #include <tests/usm_bulk_copy.hh>
 
 #include <algorithm>
@@ -32,10 +33,7 @@ struct Config {
 
 inline const char* uplo_name(batchlas::Uplo u) { return u == batchlas::Uplo::Lower ? "L" : "U"; }
 
-template <typename T>
-bool same_bits(const T& a, const T& b) {
-    return std::memcmp(&a, &b, sizeof(T)) == 0;
-}
+using test_utils::same_bits;
 
 /// The one poison: in range, large and finite (a kernel consumes it rather than discarding it),
 /// with a nonzero imaginary part for complex Scalar.

@@ -2,7 +2,9 @@
 #pragma once
 #include <batchlas/backend_config.h>
 #include <cstdint>
+#include <cstring>
 #include <tuple>
+#include <vector>
 #include <gtest/gtest.h>
 #include <batchlas/blas/enums.hh>
 #include <batchlas/error.hh>
@@ -424,6 +426,15 @@ protected:
         }
     }
 };
+
+// Bit-exact equality of the object representation: a NaN equals its own bits, -0 is not +0.
+template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+// Elements of x and y whose bits differ, plus one when the sizes differ.
+template <class T> int bitdiff(const std::vector<T>& x, const std::vector<T>& y) {
+    int k = 0;
+    for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) k += !same_bits(x[i], y[i]);
+    return k + static_cast<int>(x.size() != y.size());
+}
 
 }  // namespace test_utils
 

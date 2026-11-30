@@ -70,7 +70,7 @@ template <class Scalar, class Fix> std::vector<Scalar> batched(int per_item, std
     return h;
 }
 
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 
 struct Dev {
     Queue ctx{Device::default_device()};

@@ -70,10 +70,6 @@ overloaded(F...) -> overloaded<F...>;
 constexpr Transpose kN = Transpose::NoTrans, kT = Transpose::Trans, kC = Transpose::ConjTrans;
 const Transpose kForms[] = {kN, kT, kC};
 
-template <typename Scalar>
-bool same_bits(Scalar a, Scalar b) {
-    return std::memcmp(&a, &b, sizeof(Scalar)) == 0;
-}
 const char* tw(Transpose t) { return t == kN ? "N" : (t == kT ? "T" : "C"); }
 
 // ---- the oracle: the compiled kernels as the pre-P3.4 KernelVariant enum named them ----

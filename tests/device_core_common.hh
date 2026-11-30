@@ -45,7 +45,7 @@ template <class Scalar> std::vector<Scalar> vals(std::size_t n, std::uint64_t se
     for (std::size_t i = 0; i < n; ++i) v[i] = val<Scalar>(seed * 1000003u + i);
     return v;
 }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 
 struct Dev {
     std::optional<Queue> ctx = test_utils::sycl_device_visible() ? std::optional<Queue>(std::in_place, Device::default_device())

@@ -88,7 +88,7 @@ template <class V> V conj_h(V v) {
     if constexpr (std::is_arithmetic_v<V>) return v;
     else return std::conj(v);
 }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 bool in_tri(Uplo ul, int i, int j) { return ul == Uplo::Lower ? i >= j : i <= j; }
 
 // One problem: A and B with ld, batch stride and poison as the header says; kPeriod representatives

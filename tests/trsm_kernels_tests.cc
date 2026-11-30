@@ -55,7 +55,7 @@ template <class Scalar> Scalar val(std::uint64_t i) {
     else return uval<Scalar>(i);
 }
 template <class Scalar> Scalar nan_of() { return Scalar(std::numeric_limits<real_of<Scalar>>::quiet_NaN()); }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 
 template <class Scalar> using LD = std::conditional_t<is_cplx<Scalar>, std::complex<long double>, long double>;
 template <class Scalar> LD<Scalar> conj_h(LD<Scalar> v) {

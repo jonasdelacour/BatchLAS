@@ -77,7 +77,7 @@ template <class Scalar, class Fix> std::vector<Scalar> batched(int per_item, std
     return h;
 }
 
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 
 // Items whose block of `per` values differs from its representative's.
 template <class T> int twin_diffs(const std::vector<T>& got, std::size_t per) {

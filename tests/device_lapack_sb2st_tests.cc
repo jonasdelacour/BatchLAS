@@ -62,11 +62,7 @@ template <class Scalar> Scalar val(std::uint64_t i) {
 }
 template <class Scalar> Scalar poison() { return Scalar(std::numeric_limits<real_of<Scalar>>::quiet_NaN()); }
 
-template <class V> int bitdiff(const std::vector<V>& a, const std::vector<V>& b) {
-    int d = 0;
-    for (std::size_t i = 0; i < a.size(); ++i) d += std::memcmp(&a[i], &b[i], sizeof(V)) != 0;
-    return d + static_cast<int>(a.size() != b.size());
-}
+using test_utils::bitdiff;
 template <class V> int bitdiff_vs_rep(const std::vector<V>& got, int per_item) {
     int d = 0;
     for (int b = kPeriod; b < kBatch; ++b)

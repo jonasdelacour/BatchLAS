@@ -170,11 +170,7 @@ public:
 using RealTypes = ::testing::Types<float, double>;
 TYPED_TEST_SUITE(DeviceApiSteqrTest, RealTypes);
 
-template <class T> int bitdiff(const std::vector<T>& x, const std::vector<T>& y) {
-    int k = 0;
-    for (std::size_t i = 0; i < x.size() && i < y.size(); ++i) k += !same_bits(x[i], y[i]);
-    return k + static_cast<int>(x.size() != y.size());
-}
+using test_utils::bitdiff;
 
 template <class Real, JobType J, class TF> void bit_identity(TF& t) {
     for (const Case& c : kCases) {

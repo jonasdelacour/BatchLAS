@@ -53,10 +53,7 @@ Scalar conj_of(Scalar x) {
     if constexpr (kComplex<Scalar>) return std::conj(x);
     else return x;
 }
-template <typename T>
-bool same_bits(const T& a, const T& b) {
-    return std::memcmp(&a, &b, sizeof(T)) == 0;
-}
+using test_utils::same_bits;
 
 struct Spec {
     Side side = Side::Left;

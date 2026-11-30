@@ -65,7 +65,7 @@ std::uint64_t mix(std::uint64_t x) {
     return x ^ (x >> 31);
 }
 double uval(std::uint64_t i) { return static_cast<double>(mix(i) >> 11) * 0x1.0p-53 * 2.0 - 1.0; }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class Real> Real poison() { return std::numeric_limits<Real>::max() / Real(4); }  // large and finite
 
 // Representative r of order n: 0 the 1-D Laplacian (2, -1); 1 graded (d_i and e_i fall by 10
