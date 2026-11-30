@@ -28,14 +28,8 @@ using namespace batchlas;
 template <class Scalar> using real_of = typename device::Arith<Scalar>::real_t;
 template <class Scalar> constexpr bool is_cplx = device::Arith<Scalar>::is_complex;
 
-inline std::uint64_t mix(std::uint64_t x) {
-    x += 0x9e3779b97f4a7c15ull;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
-    return x ^ (x >> 31);
-}
-// Uniform in [-1, 1): seeded, reproducible, independent of the op under test.
-template <class Real> Real uval(std::uint64_t i) { return static_cast<Real>(static_cast<double>(mix(i) >> 11) * 0x1.0p-53 * 2.0 - 1.0); }
+using test_utils::mix;
+using test_utils::uval;
 template <class Scalar> Scalar val(std::uint64_t i) {
     if constexpr (is_cplx<Scalar>) return Scalar(uval<real_of<Scalar>>(2 * i), uval<real_of<Scalar>>(2 * i + 1));
     else return uval<Scalar>(i);
