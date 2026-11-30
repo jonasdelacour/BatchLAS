@@ -19,6 +19,7 @@
 #include <batchlas/verify/tolerance.hh>
 #include <tests/shipped_table_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
+#include <tests/test_support/inputs.hh>
 #include <tests/test_support/storage.hh>
 
 #include <src/ops/potrf/potrf_native.hh>
@@ -56,26 +57,12 @@ constexpr bool kCx = test_utils::is_complex<Scalar>::value;
 
 using test_support::same_bits;
 
-// Hermitian and strictly diagonally dominant, so PD with condition number below 8. Every
-// off-diagonal entry has a nonzero imaginary part. O(n^2), so the wide tiers' ceilings stay
-// affordable on the host.
+// test_support::host_hpd from a generator seeded per item; O(n^2), so the wide tiers'
+// ceilings stay affordable on the host.
 template <typename Scalar>
 std::vector<Scalar> make_hpd(int n, unsigned seed) {
-    using R = RealOf<Scalar>;
     std::mt19937 gen(seed);
-    std::uniform_real_distribution<R> d(R(0.1), R(1));
-    std::vector<Scalar> A(static_cast<size_t>(n) * n);
-    for (int j = 0; j < n; ++j) {
-        A[j + static_cast<size_t>(j) * n] = MatrixView<Scalar, MatrixFormat::Dense>::make(R(2.5) + R(0.5) * d(gen),
-                                                                                          R(0));
-        for (int i = j + 1; i < n; ++i) {
-            const auto x = gen() & 1 ? d(gen) : -d(gen);
-            const Scalar v = MatrixView<Scalar, MatrixFormat::Dense>::make(x / R(n), d(gen) / R(n));
-            A[i + static_cast<size_t>(j) * n] = v;
-            A[j + static_cast<size_t>(i) * n] = MatrixView<Scalar, MatrixFormat::Dense>::make(double(std::real(v)), -double(std::imag(v)));
-        }
-    }
-    return A;
+    return test_support::host_hpd<Scalar>(n, gen);
 }
 
 // One batch at a padded ld and a stride that is not ld*n. Everything outside the factored
