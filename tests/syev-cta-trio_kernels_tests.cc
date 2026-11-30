@@ -61,8 +61,7 @@ template <class Scalar> Scalar val(std::uint64_t i) {
 // Element i of item b: item b repeats representative b % kPeriod.
 template <class Scalar> Scalar item_val(std::uint64_t seed, int b, int i) { return val<Scalar>(seed + std::uint64_t(b % kPeriod) * 1000003u + i); }
 template <class Scalar> Scalar nan_v() { return Scalar(std::numeric_limits<real_of<Scalar>>::quiet_NaN()); }
-template <class Scalar> bool same_bits(const Scalar& a,
-                                       const Scalar& b) { return std::memcmp(&a, &b, sizeof(Scalar)) == 0; }
+using test_utils::same_bits;
 
 template <class Scalar> using LD = std::conditional_t<is_cplx<Scalar>, std::complex<long double>, long double>;
 template <class Scalar> LD<Scalar> wide(Scalar v) { return LD<Scalar>(v); }

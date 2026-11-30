@@ -67,8 +67,7 @@ template <class Scalar> std::vector<Scalar> batched(int per_item, std::uint64_t 
         std::copy_n(h.data() + std::size_t(b % kPeriod) * per_item, per_item, h.data() + std::size_t(b) * per_item);
     return h;
 }
-template <class Scalar> bool same_bits(const Scalar& a,
-                                       const Scalar& b) { return std::memcmp(&a, &b, sizeof(Scalar)) == 0; }
+using test_utils::same_bits;
 template <class Scalar> Dv<Scalar> to_dev(Scalar v) {
     Dv<Scalar> d;
     std::memcpy(&d, &v, sizeof(Scalar));

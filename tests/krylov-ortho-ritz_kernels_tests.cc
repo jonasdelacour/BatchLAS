@@ -56,7 +56,7 @@ template <class Scalar> std::vector<Scalar> batched(int batch, int per_item, std
     return h;
 }
 
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class Scalar> Scalar poison() { return Scalar(static_cast<real_of<Scalar>>(kPoison)); }
 
 // Items whose results differ from their representative's.

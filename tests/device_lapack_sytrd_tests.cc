@@ -149,11 +149,7 @@ public:
 using Types = ::testing::Types<float, double, std::complex<float>, std::complex<double>>;
 TYPED_TEST_SUITE(DeviceApiSytrdTest, Types);
 
-template <class T> int bitdiff(const std::vector<T>& x, const std::vector<T>& y) {
-    int k = 0;
-    for (std::size_t i = 0; i < x.size(); ++i) k += !same_bits(x[i], y[i]);
-    return k + static_cast<int>(x.size() != y.size());
-}
+using test_utils::bitdiff;
 template <class T> int period_diff(const std::vector<T>& g, std::size_t per) {
     int k = 0;
     for (std::size_t b = kPeriod; b < std::size_t(kBatch); ++b)

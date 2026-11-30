@@ -75,7 +75,7 @@ template <class Scalar> std::vector<Scalar> batched(int per_item, std::uint64_t 
     return batched<Scalar>(per_item, seed, [](Scalar*) {});
 }
 
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 
 // Items whose per_item block differs bitwise from its representative's (skip: items left out).
 template <class T> int items_differing(const std::vector<T>& got, int per_item, const std::vector<int>& skip = {}) {

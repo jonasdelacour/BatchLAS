@@ -62,7 +62,7 @@ template <class Scalar> std::vector<Scalar> batched(int per_item, std::uint64_t 
         std::copy_n(h.data() + std::size_t(b % kPeriod) * per_item, per_item, h.data() + std::size_t(b) * per_item);
     return h;
 }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class Scalar> Scalar nan_of() { return Scalar(std::numeric_limits<real_of<Scalar>>::quiet_NaN()); }
 
 // The test's queue and device buffers; no queue when no SYCL device is visible (the fixture skips).

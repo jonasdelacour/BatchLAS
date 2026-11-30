@@ -51,7 +51,7 @@ template <class Scalar> Scalar val(std::uint64_t i) {
     if constexpr (is_cplx<Scalar>) return Scalar(uval<real_of<Scalar>>(2 * i), uval<real_of<Scalar>>(2 * i + 1));
     else return uval<Scalar>(i);
 }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class Scalar> Scalar nan_of() { return Scalar(std::numeric_limits<real_of<Scalar>>::quiet_NaN()); }
 // Finite poison: a read of it moves the result far past any tolerance without a NaN.
 template <class Scalar> Scalar poison_of() {

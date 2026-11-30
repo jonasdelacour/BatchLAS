@@ -66,7 +66,7 @@ template <class Scalar> std::vector<Scalar> batched(int per_item, std::uint64_t 
     return batched<Scalar>(per_item, seed, [](Scalar*, int) {});
 }
 
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class T> int bitdiff_vs_rep(const std::vector<T>& got, int per_item) {
     int d = 0;
     for (int b = kPeriod; b < kBatch; ++b)

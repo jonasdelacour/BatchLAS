@@ -49,7 +49,7 @@ template <class Scalar> std::vector<Scalar> filled(std::size_t n, std::uint64_t 
     for (std::size_t i = 0; i < n; ++i) h[i] = val<Scalar>(seed * 1000003u + i);
     return h;
 }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class Scalar> bool is_nan(const Scalar& v) { return std::isnan(std::abs(v)); }
 
 struct Dev {

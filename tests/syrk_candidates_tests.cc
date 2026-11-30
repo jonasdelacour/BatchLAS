@@ -51,10 +51,7 @@ using Pin = select::ScopedPin<C>;
 template <typename Real>
 using MVof = MatrixView<Real, MatrixFormat::Dense>;
 
-template <typename T>
-bool same_bits(T a, T b) {
-    return std::memcmp(&a, &b, sizeof(T)) == 0;
-}
+using test_utils::same_bits;
 
 const char* uplo_s(Uplo u) { return u == Uplo::Lower ? "L" : "U"; }
 const char* trans_s(Transpose t) { return t == Transpose::NoTrans ? "N" : (t == Transpose::Trans ? "T" : "C"); }

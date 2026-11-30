@@ -46,7 +46,7 @@ template <class Scalar> Scalar val(std::uint64_t i) {
     else return uval<Scalar>(i);
 }
 template <class Scalar> Scalar nan_v() { return Scalar(std::numeric_limits<real_of<Scalar>>::quiet_NaN()); }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class Scalar> bool is_nan(const Scalar& v) { return std::isnan(std::real(v)); }
 
 // kPeriod representatives copied to every item (b from b % kPeriod).

@@ -55,7 +55,7 @@ template <class Scalar> std::vector<Scalar> batched(int per_item, std::uint64_t 
 }
 template <class Scalar> Scalar nan_v() { return Scalar(std::numeric_limits<real_of<Scalar>>::quiet_NaN()); }
 template <class Scalar> std::vector<Scalar> poisoned(std::size_t n) { return std::vector<Scalar>(n, nan_v<Scalar>()); }
-template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+using test_utils::same_bits;
 template <class Scalar> bool is_nan(const Scalar& v) {
     if constexpr (is_cplx<Scalar>) return std::isnan(v.real());
     else return std::isnan(v);
