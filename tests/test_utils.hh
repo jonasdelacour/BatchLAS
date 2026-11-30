@@ -324,9 +324,9 @@ inline std::int64_t expected_grid_yz(std::string_view device_family) {
 
 // Utility traits and helper functions
 template <typename T>
-struct is_complex : std::false_type {};
-template <typename Real>
-struct is_complex<std::complex<Real>> : std::true_type {};
+using is_complex = batchlas::is_std_complex<T>;
+static_assert(is_complex<std::complex<float>>::value && is_complex<std::complex<double>>::value);
+static_assert(!is_complex<float>::value && !is_complex<double>::value);
 
 template <typename Scalar>
 inline void expect_near(const Scalar& a, const Scalar& b, typename batchlas::base_type<Scalar>::type tol) {

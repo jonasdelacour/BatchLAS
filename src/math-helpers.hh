@@ -18,13 +18,9 @@ template <typename Scalar>
 using base_float_t = typename base_type<Scalar>::type;
 
 template <typename T>
-struct is_complex : std::false_type {};
-
-template <>
-struct is_complex<std::complex<float>> : std::true_type {};
-
-template <>
-struct is_complex<std::complex<double>> : std::true_type {};
+using is_complex = ::batchlas::is_std_complex<T>;
+static_assert(is_complex<std::complex<float>>::value && is_complex<std::complex<double>>::value);
+static_assert(!is_complex<float>::value && !is_complex<double>::value);
 
 template <typename Scalar>
 inline constexpr base_float_t<Scalar> abs(const Scalar& value) {
