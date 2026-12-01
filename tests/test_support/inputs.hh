@@ -13,7 +13,10 @@
 #include <cstdint>
 
 #include <cmath>
+#include <complex>
+#include <random>
 #include <type_traits>
+#include <vector>
 
 namespace test_support {
 
@@ -42,6 +45,26 @@ batchlas::Matrix<Scalar> hpd(batchlas::Queue& q, int n, int batch, double cond, 
     else (void)m.view().fill_random_spd(q, seed);
     q.wait();
     return m;
+}
+
+/// One n x n Hermitian, strictly diagonally dominant item on the host (condition number below 8),
+/// column-major; every off-diagonal entry has a nonzero imaginary part. O(n^2) draws from `gen`.
+template <typename Scalar>
+std::vector<Scalar> host_hpd(int n, std::mt19937& gen) {
+    using R = batchlas::float_t<Scalar>;
+    using MV = batchlas::MatrixView<Scalar, batchlas::MatrixFormat::Dense>;
+    std::uniform_real_distribution<R> d(R(0.1), R(1));
+    std::vector<Scalar> A(static_cast<std::size_t>(n) * n);
+    for (int j = 0; j < n; ++j) {
+        A[j + static_cast<std::size_t>(j) * n] = MV::make(R(2.5) + R(0.5) * d(gen), R(0));
+        for (int i = j + 1; i < n; ++i) {
+            const auto x = gen() & 1 ? d(gen) : -d(gen);
+            const Scalar v = MV::make(x / R(n), d(gen) / R(n));
+            A[i + static_cast<std::size_t>(j) * n] = v;
+            A[j + static_cast<std::size_t>(i) * n] = MV::make(double(std::real(v)), -double(std::imag(v)));
+        }
+    }
+    return A;
 }
 
 /// The Cholesky factor of a's uplo triangle in place, through the public potrf (info per item); false: no route.
