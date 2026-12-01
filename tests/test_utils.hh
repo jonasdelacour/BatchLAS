@@ -20,6 +20,16 @@
 
 namespace test_utils {
 
+// SplitMix64: the seeded, reproducible hash test data is drawn from, independent of the op under test.
+inline std::uint64_t mix(std::uint64_t x) {
+    x += 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return x ^ (x >> 31);
+}
+// Uniform in [-1, 1) from mix(i); uval(i) is the double draw.
+template <class Real = double> Real uval(std::uint64_t i) { return static_cast<Real>(static_cast<double>(mix(i) >> 11) * 0x1.0p-53 * 2.0 - 1.0); }
+
 // acpp without BATCHLAS_ACPP_SLM_OPTIN launches at most 48 KiB of local memory per work-group
 // (no CUDA opt-in), so every capacity read from the device budget is smaller than the 99 KiB
 // that tests, hole rows and shipped tables were written against. Tests whose premise needs the

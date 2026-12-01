@@ -893,12 +893,7 @@ TYPED_TEST(StedcTest, GradedSubnormalLeavesConverge) {
     using T = typename TestFixture::ScalarType;
     using Real = typename base_type<T>::type;
     const int n = 300, batch = 2;
-    const auto unit = [](std::uint64_t i) {  // splitmix64, as the device test's uval
-        std::uint64_t x = i + 0x9e3779b97f4a7c15ull;
-        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
-        x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
-        return static_cast<double>((x ^ (x >> 31)) >> 11) * 0x1.0p-53 * 2.0 - 1.0;
-    };
+    const auto unit = [](std::uint64_t i) { return test_utils::uval(i); };  // as the device test's uval
     std::vector<std::vector<double>> hd(batch, std::vector<double>(n)), he(batch, std::vector<double>(n - 1));
     for (int i = 0; i < n; ++i) hd[0][i] = Real(std::pow(10.0, -(i / 4)) * (1.5 + unit(7 * n + i)));
     for (int i = 0; i + 1 < n; ++i) he[0][i] = Real(0.5 * std::pow(10.0, -(i / 4)) * unit(13 * n + i));
