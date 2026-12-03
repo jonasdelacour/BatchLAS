@@ -159,9 +159,8 @@ name their tier yourself.
 `WorkGroup<Alg::threads>`. `l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}, is the 32 x 32 x 8
 preset with W items, so `tier::Blocked<32, l3::cfg::ForWidth<T, 64>>` runs `getrf` (or `syev`) on
 64-item work-groups. W = 256 is the default configuration itself, and `buffer_size` is the same at
-every W. The width is set this way for the LU family (`getrf`, `getrs`, `gesv`, `getri`, `inv`),
-the QR family (`geqrf`, `orgqr`, `ormqr`) and the `syev` chain (`sytrd`, `steqr`, `syev`).
-Name the tier in your own `List` (the default lists hold `Blocked<NB>` at 256). The other Blocked
+every W. Set the width this way for `getrf`, `getrs`, `gesv` and `syev` (whose `sytrd`, `steqr`
+and `ormqr` stages run at that W). Name the tier in your own `List` (the default lists hold `Blocked<NB>` at 256). The other Blocked
 tiers have a fixed width ([limitations](#device-guide-known-limitations)). Reductions run in a
 different order at each W, so results at two widths differ by rounding.
 
@@ -505,6 +504,8 @@ Why each is missing: [migration status](../design/device-la.md#device-la-migrati
   ([work-group width](#device-guide-tiers)): `potrf`, `potrs`, `posv`, `potri` (and its `trtri`,
   `lauum`), `sytrf`, `sytrs`, `sysv`, `sygst`, `sy2sb`, `gebrd`, `gesvd`, `ormbr`, `stedc`, `stebz`,
   `stein`, `bdsqr` and `bdsdc`. The sparse Blocked tiers run at 128.
+- `getri`, `inv`, `geqrf`, `orgqr` and a standalone `ormqr` accept an `l3::cfg::ForWidth` preset,
+  but no test runs them at a width other than 256.
 - Some headers deviate from the conventions (the `gebrd` Cta tier takes the `nd_item`;
   `iluk_factorize` takes its options before `ws`; `stebz` returns `m` through an `int&`): the
   [open debts](../design/device-la.md#device-la-open-debts) list them all.
