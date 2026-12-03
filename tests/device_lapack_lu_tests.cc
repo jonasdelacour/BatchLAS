@@ -74,6 +74,19 @@ template <class Scalar> long double sq(LD<Scalar> v) {
     return m * m;
 }
 std::int32_t* i32(std::int64_t* p) { return reinterpret_cast<std::int32_t*>(p); }
+// The host routines' int64 pivots as the device API's int32 list (an entry outside int32, such as
+// a half-written slot, becomes INT32_MIN, which no list holds).
+template <class D> std::vector<std::int32_t> down32(D& d, const std::int64_t* p, std::size_t n) {
+    const auto w = d.down(p, n);
+    std::vector<std::int32_t> out(n);
+    for (std::size_t i = 0; i < n; ++i) out[i] = w[i] == std::int64_t(std::int32_t(w[i])) ? std::int32_t(w[i]) : INT32_MIN;
+    return out;
+}
+// A device-API int32 list widened into a fresh device allocation, the host routines' int64 span.
+template <class D> std::int64_t* up64(D& d, const std::int32_t* p, std::size_t n) {
+    const auto v = d.down(p, n);
+    return d.up(std::vector<std::int64_t>(v.begin(), v.end()));
+}
 
 // items column-major rows x cols matrices, ld = rows + 3, stride = ld * cols + 5; every element
 // outside the matrices holds poison().
@@ -417,7 +430,7 @@ TYPED_TEST(DeviceApiLuTest, GetrfBlockedMatchesTheOracleAndTheHostBlockedRoute) 
             (void)batchlas::getrf(*d.ctx, ah.view(), Span<std::int64_t>(pivh, std::size_t(n) * items), Span<std::int32_t>(infoh, items));
         });
         const Batch<T> H = downloaded(d, A0, ah.p);
-        const auto bad = lu_mismatches(F, P, I, H, d.down(i32(pivh), std::size_t(n) * items), d.down(infoh, items));
+        const auto bad = lu_mismatches(F, P, I, H, down32(d, pivh, std::size_t(n) * items), d.down(infoh, items));
         EXPECT_TRUE(bad.empty()) << "n=" << n << ": " << bad.size() << " items differ from the host blocked route, first " << (bad.empty() ? -1 : bad[0]);
     }
 }
@@ -483,7 +496,7 @@ TYPED_TEST(DeviceApiLuTest, GetrsBlockedSolvesAsTheHostBlockedRoute) {
             EXPECT_VERIFY(T, Check::solve, n, worst) << what;
             if (!host_gpu(d)) continue;
             host_blocked<batchlas::ops::getrs::GetrsChoice>(d, "getrs", [&] {
-                (void)batchlas::getrs(*d.ctx, a.view(), bh.view(), Span<std::int64_t>(piv, std::size_t(n) * items), batchlas::GetrsOptions{tr});
+                (void)batchlas::getrs(*d.ctx, a.view(), bh.view(), Span<std::int64_t>(up64(d, i32(piv), std::size_t(n) * items), std::size_t(n) * items), batchlas::GetrsOptions{tr});
             });
             const Batch<T> XH = downloaded(d, B0, bh.p);
             double worst_h = 0;
@@ -524,7 +537,7 @@ TYPED_TEST(DeviceApiLuTest, GesvBlockedMatchesTheHostBlockedRoute) {
             (void)batchlas::gesv(*d.ctx, ah.view(), bh.view(), Span<std::int64_t>(pivh, std::size_t(n) * items), Span<std::byte>(ws, bytes),
                                  Span<std::int32_t>(infoh, items));
         });
-        EXPECT_EQ(d.down(i32(pivh), std::size_t(n) * items), P) << "gesv n=" << n << ": pivots differ from the host route";
+        EXPECT_EQ(down32(d, pivh, std::size_t(n) * items), P) << "gesv n=" << n << ": pivots differ from the host route";
         EXPECT_EQ(d.down(infoh, items), I) << "gesv n=" << n << ": info differs from the host route";
         const Batch<T> XH = downloaded(d, B0, bh.p);
         EXPECT_VERIFY(T, Check::solve, n, batchlas::verify::nanmax(solve_residual(A0, XH, B0, 0, kNT), solve_residual(A0, XH, B0, 2, kNT)))
@@ -559,7 +572,7 @@ TYPED_TEST(DeviceApiLuTest, GetriBlockedMatchesTheHostBlockedRoute) {
         EXPECT_VERIFY(T, Check::solve, n, batchlas::verify::nanmax(inverse_residual(A0, C, 0), inverse_residual(A0, C, 2))) << "getri n=" << n;
         if (!host_gpu(d)) continue;
         host_blocked<batchlas::ops::getri::GetriChoice>(d, "getri", [&] {
-            (void)batchlas::getri(*d.ctx, a.view(), ch.view(), Span<std::int64_t>(piv, std::size_t(n) * items), Span<std::int32_t>(infoh, items));
+            (void)batchlas::getri(*d.ctx, a.view(), ch.view(), Span<std::int64_t>(up64(d, i32(piv), std::size_t(n) * items), std::size_t(n) * items), Span<std::int32_t>(infoh, items));
         });
         EXPECT_EQ(d.down(infoh, items), IC) << "getri n=" << n << ": info differs from the host route";
         const Batch<T> CH = downloaded(d, C0, ch.p);
@@ -616,7 +629,7 @@ TYPED_TEST(DeviceApiLuTest, DeliberateBreakADeadItemIsTheOnlyMismatch) {
         (void)batchlas::getrf(*d.ctx, ah.view(), Span<std::int64_t>(pivh, std::size_t(n) * items), Span<std::int32_t>(infoh, items));
     });
     EXPECT_EQ(lu_mismatches(downloaded(d, A0, a.p), d.down(i32(piv), std::size_t(n) * items), d.down(info, items), downloaded(d, A0, ah.p),
-                            d.down(i32(pivh), std::size_t(n) * items), d.down(infoh, items)),
+                            down32(d, pivh, std::size_t(n) * items), d.down(infoh, items)),
               std::vector<int>{dead});
 }
 
