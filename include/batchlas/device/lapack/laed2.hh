@@ -103,8 +103,7 @@ BATCHLAS_DEVICE_INLINE void laed2(const Ex& ex, std::int64_t n, const D& d, cons
 
     sync<Scope::Group>(ex, Mem::Global);
 
-    // xLAED2's one tolerance, 8 eps max(|D|, |z| / ||z||); absx holds |z_k| / ||z|| (rotations
-    // keep ||z||).
+    // xLAED2's one tolerance; absx = |z| / ||z|| (the rotations keep ||z||).
     map(ex, absx, abs_of, d);
     const T eig_max = detail::fold(ex, absx, sycl::maximum<T>());
     const T v_norm = nrm2<alg::Blue>(ex, z);
@@ -114,10 +113,8 @@ BATCHLAS_DEVICE_INLINE void laed2(const Ex& ex, std::int64_t n, const D& d, cons
     const T rho_abs = std::abs(rho_at());
     sync<Scope::Group>(ex, Mem::Global);
 
-    // xLAED2's pair test against the last pole kept so far (pj): rotate when |t c s| <= tol, t the
-    // gap. The rotated-out pole deflates with the Rayleigh quotient of its new column, and pj
-    // takes the other. A gap test alone keeps a pole a few ulps from a neighbour of far larger
-    // weight, and its root stalls in laed4.
+    // xLAED2's pair test against the last kept pole pj: rotate when |gap c s| <= tol, both poles to
+    // their Rayleigh quotients. A gap test alone stalls laed4 on exactly repeated eigenvalues.
     // evidence: docs/perf/stedc.md#stedc-the-pair-deflation-test
     int pj = -1;
     for (int nj = 0; nj < nn; ++nj) {
