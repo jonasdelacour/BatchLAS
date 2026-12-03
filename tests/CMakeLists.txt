@@ -616,6 +616,12 @@ function(batchlas_add_test_target test_name)
         target_compile_definitions(${test_name} PRIVATE
             BATCHLAS_OPTIONS_HH_PATH="${PROJECT_SOURCE_DIR}/include/batchlas/blas/options.hh")
     endif()
+    # device_easy_frame_tests reads lapack_run.hh, sparse_run.hh and the frame probe headers back
+    # to check that every routine tag has a probe: a tag without one is only a compile error in
+    # the user's kernel, which no test of the existing tags would reach.
+    if(test_name STREQUAL "device_easy_frame_tests")
+        target_compile_definitions(${test_name} PRIVATE BATCHLAS_EASY_FRAME_SOURCE_ROOT="${PROJECT_SOURCE_DIR}")
+    endif()
     # error_model_tests reads the installed public headers back to check that
     # none of them terminates the host process. cmake/BatchLASPackaging.cmake
     # installs include/batchlas wholesale, so "public" is the whole directory

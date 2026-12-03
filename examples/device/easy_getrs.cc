@@ -38,7 +38,7 @@ int run(sycl::queue& q, int n, int nrhs, int batch) {
     int* const inf = info.data();
     device::for_each_matrix<T>(q, batch, n, sized<getrf>(n), sized<getrs<Transpose::NoTrans>>(n, nrhs), [=](const auto& k) {  // [=], never [&]
         const int r = k.run(getrf{}, a[k.b], p[k.b]);  // every item calls both routines: no branch on r or k.live around k.run
-        k.run(getrs<Transpose::NoTrans>{}, a[k.b], p[k.b], x[k.b]);
+        k.run(getrs<Transpose::NoTrans>{}, a[k.b], p[k.b], a.rhs(x, k.b));
         k.store_info(inf, r);
     });
     // [easy-getrs] end

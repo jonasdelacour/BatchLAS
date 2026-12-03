@@ -204,6 +204,12 @@ offset 0.
   for rows and columns as the hand-written spelling has, so a routine's `rows() == cols()` check
   folds away at compile time. `batch_mat(p, n, n, ld)` carries two run-time extents, and the check
   stays. A `UsmBatchMat` owner made by `UsmBatchMat<T>::square(...)` has the square view.
+- **Right-hand sides: `a.rhs(x, k.b)`.** For the right-hand side of a square system write
+  `a.rhs(x, k.b)` (or `a.rhs(x, slot)`): X's item with A's row count, the hand-written
+  `mat(x + b * sb, n, nrhs, ldb)`, so the solve's `B.rows() == A.rows()` check folds away too.
+  `x[k.b]` still works but hands the routine B's row count as a separate run-time value, so that
+  check stays and costs getrs a few instructions on DPC++/CUDA. easy_getrs and easy_sytrs use
+  `rhs`.
 - **`[=]`, never `[&]`.** The body is copied to the device: capture by value and take the frame
   as `const auto& k`. A `[&]` body compiles, because a captured reference cannot be detected at
   compile time, and then fails at run time: its references point at host locals. Capture views and
@@ -255,20 +261,25 @@ set, each with its full extent list.
 ### Batch operands and USM owners {#device-guide-batch-operands}
 
 A batch descriptor is a pointer, the item extents and the distance between items; `A[b]` (or
-`A[s]` with a `MatrixSlot`) is item b as the operand `device::mat` or `device::vec` builds, its
-offset formed in 64 bits. Descriptors are trivially copyable: capture them by value. A dead slot's
-`A[b]` points past the batch and is never read through.
+`A[s]` with a `MatrixSlot`) is item b as the operand `device::mat` or `device::vec` builds, with
+the hand-written spelling's address sum: `b * stride` in 64 bits for matrices and strided vectors,
+an `int` product for contiguous vectors, as in `vec(ipiv + s.b * n, n)`. Descriptors are trivially
+copyable: capture them by value. A dead slot's `A[b]` points past the batch and is never read
+through.
 
 | Descriptor | Made by | `A[b]` |
 | --- | --- | --- |
 | `BatchMat<T>` (`batch.hh`) | `batch_mat(p, m, n, ld[, stride])` | `device::mat(p + b * stride, m, n, ld)` |
 | `BatchMat<T, true>` | `batch_square_mat(p, n, ld[, stride])`, or `square()` of an m == n batch | `device::mat(p + b * stride, n, n, ld)` |
-| `BatchVec<T>` (pointer, `n` and stride; no `inc`) | `batch_vec(p, n[, stride])` | `device::vec(p + b * stride, n)` |
-| `BatchVec<T, Dyn>` | `batch_vec(p, n, stride, inc)` | `device::vec(p + b * stride, n, inc)` |
+| right-hand side of a `BatchMat` `a` | `a.rhs(x, b)` with `x` a `BatchMat` of the same row count | `device::mat(x.p + b * x.stride, rows of a, x.n, x.ld)` |
+| `BatchVec<T>` (pointer, `n` and an `int` stride; no `inc`) | `batch_vec(p, n[, stride])` | `device::vec(p + b * stride, n)`, `b * stride` an `int` |
+| `BatchVec<T, Dyn>` (64-bit stride) | `batch_vec(p, n, stride, inc)` | `device::vec(p + b * stride, n, inc)` |
 | `BatchCsr<T>` (`sparse_batch.hh`) | `batch_csr(val, col, ro, nz_stride, ro_stride, m, n)` | the `CsrItem<T>` of item b, as `spmm` and ILU(k) take it |
 
 - The default stride is `ld * n` for a matrix and `n` for a vector. The third argument of
-  `batch_vec` is the distance between items, not `device::vec`'s `inc`.
+  `batch_vec` is the distance between items, an `int`, not `device::vec`'s `inc`. A contiguous
+  `BatchVec` forms `b * stride` as an `int`, so `batch * stride` must fit an `int`; matrix strides
+  stay 64-bit.
 - `elements(batch)` is the size of the allocation and `index(i, j, b)` (`index(i, b)` for a
   vector) the position of an element in it. A `T` batch converts to its `const T` batch.
 - `UsmBatchMat<T>(q, batch, m, n[, ld])`, `UsmBatchMat<T>::square(q, batch, n[, ld])` and
@@ -279,7 +290,8 @@ offset formed in 64 bits. Descriptors are trivially copyable: capture them by va
   they order after every kernel that uses the batch, on an out-of-order queue too; then they wait
   for their copy. An m x n owner with m == n still has a general view: square routines want
   `UsmBatchMat<T>::square`. They are movable, not copyable; `view()` is the descriptor and `data()` the
-  pointer a kernel captures. A bad extent or `ld`, or an upload of the wrong size, throws
+  pointer a kernel captures. A bad extent or `ld`, a `UsmBatchVec` with `batch * n` above
+  `INT_MAX` (its view's offsets are `int` products), or an upload of the wrong size, throws
   `batchlas::invalid_argument`; a failed allocation, `batchlas::device_error`.
 - All three headers are header-only, like the rest of the device API.
 
@@ -289,13 +301,18 @@ offset formed in 64 bits. Descriptors are trivially copyable: capture them by va
 `routine_call` as `launch::run`, and `BatchMat::operator[]` builds the `device::mat` of the
 hand-written spelling; everything inside the kernel is inline and resolved at compile time.
 `tests/device_easy_frame_tests.cc` compares every spelling bit for bit with the hand-written frame
-on the same input: potrf on `Reg<16>` (with a dead slot), `Cta<64>` and `Blocked<32>`; getrf and
-getrs through `launch_set`; syev on the packed `Cta<8>` with default and given options; sytrf and
-sytrs; geqrf and orgqr; gesvd at 40 x 33 and 33 x 40 through `sized<>`. It also checks that a
-caller-owned `GlobalWorkspace`, grown and reused, gives the blocking form's results.
-`tests/device_easy_batch_tests.cc` does the same for `BatchMat`, `BatchVec` and `BatchCsr` items.
-Outside the kernel, the blocking `for_each_matrix` adds a workspace allocation, a free and a wait
-per call; the `GlobalWorkspace` overloads allocate only when a shape needs more and do not wait.
+on the same input. In `float`, `complex<float>`, `double` and `complex<double>` (the last two where
+the device has fp64) it runs potrf on `Reg<16>` (with a dead slot), `Cta<64>` and `Blocked<32>`
+(`Blocked<16>` for `complex<double>`), getrf and getrs through `launch_set`, and geqrf and orgqr.
+It also runs syev on the packed `Cta<8>` with default and given options, sytrf and sytrs, and
+gesvd at 40 x 33 and 33 x 40 through `sized<>`, and checks that a caller-owned `GlobalWorkspace`,
+grown and reused, gives the blocking form's results. `tests/device_easy_batch_tests.cc` does the
+same for `BatchMat` items, `rhs`, `BatchVec` and `BatchCsr` items. Under DPC++/CUDA the body
+captured by `for_each_matrix` is passed to the kernel as one by-value aggregate, which can cost a
+few straight-line instructions outside any loop (the header cites potrf `Reg<8>`, 3 SASS
+instructions). Outside the kernel, the blocking `for_each_matrix` adds a workspace allocation, a
+free and a wait per call; the `GlobalWorkspace` overloads allocate only when a shape needs more and
+do not wait.
 
 <!-- COST-EVIDENCE -->
 Run time against the hand-written frame is not recorded on this page yet.

@@ -27,7 +27,8 @@ short hexadecimal ids are commits of the 1.0 release branch.
     `sized`, `frame`, `GlobalWorkspace`, `max_size` and `store_info` are its pieces, usable on
     their own.
   - `device::BatchMat`, `BatchVec`, `BatchCsr` (`batch_mat`, `batch_square_mat`, `batch_vec`,
-    `batch_csr`) give item `b` of a batch as `a[b]`; `UsmBatchMat` and `UsmBatchVec` own the
+    `batch_csr`) give item `b` of a batch as `a[b]`, and `a.rhs(x, b)` a right-hand side with
+    `a`'s row count; `UsmBatchMat` and `UsmBatchVec` own the
     device memory (`<batchlas/device/batch.hh>`, `sparse_batch.hh`, `usm_batch.hh`).
   - `device::tier_name`, `explain_tier`, `describe_info`, `check_info` and `check_info_or_throw`
     say which tier runs and why, and what an `info` value means (`<batchlas/device/diagnose.hh>`).

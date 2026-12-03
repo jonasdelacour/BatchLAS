@@ -9,7 +9,8 @@
 // Red set (made once, 2026-12-03, Apple M5 / AdaptiveCpp Metal): BatchMat::operator[] at
 // p + b * (stride - 1) failed every case but the owners one, float and complex<float>;
 // batch_square_mat(p, n, ld, stride) storing stride - 1 failed the host case, the addresses
-// and potrf, float and complex<float>.
+// and potrf, float and complex<float>. RTX 4090 / DPC++ CUDA: upload and download without
+// q_.wait() failed UploadAndDownloadOrderAfterQueuedKernels in 5 of 5 runs.
 #include <tests/device_core_common.hh>
 #include <batchlas/device/batch.hh>
 #include <batchlas/device/lapack.hh>
@@ -18,6 +19,7 @@
 #include <batchlas/device/usm_batch.hh>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -53,11 +55,14 @@ TEST(DeviceEasyBatchHost, DescriptorsAreTheHandWrittenOperands) {
     static_assert(std::is_same_v<decltype(std::declval<dv::BatchVec<int>>()[dv::MatrixSlot{}]), decltype(dv::vec(std::declval<int*>(), 1))>);
     static_assert(std::is_same_v<decltype(std::declval<dv::BatchVec<float, dv::Dyn>>()[0]), decltype(dv::vec(std::declval<float*>(), 1, 1))>);
     static_assert(std::is_same_v<decltype(std::declval<dv::BatchCsr<const float>>()[0]), dv::CsrItem<const float>>);
-    static_assert(sizeof(M::stride) == 8 && sizeof(dv::BatchVec<int>::stride) == 8 && sizeof(dv::BatchCsr<float>::nz_stride) == 8,
-                  "item offsets are formed in 64 bits");
+    static_assert(sizeof(M::stride) == 8 && sizeof(dv::BatchVec<float, dv::Dyn>::stride) == 8 && sizeof(dv::BatchCsr<float>::nz_stride) == 8,
+                  "matrix and strided-vector item offsets are formed in 64 bits");
+    static_assert(sizeof(dv::BatchVec<int>::stride) == sizeof(int), "a contiguous vector's b * stride is an int product, as vec(p + b * n, n)");
+    // n and ld share one aligned 8-byte slot, so DPC++ loads them as a pair like two captured ints.
+    static_assert(offsetof(M, n) % 8 == 0 && offsetof(M, ld) == offsetof(M, n) + sizeof(int));
     // The kernel argument of a contiguous batch is pointer, n and stride: no unused inc.
-    struct UnitArgs { int* p; int n; std::ptrdiff_t stride; };
-    struct DynArgs { float* p; int n; std::ptrdiff_t stride; int inc; };
+    struct UnitArgs { int* p; int n; int stride; };
+    struct DynArgs { float* p; int n; int inc; std::ptrdiff_t stride; };
     static_assert(sizeof(dv::BatchVec<int>) == sizeof(UnitArgs) && sizeof(dv::BatchVec<float, dv::Dyn>) == sizeof(DynArgs));
     static_assert(!has_inc<dv::BatchVec<int>> && has_inc<dv::BatchVec<float, dv::Dyn>>);
     static_assert(std::is_convertible_v<dv::BatchVec<int>, dv::BatchVec<const int>> &&
@@ -94,6 +99,14 @@ TEST(DeviceEasyBatchHost, DescriptorsAreTheHandWrittenOperands) {
         EXPECT_EQ(int(A[b].ld), ld);
         EXPECT_EQ(S[b].rows(), n);
         EXPECT_EQ(D[b].p, p + b * long(ld) * n);
+        const auto r = Q.rhs(A, b), rs = Q.rhs(A, dv::MatrixSlot{b, true});
+        static_assert(std::is_same_v<decltype(Q.rhs(C, b)), decltype(dv::mat(std::declval<const float*>(), 1, 1, 1))>);
+        EXPECT_EQ(r.p, A[b].p);
+        EXPECT_EQ(rs.p, A[b].p);
+        EXPECT_EQ(r.rows(), n) << "rhs takes the rows of the batch it solves against";
+        EXPECT_EQ(r.cols(), n);
+        EXPECT_EQ(int(r.ld), ld);
+        EXPECT_EQ(A.rhs(D, b).rows(), m);
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < m; ++i) EXPECT_EQ(A.index(i, j, b), std::size_t(b * stride + j * ld + i));
     }
@@ -173,7 +186,6 @@ TYPED_TEST(DeviceEasyBatchTest, ItemAddressesMatchHostIndexMath) {
     }
 }
 
-template <bool Easy> struct PotrfName;
 // potrf on the packed Reg<8> tier, batch 1029: hand-written mat(a + s.b * stride, ...) and
 // batch_square_mat(...)[s] must leave every byte of the batch, padding included, the same.
 TYPED_TEST(DeviceEasyBatchTest, PotrfRegPackedSpellingsAgreeBitForBit) {
@@ -204,7 +216,7 @@ TYPED_TEST(DeviceEasyBatchTest, PotrfRegPackedSpellingsAgreeBitForBit) {
         d.q().submit([&](sycl::handler& cgh) {
              auto slm = dv::local_workspace<Potrf>(cgh, sz);
              if (e == 0)
-                 cgh.parallel_for<PotrfName<false>>(Potrf::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Potrf::sg_size) {
+                 cgh.parallel_for(Potrf::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Potrf::sg_size) {
                      const auto ex = Potrf::exec(it);
                      const auto s = Potrf::slot(it, batch);
                      const auto M = dv::mat(a + s.b * stride, n, n, ld);
@@ -212,7 +224,7 @@ TYPED_TEST(DeviceEasyBatchTest, PotrfRegPackedSpellingsAgreeBitForBit) {
                      if (s.live && ex.leader()) io[s.b] = r;
                  });
              else
-                 cgh.parallel_for<PotrfName<true>>(Potrf::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Potrf::sg_size) {
+                 cgh.parallel_for(Potrf::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Potrf::sg_size) {
                      const auto ex = Potrf::exec(it);
                      const auto s = Potrf::slot(it, batch);
                      const int r = Potrf::run(ex, A[s], Potrf::workspace(it, slm, nullptr, sz), s.live);
@@ -230,7 +242,6 @@ TYPED_TEST(DeviceEasyBatchTest, PotrfRegPackedSpellingsAgreeBitForBit) {
     EXPECT_TRUE(same_vec(info[0], info[1]));
 }
 
-template <bool Easy> struct GetrsName;
 // getrf + getrs (Blocked<32>), non-square B, ipiv: hand-written pointers and malloc_device
 // against UsmBatchMat / UsmBatchVec owners and their views.
 TYPED_TEST(DeviceEasyBatchTest, GetrsOwnersAndViewsAgreeBitForBit) {
@@ -260,7 +271,7 @@ TYPED_TEST(DeviceEasyBatchTest, GetrsOwnersAndViewsAgreeBitForBit) {
     int* io = d.template alloc<int>(batch, -1);
     d.q().submit([&](sycl::handler& cgh) {
          auto slm = dv::local_workspace<Getrs>(cgh, sz);
-         cgh.parallel_for<GetrsName<false>>(Getrs::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Getrs::sg_size) {
+         cgh.parallel_for(Getrs::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Getrs::sg_size) {
              const auto ex = Getrs::exec(it);
              const auto s = Getrs::slot(it, batch);
              const auto ws = Getrs::workspace(it, slm, gws, sz);
@@ -288,12 +299,12 @@ TYPED_TEST(DeviceEasyBatchTest, GetrsOwnersAndViewsAgreeBitForBit) {
     const auto iv = I.view();
     d.q().submit([&](sycl::handler& cgh) {
          auto slm = dv::local_workspace<Getrs>(cgh, sz);
-         cgh.parallel_for<GetrsName<true>>(Getrs::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Getrs::sg_size) {
+         cgh.parallel_for(Getrs::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Getrs::sg_size) {
              const auto ex = Getrs::exec(it);
              const auto s = Getrs::slot(it, batch);
              const auto ws = Getrs::workspace(it, slm, gws, sz);
              const int r = Getrf::run(ex, av[s], pv[s], ws, s.live);
-             Getrs::run(ex, av[s], pv[s], xv[s], ws, s.live);
+             Getrs::run(ex, av[s], pv[s], av.rhs(xv, s), ws, s.live);
              if (s.live && ex.leader()) iv[s](0) = r;
          });
      }).wait_and_throw();
@@ -308,7 +319,6 @@ TYPED_TEST(DeviceEasyBatchTest, GetrsOwnersAndViewsAgreeBitForBit) {
     EXPECT_TRUE(same_vec(info, I.download())) << "info";
 }
 
-template <bool Easy> struct SpmmName;
 // spmm: CsrItem built by hand against batch_csr<const T>(...)[s], B and C through batch_mat.
 TYPED_TEST(DeviceEasyBatchTest, SpmmCsrSpellingsAgreeBitForBit) {
     using T = TypeParam;
@@ -350,14 +360,14 @@ TYPED_TEST(DeviceEasyBatchTest, SpmmCsrSpellingsAgreeBitForBit) {
         const auto C = dv::batch_mat(cm, m, n, ldc);
         d.q().submit([&](sycl::handler& cgh) {
              if (e == 0)
-                 cgh.parallel_for<SpmmName<false>>(Spmm::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Spmm::sg_size) {
+                 cgh.parallel_for(Spmm::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Spmm::sg_size) {
                      const auto ex = Spmm::exec(it);
                      const auto s = Spmm::slot(it, batch);
                      const dv::CsrItem<const T> Ai{val_d, col, ro, std::int64_t(s.b) * std::int64_t(nz_stride), std::int64_t(s.b) * ro_stride, m, k};
                      (void)Spmm::run(ex, alpha, Ai, dv::mat(bm + s.b * sb, k, n, ldb), beta, dv::mat(cm + s.b * sc, m, n, ldc));
                  });
              else
-                 cgh.parallel_for<SpmmName<true>>(Spmm::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Spmm::sg_size) {
+                 cgh.parallel_for(Spmm::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Spmm::sg_size) {
                      const auto ex = Spmm::exec(it);
                      const auto s = Spmm::slot(it, batch);
                      (void)Spmm::run(ex, alpha, A[s], B[s], beta, C[s]);
@@ -406,6 +416,8 @@ TEST(DeviceEasyBatchOwners, UploadDownloadMoveAndRefusals) {
     EXPECT_TRUE(V.download().empty());
     EXPECT_THROW(dv::UsmBatchMat<float>(d.q(), batch, m, n, m - 1), batchlas::invalid_argument);
     EXPECT_THROW(dv::UsmBatchMat<float>(d.q(), -1, m, n), batchlas::invalid_argument);
+    EXPECT_THROW(dv::UsmBatchVec<int>(d.q(), 1 << 16, 1 << 15), batchlas::invalid_argument) << "b * n would overflow the int offset";
+    EXPECT_NO_THROW(dv::UsmBatchVec<int>(d.q(), 0, std::numeric_limits<int>::max()));
     EXPECT_THROW(dv::UsmBatchVec<int>(d.q(), batch, -2), batchlas::invalid_argument);
     EXPECT_THROW(C.upload(std::vector<float>(h.size() - 1)), batchlas::invalid_argument);
     static_assert(!std::is_copy_constructible_v<dv::UsmBatchMat<float>> && !std::is_copy_assignable_v<dv::UsmBatchVec<int>>);

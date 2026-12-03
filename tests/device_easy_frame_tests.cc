@@ -19,8 +19,8 @@
 // `live &&` fails PotrfUpper (both types), SyevPacked and ReportsTheTier; frame_form trying (ws)
 // before (ws, live), the syev probe without its options type, the potrf probe deleted, or naming
 // lauum, each fails to compile (picks<> and the packed-tier static_assert); frame_call passing true
-// for live fails PotrfUpper (both types) and MixedRoutines, or SyevPacked in the options form;
-// launch_set::buffer_size(sized...) sizing the first routine only fails GeqrfOrgqr (both types);
+// for live fails PotrfUpper (every type) and MixedRoutines, or SyevPacked in the options form;
+// launch_set::buffer_size(sized...) sizing the first routine only fails GeqrfOrgqr (every type);
 // size_on at the first extent alone (the square-size bug) fails GeqrfOrgqr (both) and Gesvd; the
 // extent-count check, the tier intersection or the shape table switched off each fails to compile
 // (extents_pass, Common, operands_fit); no fp64 message fails ReportsTheTier; reserve that never
@@ -43,6 +43,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <system_error>
 #include <vector>
 
 using namespace device_core_test;
@@ -164,14 +165,36 @@ std::set<std::string> tags_in(const std::filesystem::path& file, const std::stri
     return out;
 }
 
+// The source tree, whatever the working directory: BATCHLAS_EASY_FRAME_SOURCE_ROOT when the build
+// defines it; else the first of __FILE__'s root and the parents of the working directory and of the
+// executable (a build directory inside the tree) that holds this file. __FILE__ is relative under Ninja.
+std::filesystem::path find_source_root() {
+#ifdef BATCHLAS_EASY_FRAME_SOURCE_ROOT
+    return BATCHLAS_EASY_FRAME_SOURCE_ROOT;
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<fs::path> starts{fs::path(__FILE__).parent_path().parent_path(), fs::current_path(ec)};
+    if (const auto exe = fs::read_symlink("/proc/self/exe", ec); !ec) starts.push_back(exe.parent_path());
+    for (fs::path p : starts)
+        for (; !p.empty(); p = p.parent_path()) {
+            if (fs::is_regular_file(p / "tests" / "device_easy_frame_tests.cc", ec)) return p;
+            if (p == p.parent_path()) break;
+        }
+    return fs::path(__FILE__).parent_path().parent_path();
+#endif
+}
+const std::filesystem::path source_root = find_source_root();
+
 TEST(FrameProbeHost, EveryRoutineCallHasAProbeAndAFormHere) {
-    const auto root = std::filesystem::path(__FILE__).parent_path().parent_path();
-    const auto dev = root / "include" / "batchlas" / "device";
+    const auto dev = source_root / "include" / "batchlas" / "device";
+    ASSERT_TRUE(std::filesystem::is_regular_file(dev / "frame.hh"))
+        << dev << " is not the source tree: define BATCHLAS_EASY_FRAME_SOURCE_ROOT (tests/CMakeLists.txt)";
     auto calls = tags_in(dev / "lapack_run.hh", R"(struct routine_call<routine::)");
     calls.merge(tags_in(dev / "sparse_run.hh", R"(struct routine_call<routine::)"));
     auto probes = tags_in(dev / "frame_lapack.hh", R"(struct frame_probe<routine::)");
     probes.merge(tags_in(dev / "frame_sparse.hh", R"(struct frame_probe<routine::)"));
-    auto checked = tags_in(std::filesystem::path(__FILE__), R"(picks(?:_on)?<rt::)");
+    auto checked = tags_in(source_root / "tests" / "device_easy_frame_tests.cc", R"(picks(?:_on)?<rt::)");
     EXPECT_GE(calls.size(), 36u);
     EXPECT_EQ(probes, calls) << "a routine_call without a frame_probe (frame_lapack.hh / frame_sparse.hh), or the reverse";
     EXPECT_EQ(checked, calls) << "a routine tag without a picks<> line in this file";
@@ -251,8 +274,12 @@ template <int Way, class Tier, class T> Out potrf_upper(Dev& d, const std::vecto
 }
 
 template <class T> class EasyFrame : public ::testing::Test {};
-using Scalars = ::testing::Types<float, std::complex<float>>;
+using Scalars = ::testing::Types<float, std::complex<float>, double, std::complex<double>>;
 TYPED_TEST_SUITE(EasyFrame, Scalars);
+// double and complex<double> run where the device has fp64 and are skipped elsewhere (Metal).
+template <class T> bool lacks_fp64(Dev& d) {
+    return (std::is_same_v<T, double> || std::is_same_v<T, std::complex<double>>) && !d.q().get_device().has(sycl::aspect::fp64);
+}
 
 // Reg<16> packs two matrices per work-group: batch 1025 leaves one dead slot, which must run potrf
 // with live = false and store nothing at info[1025]. Cta<64> at a saturating batch (local memory).
@@ -260,6 +287,7 @@ TYPED_TEST(EasyFrame, PotrfUpperEverySpellingMatchesTheHandWrittenFrame) {
     using T = TypeParam;
     Dev d;
     if (!d.ctx) GTEST_SKIP() << "no SYCL device";
+    if (lacks_fp64<T>(d)) GTEST_SKIP() << "no fp64 on this device";
     const auto lim = dv::DeviceLimits::of(d.q().get_device());
     auto each = [&]<class Tier>(Tier, int n, int batch, const char* name) {
         using Potrf = dv::launch<rt::potrf<Uplo::Upper>, Tier, T>;
@@ -282,7 +310,8 @@ TYPED_TEST(EasyFrame, PotrfUpperEverySpellingMatchesTheHandWrittenFrame) {
     };
     each(Reg<16>{}, 13, 1025, "Reg<16>");
     each(Cta<64>{}, 45, 1025, "Cta<64>");
-    each(Blocked<32>{}, 70, 33, "Blocked<32>");
+    if constexpr (dv::detail::reg_max_n<T> >= 32) each(Blocked<32>{}, 70, 33, "Blocked<32>");
+    else each(Blocked<16>{}, 70, 33, "Blocked<16>");  // complex<double>: a 32-wide panel does not fit
 }
 
 // ---- getrf then getrs<Trans> through launch_set ---------------------------------------------------
@@ -332,6 +361,7 @@ TYPED_TEST(EasyFrame, GetrfGetrsTransThroughLaunchSetMatchesTheHandWrittenFrame)
     using T = TypeParam;
     Dev d;
     if (!d.ctx) GTEST_SKIP() << "no SYCL device";
+    if (lacks_fp64<T>(d)) GTEST_SKIP() << "no fp64 on this device";
     const int n = 37, nrhs = 3, ld = n + 3, batch = 65;
     auto ha = spd<T>(n, ld, batch);
     for (int b = 0; b < batch; ++b) ha[(std::size_t(b) * n + n - 1) * ld] += T(3);  // A != A^T
@@ -516,6 +546,7 @@ TYPED_TEST(EasyFrame, GeqrfOrgqrSizedAtMByNMatchTheHandWrittenFrame) {
     using T = TypeParam;
     Dev d;
     if (!d.ctx) GTEST_SKIP() << "no SYCL device";
+    if (lacks_fp64<T>(d)) GTEST_SKIP() << "no fp64 on this device";
     const int m = 70, n = 45, batch = 9, lda = m + 3;
     std::vector<T> ha(std::size_t(lda) * n * batch, poison<T>());
     for (int b = 0; b < batch; ++b)

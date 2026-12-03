@@ -20,6 +20,8 @@
  */
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -133,9 +135,9 @@ inline std::size_t usm_elements(const char* who, int batch, int m, int n, int ld
     return std::size_t(ld) * std::size_t(n) * std::size_t(batch);
 }
 inline std::size_t usm_elements(const char* who, int batch, int n) {
-    if (batch < 0 || n < 0)
+    if (batch < 0 || n < 0 || std::int64_t(batch) * n > std::numeric_limits<int>::max())
         throw batchlas::invalid_argument(std::string(who) + ": batch " + std::to_string(batch) + ", n " + std::to_string(n) +
-                                         " (need batch, n >= 0)");
+                                         " (need batch, n >= 0 and batch * n <= INT_MAX: view()[b] forms b * n as an int)");
     return std::size_t(n) * std::size_t(batch);
 }
 }  // namespace detail
@@ -195,7 +197,7 @@ public:
     /// @throws batchlas::device_error when the allocation fails
     UsmBatchMat(const sycl::queue& q, int batch, int m, int n, int ld)
         : UsmBatchBase<T>(q, detail::usm_elements(Square ? "UsmBatchMat::square" : "UsmBatchMat", batch, m, n, ld, Square), "UsmBatchMat"),
-          batch_(batch), view_{this->data(), m, n, ld, std::ptrdiff_t(ld) * n} {}
+          batch_(batch), view_{this->data(), n, ld, m, std::ptrdiff_t(ld) * n} {}
 
     /// @brief The descriptor a kernel captures; square (`BatchMat<T, true>`) for an owner made by
     /// square().
@@ -221,7 +223,8 @@ public:
     /// @param q the queue whose device and context own the memory
     /// @param batch the number of vectors
     /// @param n the elements of a vector
-    /// @throws batchlas::invalid_argument for a negative extent
+    /// @throws batchlas::invalid_argument for a negative extent or batch * n > INT_MAX (the view's
+    ///         item offsets are int products)
     /// @throws batchlas::device_error when the allocation fails
     UsmBatchVec(const sycl::queue& q, int batch, int n)
         : UsmBatchBase<T>(q, detail::usm_elements("UsmBatchVec", batch, n), "UsmBatchVec"), batch_(batch), view_(batch_vec(this->data(), n)) {}

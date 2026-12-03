@@ -372,11 +372,18 @@ BATCHLAS_DEVICE_INLINE decltype(auto) frame_call_opts(const Ex& ex, const Worksp
         return 0;
     }
 }
-// The last argument is options(o): move it behind ws.
-template <class R, class Tier, bool Packed, class Ex, class Tup, std::size_t... I>
-BATCHLAS_DEVICE_INLINE decltype(auto) frame_call_split(const Ex& ex, const Workspace& ws, bool live, Tup&& t, std::index_sequence<I...>) {
-    return frame_call_opts<R, Tier, Packed>(ex, ws, live, std::get<sizeof...(I)>(t).value, std::get<I>(static_cast<Tup&&>(t))...);
-}
+// The last argument is options(o): move it behind ws. The operands before it are collected one at
+// a time in Done (no std::tuple, whose functions are not always_inline), so the call inlines in
+// the same order as a hand-written one.
+template <class R, class Tier, bool Packed, class Ex, class... Done> struct frame_call_split {
+    template <class F, class... Rest>
+    static BATCHLAS_DEVICE_INLINE decltype(auto) run(const Ex& ex, const Workspace& ws, bool live, Done&&... done, F&& f, Rest&&... rest) {
+        if constexpr (sizeof...(Rest) == 0) return frame_call_opts<R, Tier, Packed>(ex, ws, live, f.value, static_cast<Done&&>(done)...);
+        else
+            return frame_call_split<R, Tier, Packed, Ex, Done..., F>::run(ex, ws, live, static_cast<Done&&>(done)..., static_cast<F&&>(f),
+                                                                           static_cast<Rest&&>(rest)...);
+    }
+};
 template <class R, class Tier, class T, bool Packed, class Ex, class... A>
 BATCHLAS_DEVICE_INLINE decltype(auto) frame_dispatch(const Ex& ex, const Workspace& ws, bool live, A&&... a) {
     if constexpr (!frame_probe<R>::known) {
@@ -384,8 +391,7 @@ BATCHLAS_DEVICE_INLINE decltype(auto) frame_dispatch(const Ex& ex, const Workspa
                                   "(LAPACK routines) or <batchlas/device/frame_sparse.hh> (sparse routines)");
         return 0;
     } else if constexpr (last_is_options<A...>)
-        return frame_call_split<R, Tier, Packed>(ex, ws, live, std::forward_as_tuple(static_cast<A&&>(a)...),
-                                                 std::make_index_sequence<sizeof...(A) - 1>{});
+        return frame_call_split<R, Tier, Packed, Ex>::run(ex, ws, live, static_cast<A&&>(a)...);
     else return frame_call<R, Tier, T, Packed>(ex, ws, live, static_cast<A&&>(a)...);
 }
 
@@ -614,8 +620,7 @@ template <class Launch> struct Frame {
         else {
             static_assert(detail::list_size<List>::value == 1,
                           "Frame::run: this frame launches several routines; name the one to call: k.run(routine::getrf{}, A, P)");
-            return detail::frame_dispatch<typename detail::list_front<List>::type, tier_type, scalar_type, packed>(ex, ws, live,
-                                                                                                                static_cast<A&&>(a)...);
+            return dispatch<typename detail::list_front<List>::type>(static_cast<A&&>(a)...);
         }
     }
     /// @brief Stores info for this matrix, from the executor's leader and only on a live slot:
@@ -641,8 +646,16 @@ private:
             return 0;
         } else {
             static_assert(sizeof...(A) > 0, "Frame::run: pass the routine's operands after its tag: k.run(routine::getrf{}, A, P)");
-            return detail::frame_dispatch<R, tier_type, scalar_type, packed>(ex, ws, live, static_cast<A&&>(a)...);
+            return dispatch<R>(static_cast<A&&>(a)...);
         }
+    }
+    // The routine gets copies of ex and ws: one that takes them by reference and is not inlined
+    // then holds these, not the frame, so the frame stays out of memory and b and live stay in
+    // registers, as in the hand-written frame (the copies are empty or a few pointers).
+    template <class R, class... A> BATCHLAS_DEVICE_INLINE decltype(auto) dispatch(A&&... a) const {
+        const executor e = ex;
+        const Workspace w = ws;
+        return detail::frame_dispatch<R, tier_type, scalar_type, packed>(e, w, live, static_cast<A&&>(a)...);
     }
 };
 
@@ -682,16 +695,6 @@ template <class Tier> constexpr int tier_bound() {
     if constexpr (tier::is_blocked_v<Tier>) return Tier::nb;
     else return Tier::n_max;
 }
-template <class Body, class Fr> BATCHLAS_DEVICE_INLINE void invoke_body(const Body& body, const Fr& k) {
-#if defined(__clang__) && __clang_major__ >= 18
-    // A call-site always_inline: the body is inlined into the kernel whatever the SYCL front end
-    // takes as the kernel body (docs/guide/device-api.md#device-guide-macros).
-    [[clang::always_inline]] body(k);
-#else
-    body(k);
-#endif
-}
-
 template <class Set, class Body>
 sycl::event launch_frames(sycl::queue& q, GlobalWorkspace& owner, int batch, const WorkspaceSize& sz, const Body& body) {
     owner.reserve(q, sz, batch);
@@ -699,9 +702,16 @@ sycl::event launch_frames(sycl::queue& q, GlobalWorkspace& owner, int batch, con
     const sycl::event e = q.submit([&](sycl::handler& h) {
         owner.depend(h);
         const LocalWorkspace slm = Set::local_workspace(h, sz);
-        h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
+        // The kernel lambda is always_inline and calls the body under a call-site always_inline:
+        // both are inlined into the entry whichever one the SYCL front end takes as the kernel
+        // body (docs/guide/device-api.md#device-guide-macros), with clang < 18 too.
+        h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_DEVICE_BODY BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
             const Frame<Set> k = device::frame<Set>(it, batch, slm, gws, sz);
-            detail::invoke_body(body, k);
+#if defined(__clang__) && __clang_major__ >= 18
+            [[clang::always_inline]] body(k);
+#else
+            body(k);
+#endif
         });
     });
     owner.record(e);
@@ -850,7 +860,8 @@ template <class R, class T, class List> constexpr bool sized_by_n_alone() {
 /// at compile time): views and pointers, not owners or containers (a static_assert refuses a body
 /// that is not device-copyable). Dead slots: every item calls every routine; never branch on
 /// `k.live` or on a per-matrix value around `k.run` on a packed tier, and write per-matrix results
-/// only through `k.store_info` or under `if (k.live)` (Frame).
+/// only through `k.store_info` or under `if (k.live)` (Frame). DPC++/CUDA passes the captured body as
+/// one by-value aggregate, which can cost a few straight-line instructions (potrf Reg<8>: +3 SASS, no loop).
 /// @tparam Routine a routine tag from device::routine
 /// @tparam T the scalar type
 /// @tparam List the tiers to try, in order (default: the routine's tiers_t)

@@ -48,7 +48,7 @@ template <class T> int run(sycl::queue& q, const char* type, int n, int nrhs, in
         // work-group: the frame picks such tiers here because neither routine takes live.
         static_assert(!std::remove_cvref_t<decltype(k)>::packed);
         int r = k.run(Sytrf{}, a[k.b], p[k.b]);
-        if (r == 0) r = k.run(Sytrs{}, a[k.b], p[k.b], x[k.b]);
+        if (r == 0) r = k.run(Sytrs{}, a[k.b], p[k.b], a.rhs(x, k.b));
         k.store_info(inf, r);
     });
     // [easy-sytrs] end
