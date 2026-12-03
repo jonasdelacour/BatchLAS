@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // device_lapack_stedc_tests: the public device::stedc (include/batchlas/device/lapack/stedc.hh,
 // tier::Blocked<1>: in-group divide and conquer, any n) called from a user-style kernel, against
-// the host stedc route (design C.10, Blocked tiers: tolerance plus info parity). The device op
-// tears every off-diagonal (1 x 1 leaves), the host solves steqr leaves, so the two agree to
-// rounding, not bit for bit; the merge bodies (laed2, laed3, laed4) are the same code.
+// the host stedc route (design C.10, Blocked tiers: tolerance plus info parity). Both solve steqr
+// leaves of at most 32, but the trees and the device op's power-of-two scaling differ, so the two
+// agree to rounding, not bit for bit; the merge bodies (laed2, laed3, laed4) are the same code.
 // Guards (docs/developer/agent-guide.md section 8):
 //   - eigenvalues against the host route (Check::values, scaled by ||T||_inf), the device
 //     vectors by eigen_residual and orthogonality on the dense tridiagonal, the 1-D Laplacian
@@ -13,8 +13,8 @@
 //     finite value and still poisoned on return; d and e unchanged (the op does not write them)
 //   - representatives: the Laplacian (e < 0: rho < 0 at every tear), graded (d, e fall by 10 every
 //     4 rows, condition ~1e18 at n = 300) and split with repeated eigenvalues (exact deflation)
-//   - n = 1, 2, 3, 33, 64, 65, 300: NB = 1 multiples +-1 around the 64-wide gemm tile, and n = 300
-//     above the 256 items (each item owns two rows / roots per sub-group of 32)
+//   - n = 1, 2, 3, 31, 32, 33, 64, 65, 300: one leaf up to 32, two from 33 (the leaf cap), +-1
+//     around the 64-wide gemm tile, and n = 300 (16 leaves, four levels; above the 256 items)
 //   - info parity straddled: max_sec_iter = 1 gives info 1 on both the device op and the host's
 //     FusedCta merge (the arm that honours it), the default 50 gives 0 on both
 //   - eigenvalues only (J = NoEigenVectors) bit-identical to the vectors run's w
@@ -23,7 +23,7 @@
 // Deliberate breaks, one per axis, each red on the 4090 (2026-11-06):
 //   merge passes sign 1 to detail::laed2_merge_vector -> StedcMatchesHostRoute (residual)
 //   merge skips the final rank sort      -> StedcMatchesHostRoute (values)
-//   bottom_up drops the - |e(i)| tear    -> StedcMatchesHostRoute (values, residual)
+//   dc_run drops the - |e(i)| tear       -> StedcMatchesHostRoute (values, residual)
 //   dc_layout carves tmp onto qp         -> StedcMatchesHostRoute (residual)
 #include <gtest/gtest.h>
 #include <tests/test_utils.hh>
@@ -255,7 +255,7 @@ TYPED_TEST(DeviceApiStedc, StedcMatchesHostRoute) {
     using T = TypeParam;
     using MV = MatrixView<T, MatrixFormat::Dense>;
     auto& dev = this->dev;
-    for (int n : {1, 2, 3, 33, 64, 65, 300}) {
+    for (int n : {1, 2, 3, 31, 32, 33, 64, 65, 300}) {
         const std::size_t mark = dev.ptrs.size();
         Problem<T> P(n);
         T* d = dev.up(P.d);
@@ -381,7 +381,8 @@ TYPED_TEST(DeviceApiStedc, StedcTierQueries) {
         EXPECT_EQ(sz, L.size);
         EXPECT_EQ(szn, device::detail::dc_layout<T>(n, true).size);
         EXPECT_GE(szn.global_bytes, sz.global_bytes + std::size_t(n) * n * sizeof(T)) << n;
-        EXPECT_GE(sz.local_bytes, device::l3::smem_bytes<device::detail::gemm_cfg<T>>() + sizeof(std::int32_t));
+        EXPECT_GE(sz.local_bytes, device::l3::smem_bytes<device::detail::gemm_cfg<T>>());
+        EXPECT_GE(sz.local_bytes, std::size_t(device::detail::leaf_slots<T>) * device::detail::leaf_elems * sizeof(T));
         const std::size_t nn = std::size_t(n) * n;
         for (const auto* s : {&L.qp, &L.tmp}) {
             EXPECT_LE(s->offset + nn * sizeof(T), sz.global_bytes) << n;

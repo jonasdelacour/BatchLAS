@@ -49,6 +49,7 @@
 #include <batchlas/device/lapack/steqr.hh>
 #include <batchlas/device/lapack/sy2sb.hh>
 #include <batchlas/device/lapack/syev.hh>
+#include <batchlas/device/lapack/syevd.hh>
 #include <batchlas/device/lapack/syevx.hh>
 #include <batchlas/device/lapack/sygst.hh>
 #include <batchlas/device/lapack/sysv.hh>

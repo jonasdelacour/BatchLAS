@@ -4,14 +4,17 @@
 /// @brief The divide-and-conquer tridiagonal eigensolver `stedc` (xSTEDC) inside a kernel: the
 /// eigenvalues, ascending, and optionally the eigenvectors of a real symmetric tridiagonal (d, e).
 ///
-/// One matrix per work-group, any n, in one tier, `tier::Blocked<1>`, on a `WorkGroup<256, 32>`:
-/// every off-diagonal is a tear, so the leaves are 1 x 1 and the merges run bottom-up, widths 1,
-/// 2, 4 and so on. Each merge deflates (`laed2`), solves the secular equation one root per
-/// sub-group (`laed3`, `laed4`) and back-transforms with the in-group gemm. The tier needs
-/// 32-wide sub-groups. Real types only. The merge kernels are in @ref api_device_lowlevel.
+/// One matrix per work-group, any n, in one tier, `tier::Blocked<1>`, on a `WorkGroup<256, 32>`,
+/// in xLAED0's order: (d, e) scaled by a power of two to unit max-norm, the tree halved down to
+/// leaves of at most 32 solved by `steqr<tier::Cta<32>>` (Q in local memory), then the merges
+/// level by level. Each merge deflates (`laed2`), solves the secular equation (`laed4`, the
+/// roots of a whole level spread over the sub-groups) and back-transforms with the in-group
+/// gemm. The tier needs 32-wide sub-groups. Real types only. The merge kernels are in
+/// @ref api_device_lowlevel.
 /// @ingroup api_device_lapack_eig
-// Design C.7, syev Blocked's "stedc (risky)". detail::dc_layout is the workspace plan: the gemm's
-// staging and one slot in local memory; per-matrix vectors and two n x n blocks in global memory.
+// Design C.7 and the syevd design (2026-12). detail::dc_layout is the workspace plan: the gemm's
+// staging in local memory (the leaves' Q share it); per-matrix vectors and two n x n blocks in
+// global memory.
 
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +27,7 @@
 #include <batchlas/device/lapack/laed2.hh>
 #include <batchlas/device/lapack/laed3.hh>
 #include <batchlas/device/lapack/laed4.hh>
+#include <batchlas/device/lapack/steqr.hh>
 #include <batchlas/device/level3/group.hh>
 #include <batchlas/device/sg_partition.hh>
 #include <batchlas/device/tier.hh>
@@ -42,45 +46,52 @@ template <class Real> struct StedcOptions {
 
 namespace detail {
 
-// The executor the tier is written for (the gemm's 16 x 16 items) and one root per sub-group.
-inline constexpr int wg_size = 256, sg_size = 32, part_size = 32;
+// The executor the tier is written for (the gemm's 16 x 16 items), the leaf cap (one
+// steqr<Cta<32>> per sub-group; past 32 the work-group solver is ~14x slower) and the default
+// secular partition width.
+// evidence: docs/perf/stedc.md#stedc-the-leaf-cap-at-the-sub-group-width
+inline constexpr int wg_size = 256, sg_size = 32, part_size = 32, leaf_max = 32;
 template <class Real> using gemm_cfg = l3::cfg::RegTiled<Real, 64, 64, 16, 4, 4>;
+// One leaf's Q in local memory; the leaves share the gemm's staging, leaf_slots of them at once.
+inline constexpr int leaf_elems = leaf_max * leaf_max;
+template <class Real> inline constexpr int leaf_slots = l3::smem_elems<gemm_cfg<Real>>() / leaf_elems;
+static_assert(leaf_slots<float> >= 1 && leaf_slots<double> >= 1, "stedc: the gemm's staging holds a leaf");
 
-// The workspace plan (design C.5). Local: the back-transform's staging and the merge's kept
-// count. Global, per matrix: the poles and weights before (A) and after (B) the sort, the roots,
-// |.| scratch, the column maps and deflation scans (n each), the secular vectors Q' and the
-// gathered columns (n x n each), and Z itself when no vectors are wanted.
+// xLAED0's tree: every node splits at half (left floor(s / 2)) until every leaf is <= leaf_max,
+// so all 2^levels leaves sit at one depth.
+constexpr int dc_levels(int n) {
+    int l = 0;
+    while (((n + (1 << l) - 1) >> l) > leaf_max) ++l;
+    return l;
+}
+
+// The workspace plan (design C.5). Local: the back-transform's staging, which the leaves reuse.
+// Global, per matrix: the scaled tridiagonal (ds, es), the poles and weights before (A) and after
+// (B) the sort, the roots, |.| scratch, the column maps and deflation scans (n each), the leaf
+// table, each merge's kept count, the secular vectors Q' and the gathered columns (n x n each,
+// every merge in its diagonal block), and Z itself when no vectors are wanted.
 template <class Real> struct StedcLayout {
     WsSlot<Real> smem;
-    WsSlot<std::int32_t> reduced;
-    WsSlot<Real> d_a, z_a, d_b, z_b, lam, absx;
-    WsSlot<std::int32_t> map_a, map_b, keep, perm, plocal, scan_inc, scan_exc, rank;
+    WsSlot<Real> ds, es, d_a, z_a, d_b, z_b, lam, absx;
+    WsSlot<std::int32_t> map_a, map_b, keep, perm, plocal, scan_inc, scan_exc, rank, leaf_of, leaf_off, kept;
     WsSlot<Real> qp, tmp, z;
     WorkspaceSize size;
 };
 template <class Real> constexpr StedcLayout<Real> dc_layout(int n, bool own_z) {
     Plan p;
     const std::size_t un = std::size_t(n), nn = un * un;
-    const auto smem = p.take<Real>(WsSpace::Local, std::size_t(l3::smem_elems<gemm_cfg<Real>>()));
-    const auto reduced = p.take<std::int32_t>(WsSpace::Local, 1);
-    const auto d_a = p.take<Real>(WsSpace::Global, un);
-    const auto z_a = p.take<Real>(WsSpace::Global, un);
-    const auto d_b = p.take<Real>(WsSpace::Global, un);
-    const auto z_b = p.take<Real>(WsSpace::Global, un);
-    const auto lam = p.take<Real>(WsSpace::Global, un);
-    const auto absx = p.take<Real>(WsSpace::Global, un);
-    const auto map_a = p.take<std::int32_t>(WsSpace::Global, un);
-    const auto map_b = p.take<std::int32_t>(WsSpace::Global, un);
-    const auto keep = p.take<std::int32_t>(WsSpace::Global, un);
-    const auto perm = p.take<std::int32_t>(WsSpace::Global, un);
-    const auto plocal = p.take<std::int32_t>(WsSpace::Global, un);
-    const auto scan_inc = p.take<std::int32_t>(WsSpace::Global, un);
-    const auto scan_exc = p.take<std::int32_t>(WsSpace::Global, un);
-    const auto rank = p.take<std::int32_t>(WsSpace::Global, un);
-    const auto qp = p.take<Real>(WsSpace::Global, nn);
-    const auto tmp = p.take<Real>(WsSpace::Global, nn);
-    const auto z = p.take<Real>(WsSpace::Global, own_z ? nn : 0);
-    return {smem, reduced, d_a, z_a, d_b, z_b, lam, absx, map_a, map_b, keep, perm, plocal, scan_inc, scan_exc, rank, qp, tmp, z, p.size()};
+    StedcLayout<Real> L{};
+    L.smem = p.take<Real>(WsSpace::Local, std::size_t(l3::smem_elems<gemm_cfg<Real>>()));
+    for (WsSlot<Real>* s : {&L.ds, &L.es, &L.d_a, &L.z_a, &L.d_b, &L.z_b, &L.lam, &L.absx}) *s = p.take<Real>(WsSpace::Global, un);
+    for (WsSlot<std::int32_t>* s : {&L.map_a, &L.map_b, &L.keep, &L.perm, &L.plocal, &L.scan_inc, &L.scan_exc, &L.rank, &L.leaf_of})
+        *s = p.take<std::int32_t>(WsSpace::Global, un);
+    L.leaf_off = p.take<std::int32_t>(WsSpace::Global, un + 1);
+    L.kept = p.take<std::int32_t>(WsSpace::Global, un);
+    L.qp = p.take<Real>(WsSpace::Global, nn);
+    L.tmp = p.take<Real>(WsSpace::Global, nn);
+    L.z = p.take<Real>(WsSpace::Global, own_z ? nn : 0);
+    L.size = p.size();
+    return L;
 }
 
 // rank(i) among x(0..s) by (value, index): a stable ascending sort as a gather-free scatter.
@@ -96,136 +107,251 @@ template <class Real> BATCHLAS_DEVICE_INLINE int sort_rank(const Real* x, int s,
 
 // The workspace's pointers for one matrix.
 template <class Real> struct Ptrs {
-    Real *d_a, *z_a, *d_b, *z_b, *lam, *absx, *qp, *tmp;
-    std::int32_t *map_a, *map_b, *keep, *perm, *plocal, *scan_inc, *scan_exc, *rank;
-    local_mptr<std::int32_t> reduced;
+    Real *ds, *es, *d_a, *z_a, *d_b, *z_b, *lam, *absx, *qp, *tmp;
+    std::int32_t *map_a, *map_b, *keep, *perm, *plocal, *scan_inc, *scan_exc, *rank, *leaf_of, *leaf_off, *kept;
     Workspace smem;
 };
 template <class Real> BATCHLAS_DEVICE_INLINE Ptrs<Real> ptrs(const Workspace& ws, const StedcLayout<Real>& L) {
-    return {carve_global(ws, L.d_a),     carve_global(ws, L.z_a),      carve_global(ws, L.d_b),      carve_global(ws, L.z_b),
-            carve_global(ws, L.lam),     carve_global(ws, L.absx),     carve_global(ws, L.qp),       carve_global(ws, L.tmp),
-            carve_global(ws, L.map_a),   carve_global(ws, L.map_b),    carve_global(ws, L.keep),     carve_global(ws, L.perm),
-            carve_global(ws, L.plocal),  carve_global(ws, L.scan_inc), carve_global(ws, L.scan_exc), carve_global(ws, L.rank),
-            carve_local(ws, L.reduced),  sub_workspace(ws, L.smem)};
+    return {carve_global(ws, L.ds),       carve_global(ws, L.es),       carve_global(ws, L.d_a),      carve_global(ws, L.z_a),
+            carve_global(ws, L.d_b),      carve_global(ws, L.z_b),      carve_global(ws, L.lam),      carve_global(ws, L.absx),
+            carve_global(ws, L.qp),       carve_global(ws, L.tmp),      carve_global(ws, L.map_a),    carve_global(ws, L.map_b),
+            carve_global(ws, L.keep),     carve_global(ws, L.perm),     carve_global(ws, L.plocal),   carve_global(ws, L.scan_inc),
+            carve_global(ws, L.scan_exc), carve_global(ws, L.rank),     carve_global(ws, L.leaf_of),  carve_global(ws, L.leaf_off),
+            carve_global(ws, L.kept),     sub_workspace(ws, L.smem)};
 }
 
-// One merge: rows / columns [o, o + s) of Z hold diag(Q1, Q2) (Q1 m x m), w(o..o + s) the two
-// halves' ascending eigenvalues, rho the tear e(o + m - 1). On return they hold the merged
-// problem's, ascending. Returns this item's count of unconverged roots.
-template <class Ex, class PEx, class W, class Real>
-BATCHLAS_DEVICE_HELPER int merge(const Ex& ex, const PEx& pex, int part_id, int parts, int n, int o, int s, int m, Real rho, const W& w,
-                              const l3::Global<Real>& Z, const Ptrs<Real>& P, std::int32_t max_iter) {
-    const int ld = Z.ld;
-    Real* const q0 = Z.p + o + static_cast<std::ptrdiff_t>(o) * ld;
-    const auto Qn = mat(q0, s, s, ld);
-    const Real sign = rho >= Real(0) ? Real(1) : Real(-1);
+// DcNode k of a level spans leaves [k << sh, (k + 1) << sh) (sh = levels - l); its halves meet at
+// leaf (2k + 1) << (sh - 1).
+struct DcNode {
+    int o, m, s;
+};
+BATCHLAS_DEVICE_INLINE DcNode node_at(const std::int32_t* leaf_off, int sh, int k) {
+    const int o = leaf_off[k << sh], mid = leaf_off[((2 * k + 1) << sh) >> 1], end = leaf_off[(k + 1) << sh];
+    return {o, mid - o, end - o};
+}
 
-    for_each_owned(ex, s, [&](int i) { P.d_a[i] = w(o + i); });
-    laed2_merge_vector(ex, vec(P.z_a, s), m, Qn.sub(0, 0, m, m).row(m - 1), Qn.sub(m, m, s - m, s - m).row(0), sign);
+// This item's secular partition: part_id of parts, P items each.
+template <int P, class Ex> struct DcParts {
+    SgpPartition<P> pex;
+    int part_id, parts;
+    explicit DcParts(const Ex& ex) : pex{ex.it.get_sub_group()} {
+        const int sg_id = static_cast<int>(ex.it.get_sub_group().get_group_linear_id());
+        part_id = sg_id * (sg_size / P) + static_cast<int>(pex.part.get_group_linear_id());
+        parts = Ex::size / P;
+    }
+    // The first of a merge's indices this partition owns: the level's indices are dealt round
+    // robin over the partitions, merge after merge (cum indices precede the merge).
+    BATCHLAS_DEVICE_INLINE int first(int cum) const { return ((part_id - cum) % parts + parts) % parts; }
+};
+
+// One level's merges at once: node k's rows / columns [o, o + s) of Z hold diag(Q1, Q2) (Q1
+// m x m), ds(o..o + s) the halves' eigenvalues, rho the tear es(o + m - 1). On return they hold
+// the merged problems', ascending. Element-wise phases run flat over the level, the secular
+// roots flat over its partitions; laed2 and the gemm run merge by merge. Returns this item's
+// count of unconverged roots.
+template <int P, class Ex, class Real>
+BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, int n, int levels, int l, const l3::Global<Real>& Z, const Ptrs<Real>& W,
+                                    std::int32_t max_iter) {
+    const int ld = Z.ld, sh = levels - l, nodes = 1 << l;
+    int smax = 0;
+    for (int k = 0; k < nodes; ++k) smax = sycl::max(smax, node_at(W.leaf_off, sh, k).s);
+    const auto blk = [&](int o, int s) { return mat(Z.p + o + static_cast<std::ptrdiff_t>(o) * ld, s, s, ld); };
+    const auto rho_of = [&](const DcNode& nd) { return W.es[nd.o + nd.m - 1]; };
+    const auto node_of = [&](int g) { return node_at(W.leaf_off, sh, W.leaf_of[g] >> sh); };
+
+    // The poles and the rank-one vector z = [last row of Q1, sign(rho) first row of Q2] / sqrt(2).
+    for_each_owned(ex, n, [&](int g) {
+        const DcNode nd = node_of(g);
+        const Real sign = rho_of(nd) >= Real(0) ? Real(1) : Real(-1);
+        W.d_a[g] = W.ds[g];
+        W.z_a[g] = g - nd.o < nd.m ? Z(nd.o + nd.m - 1, g) / std::sqrt(Real(2)) : sign * Z(nd.o + nd.m, g) / std::sqrt(Real(2));
+    });
     sync(ex, Mem::Global);
-
-    // The poles ascending (the halves are each sorted; the rank sort does not rely on it).
-    for_each_owned(ex, s, [&](int i) {
-        const int r = sort_rank(P.d_a, s, i);
-        P.d_b[r] = P.d_a[i];
-        P.z_b[r] = P.z_a[i];
-        P.map_b[r] = i;
+    // Each merge's poles ascending (the halves need not be sorted).
+    for_each_owned(ex, n, [&](int g) {
+        const DcNode nd = node_of(g);
+        const int i = g - nd.o, r = nd.o + sort_rank(W.d_a + nd.o, nd.s, i);
+        W.d_b[r] = W.d_a[g];
+        W.z_b[r] = W.z_a[g];
+        W.map_b[r] = i;
     });
     sync(ex, Mem::Global);
 
-    const auto red = P.reduced;
-    laed2(ex, std::int64_t(s), vec(P.d_b, s), vec(P.z_b, s), Qn, vec(P.absx, s), vec(P.d_b, s), [&]() { return rho; }, vec(P.keep, s),
-          [&]() { return P.keep; }, vec(P.perm, s), vec(P.map_b, s), P.plocal, P.scan_inc, [&]() { return P.scan_inc; }, P.scan_exc,
-          [&]() { return P.scan_exc; }, [&](std::int32_t c) { red[0] = c; });
-    sync(ex, Mem::Global);
-    const int dd = red[0];
+    for (int k = 0; k < nodes; ++k) {
+        const DcNode nd = node_at(W.leaf_off, sh, k);
+        const int o = nd.o, s = nd.s;
+        const Real rho = rho_of(nd);
+        std::int32_t* const kept = W.kept + k;
+        laed2(ex, std::int64_t(s), vec(W.d_b + o, s), vec(W.z_b + o, s), blk(o, s), vec(W.absx + o, s), vec(W.d_b + o, s), [&]() { return rho; },
+              vec(W.keep + o, s), [&]() { return W.keep + o; }, vec(W.perm + o, s), vec(W.map_b + o, s), W.plocal + o, W.scan_inc + o,
+              [&]() { return W.scan_inc + o; }, W.scan_exc + o, [&]() { return W.scan_exc + o; }, [&](std::int32_t c) { kept[0] = c; });
+        sync(ex, Mem::Global);
+    }
 
-    // Kept poles first: the secular problem is d_a(0..dd), z_a(0..dd).
-    for_each_owned(ex, s, [&](int i) {
-        const int src = P.perm[i];
-        P.d_a[i] = P.d_b[src];
-        P.z_a[i] = P.z_b[src];
-        P.map_a[i] = P.map_b[src];
+    // Kept poles first: merge k's secular problem is d_a(o..o + dd), z_a(o..o + dd).
+    for_each_owned(ex, n, [&](int g) {
+        const int src = node_of(g).o + W.perm[g];
+        W.d_a[g] = W.d_b[src];
+        W.z_a[g] = W.z_b[src];
+        W.map_a[g] = W.map_b[src];
     });
     sync(ex, Mem::Global);
 
+    // xLAED3 over the level: the roots, the Löwner rescale, the vectors, each phase flat over
+    // every merge's indices with one barrier after it.
     int bad = 0;
-    if (dd > 0) {
-        const auto Qp = mat(P.qp, dd, dd, n);
-        auto Qp_rows = Qp;
-        const auto dv = vec(P.d_a, dd);
-        const auto zv = vec(P.z_a, dd);
-        const VectorView<Real> v(P.z_a, dd);
-        laed3<Real>(ex, pex, part_id, parts, dd, dv, zv, sycl::fabs(Real(2) * rho), max_iter, true, Qp, Qp_rows, v, 0,
-                    [&](std::int32_t k, Real origin, Real tau, bool converged) {
-                        P.lam[k] = origin + tau;
-                        bad += converged ? 0 : 1;
-                    });
-    }
+    const auto secular = [&](auto&& body) {
+        int cum = 0;
+        for (int k = 0; k < nodes; ++k) {
+            const int dd = W.kept[k];
+            if (dd > 0) body(node_at(W.leaf_off, sh, k), dd, pt.first(cum));
+            cum += dd;
+        }
+    };
+    const auto qp_of = [&](const DcNode& nd, int dd) { return mat(W.qp + nd.o + static_cast<std::ptrdiff_t>(nd.o) * n, dd, dd, n); };
+    secular([&](const DcNode& nd, int dd, int first) {
+        const auto dv = vec(W.d_a + nd.o, dd);
+        const auto zv = vec(W.z_a + nd.o, dd);
+        const Real abs_2rho = sycl::fabs(Real(2) * rho_of(nd));
+        const auto Qp = qp_of(nd, dd);
+        for (int j = first; j < dd; j += pt.parts) {
+            const SecularRoot<Real> root = j == dd - 1 ? solve_last<Real>(pt.pex, dv, zv, dd, abs_2rho, max_iter)
+                                                       : solve_inner<Real>(pt.pex, dv, zv, dd, j, abs_2rho, max_iter);
+            if (pt.pex.leader()) {
+                W.lam[nd.o + j] = root.origin + root.tau;
+                bad += root.converged ? 0 : 1;
+            }
+            denominators<Real>(pt.pex, Qp.col(j).head(dd), dv, root.origin, root.tau);
+        }
+    });
+    sync(ex, Mem::Global);
+    secular([&](const DcNode& nd, int dd, int first) {
+        auto Qp = qp_of(nd, dd);
+        const VectorView<Real> v(W.z_a + nd.o, dd);
+        rescale<Real>(true, pt.pex, first, pt.parts, dd, Qp, vec(W.d_a + nd.o, dd), v, 0);
+    });
+    sync(ex, Mem::Global);
+    secular([&](const DcNode& nd, int dd, int first) {
+        const VectorView<Real> v(W.z_a + nd.o, dd);
+        form_vectors<Real>(pt.pex, first, pt.parts, dd, qp_of(nd, dd), v, 0);
+    });
+    sync(ex, Mem::Global);
 
-    // Back-transform: Z(:, k) = Q[:, map_a(k)] for the deflated k >= dd, Q[:, map_a(0..dd)] Q'
-    // for the rest, then every column to its eigenvalue's rank.
-    for_each_owned(ex, s * s, [&](int t) {
-        const int i = t % s, k = t / s;
-        P.tmp[i + static_cast<std::ptrdiff_t>(k) * n] = Qn(i, P.map_a[k]);
+    // Back-transform: Z(:, c) = Q[:, map_a(c)] for the deflated c >= dd, Q[:, map_a(0..dd)] Q'
+    // for the rest, then every column to its eigenvalue's rank. t walks (row i, column g) pairs.
+    const auto pair = [&](int t, auto&& f) {
+        const int g = t / smax, i = t % smax, k = W.leaf_of[g] >> sh;
+        const DcNode nd = node_at(W.leaf_off, sh, k);
+        if (i < nd.s) f(nd, i, g - nd.o, W.kept[k]);
+    };
+    const auto tmp_at = [&](const DcNode& nd, int i, int c) -> Real& { return W.tmp[nd.o + i + static_cast<std::ptrdiff_t>(nd.o + c) * n]; };
+    for_each_owned(ex, n * smax, [&](int t) { pair(t, [&](const DcNode& nd, int i, int c, int) { tmp_at(nd, i, c) = blk(nd.o, nd.s)(i, W.map_a[nd.o + c]); }); });
+    for_each_owned(ex, n, [&](int g) {
+        const int k = W.leaf_of[g] >> sh;
+        W.d_b[g] = g - node_at(W.leaf_off, sh, k).o < W.kept[k] ? W.lam[g] : W.d_a[g];
     });
-    for_each_owned(ex, s, [&](int k) { P.d_b[k] = k < dd ? P.lam[k] : P.d_a[k]; });
     sync(ex, Mem::Global);
-    if (dd > 0) {
-        gemm<Transpose::NoTrans, Transpose::NoTrans, gemm_cfg<Real>>(ex, One{}, l3::Global<Real>{P.tmp, n, s, dd},
-                                                                     l3::Global<Real>{P.qp, n, dd, dd}, Zero{}, l3::Global<Real>{q0, ld, s, dd}, P.smem);
+    for (int k = 0; k < nodes; ++k) {
+        const DcNode nd = node_at(W.leaf_off, sh, k);
+        const int dd = W.kept[k], o = nd.o, s = nd.s;
+        if (dd == 0) continue;
+        const std::ptrdiff_t oo = o + static_cast<std::ptrdiff_t>(o) * n;
+        gemm<Transpose::NoTrans, Transpose::NoTrans, gemm_cfg<Real>>(ex, One{}, l3::Global<Real>{W.tmp + oo, n, s, dd}, l3::Global<Real>{W.qp + oo, n, dd, dd},
+                                                                     Zero{}, l3::Global<Real>{Z.p + o + static_cast<std::ptrdiff_t>(o) * ld, ld, s, dd}, W.smem);
+        sync(ex, Mem::Global);  // the next merge's gemm restages the same local memory
     }
-    for_each_owned(ex, (s - dd) * s, [&](int t) {
-        const int i = t % s, k = dd + t / s;
-        Qn(i, k) = P.tmp[i + static_cast<std::ptrdiff_t>(k) * n];
+    for_each_owned(ex, n * smax, [&](int t) {
+        pair(t, [&](const DcNode& nd, int i, int c, int dd) {
+            if (c >= dd) blk(nd.o, nd.s)(i, c) = tmp_at(nd, i, c);
+        });
     });
-    for_each_owned(ex, s, [&](int k) {
-        const int r = sort_rank(P.d_b, s, k);
-        P.rank[k] = r;
-        w(o + r) = P.d_b[k];
-    });
-    sync(ex, Mem::Global);
-    for_each_owned(ex, s * s, [&](int t) {
-        const int i = t % s, k = t / s;
-        P.tmp[i + static_cast<std::ptrdiff_t>(P.rank[k]) * n] = Qn(i, k);
+    for_each_owned(ex, n, [&](int g) {
+        const DcNode nd = node_of(g);
+        const int r = sort_rank(W.d_b + nd.o, nd.s, g - nd.o);
+        W.rank[g] = r;
+        W.ds[nd.o + r] = W.d_b[g];
     });
     sync(ex, Mem::Global);
-    for_each_owned(ex, s * s, [&](int t) {
-        const int i = t % s, k = t / s;
-        Qn(i, k) = P.tmp[i + static_cast<std::ptrdiff_t>(k) * n];
-    });
+    for_each_owned(ex, n * smax, [&](int t) { pair(t, [&](const DcNode& nd, int i, int c, int) { tmp_at(nd, i, W.rank[nd.o + c]) = blk(nd.o, nd.s)(i, c); }); });
+    sync(ex, Mem::Global);
+    for_each_owned(ex, n * smax, [&](int t) { pair(t, [&](const DcNode& nd, int i, int c, int) { blk(nd.o, nd.s)(i, c) = tmp_at(nd, i, c); }); });
     sync(ex, Mem::Global);
     return bad;
 }
 
-// The op on Z (n x n, column-major, ld): leaves, then the merges bottom-up.
-template <class Ex, class D, class E, class W, class Real>
-BATCHLAS_DEVICE_HELPER int bottom_up(const Ex& ex, const D& d, const E& e, const W& w, const l3::Global<Real>& Z, const Ptrs<Real>& P,
-                            std::int32_t max_iter) {
-    const int n = d.size();
-    // Every off-diagonal tears: w(i) = d(i) - |e(i-1)| - |e(i)|, the 1 x 1 leaves; Z = I.
+// The op on Z (n x n, column-major, ld), xLAED0's order: scale (d, e) by a power of two to unit
+// max-norm (exact; LAPACK's xSTEDC scales too), tear at every leaf boundary, solve the leaves with
+// steqr<Cta<32>> (Q in local memory), merge level by level, sort a lone leaf, unscale.
+template <int P, class Ex, class D, class E, class W, class Real>
+BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W& w, const l3::Global<Real>& Z, const Ptrs<Real>& Wp,
+                               std::int32_t max_iter) {
+    const int n = d.size(), levels = dc_levels(n), leaves = 1 << levels;
+    Real amax = Real(0);
     for_each_owned(ex, n, [&](int i) {
-        Real di = d(i);
-        if (i > 0) di -= sycl::fabs(e(i - 1));
-        if (i + 1 < n) di -= sycl::fabs(e(i));
-        w(i) = di;
+        amax = sycl::fmax(amax, sycl::fabs(Real(d(i))));
+        if (i + 1 < n) amax = sycl::fmax(amax, sycl::fabs(Real(e(i))));
     });
-    for (int j = 0; j < n; ++j) for_each_owned(ex, n, [&](int i) { Z(i, j) = i == j ? Real(1) : Real(0); });
+    amax = allreduce(ex, amax, sycl::maximum<Real>());
+    const int ex2 = amax > Real(0) && sycl::isfinite(amax) ? static_cast<int>(sycl::ilogb(amax)) : 0;
+    const Real scale = sycl::ldexp(Real(1), -ex2);
+
+    // The leaf table: leaf j's offset by halving from the root (left floor(s / 2)).
+    for_each_owned(ex, leaves + 1, [&](int j) {
+        int o = 0, s = n;
+        for (int b = levels - 1; b >= 0; --b) {
+            const int left = s / 2;
+            if ((j >> b) & 1) o += left, s -= left;
+            else s = left;
+        }
+        if (j == leaves) o = n;
+        Wp.leaf_off[j] = o;
+        if (j < leaves)
+            for (int i = o; i < o + s; ++i) Wp.leaf_of[i] = j;
+    });
+    for (int c = 0; c < n; ++c) for_each_owned(ex, n, [&](int i) { Z(i, c) = i == c ? Real(1) : Real(0); });
+    sync(ex, Mem::Global);
+    // Scaled, and torn at the leaf boundaries: rho = e at the tear, d -= |rho| on both sides.
+    for_each_owned(ex, n, [&](int i) {
+        const int j = Wp.leaf_of[i];
+        Real di = Real(d(i)) * scale;
+        if (i > 0 && i == Wp.leaf_off[j]) di -= sycl::fabs(Real(e(i - 1)) * scale);
+        if (i + 1 < n && i + 1 == Wp.leaf_off[j + 1]) di -= sycl::fabs(Real(e(i)) * scale);
+        Wp.ds[i] = di;
+        if (i + 1 < n) Wp.es[i] = Real(e(i)) * scale;
+    });
     sync(ex, Mem::Global);
 
-    const SgpPartition<part_size> pex{ex.it.get_sub_group()};
-    const int sg_id = static_cast<int>(ex.it.get_sub_group().get_group_linear_id());
-    const int parts_per_sg = static_cast<int>(pex.part.get_group_linear_range());
-    const int part_id = sg_id * parts_per_sg + static_cast<int>(pex.part.get_group_linear_id());
-    const int parts = Ex::size / part_size;
-
+    // The leaves, leaf_slots sub-groups at a time, each in its own slice of the local staging.
     int bad = 0;
-    for (int width = 1; width < n; width *= 2) {
-        for (int o = 0; o + width < n; o += 2 * width) {
-            const int s = sycl::min(2 * width, n - o);
-            bad += merge(ex, pex, part_id, parts, n, o, s, width, Real(e(o + width - 1)), w, Z, P, max_iter);
+    const auto sg = ex.it.get_sub_group();
+    const int sg_id = static_cast<int>(sg.get_group_linear_id());
+    if (sg_id < leaf_slots<Real>) {
+        const auto part = make_partition<leaf_max, false>(sg);
+        const Workspace slot{Wp.smem.local + std::size_t(sg_id) * leaf_elems * sizeof(Real), nullptr};
+        for (int j = sg_id; j < leaves; j += leaf_slots<Real>) {
+            const int o = Wp.leaf_off[j], s = Wp.leaf_off[j + 1] - o;
+            const int f = steqr<JobType::EigenVectors, tier::Cta<leaf_max>>(part, vec(Wp.ds + o, s), vec(Wp.es + o, sycl::max(s - 1, 0)),
+                                                                           mat(Z.p + o + static_cast<std::ptrdiff_t>(o) * Z.ld, s, s, Z.ld), slot);
+            bad += part.leader() ? f : 0;
         }
     }
+    sync(ex, Mem::Global);
+
+    const DcParts<P, Ex> pt(ex);
+    for (int l = levels - 1; l >= 0; --l) bad += merge_level<P>(ex, pt, n, levels, l, Z, Wp, max_iter);
+
+    if (levels == 0) {  // one leaf: steqr leaves it unsorted
+        for_each_owned(ex, n, [&](int i) { Wp.rank[i] = sort_rank(Wp.ds, n, i); });
+        sync(ex, Mem::Global);
+        for_each_owned(ex, n * n, [&](int t) { Wp.tmp[t % n + static_cast<std::ptrdiff_t>(Wp.rank[t / n]) * n] = Z(t % n, t / n); });
+        for_each_owned(ex, n, [&](int i) { Wp.d_b[Wp.rank[i]] = Wp.ds[i]; });
+        sync(ex, Mem::Global);
+        for_each_owned(ex, n * n, [&](int t) { Z(t % n, t / n) = Wp.tmp[t]; });
+        for_each_owned(ex, n, [&](int i) { Wp.ds[i] = Wp.d_b[i]; });
+        sync(ex, Mem::Global);
+    }
+    const Real unscale = sycl::ldexp(Real(1), ex2);
+    for_each_owned(ex, n, [&](int i) { w(i) = Wp.ds[i] * unscale; });
     return allreduce(ex, bad, sycl::maximum<int>()) > 0 ? 1 : 0;
 }
 
@@ -254,7 +380,7 @@ template <JobType J, class Real> struct tiers<routine::stedc<J>, Real> {
     using type = tier::list<tier::Blocked<1>>;
 };
 /// @brief The one tier of `stedc`, `tier::Blocked<1>`: real data, any n >= 1, one matrix per
-/// `WorkGroup<256, 32>` (`wg_size` 256, the gemm's item count; `sg_size` 32, one secular root per
+/// `WorkGroup<256, 32>` (`wg_size` 256, the gemm's item count; `sg_size` 32, one leaf per
 /// sub-group), global and local workspace.
 ///
 /// The merges never hold the matrix in local memory, so one tier serves every n.
@@ -284,7 +410,7 @@ template <JobType J, class Real> struct tier_info<routine::stedc<J>, tier::Block
 /// @param      ws    this matrix's slices of `buffer_size<routine::stedc<J>, Tier, T>(n)`
 /// @param[in]  opts  the secular iteration cap
 /// @retval 0  success
-/// @retval 1  a secular root ran out of `opts.max_sec_iter` (xSTEDC's info)
+/// @retval 1  a secular root ran out of `opts.max_sec_iter`, or a leaf did not converge (xSTEDC's info)
 /// @return    The value is uniform over the executor.
 /// @ingroup api_device_lapack_eig
 template <JobType J, class Tier, class Ex, class D, class E, class W, class Z, class Real>
@@ -297,7 +423,7 @@ BATCHLAS_DEVICE_HELPER int stedc(const Ex& ex, const D& d, const E& e, const W& 
     if (n <= 0) return 0;
     const auto g = l3::global_of(z);
     const auto L = detail::dc_layout<Real>(n, false);
-    return detail::bottom_up(ex, d, e, w, l3::Global<Real>{g.p, g.ld, n, n}, detail::ptrs(ws, L), opts.max_sec_iter);
+    return detail::dc_run<detail::part_size>(ex, d, e, w, l3::Global<Real>{g.p, g.ld, n, n}, detail::ptrs(ws, L), opts.max_sec_iter);
 }
 
 /// @brief xSTEDC without eigenvectors on one real symmetric tridiagonal (d, e) inside a kernel:
@@ -314,7 +440,7 @@ BATCHLAS_DEVICE_HELPER int stedc(const Ex& ex, const D& d, const E& e, const W& 
 /// @param      ws    this matrix's slices of `buffer_size<routine::stedc<J>, Tier, T>(n)`
 /// @param[in]  opts  the secular iteration cap
 /// @retval 0  success
-/// @retval 1  a secular root ran out of `opts.max_sec_iter`
+/// @retval 1  a secular root ran out of `opts.max_sec_iter`, or a leaf did not converge
 /// @return    The value is uniform over the executor.
 /// @ingroup api_device_lapack_eig
 template <JobType J, class Tier, class Ex, class D, class E, class W, class Real>
@@ -325,7 +451,7 @@ BATCHLAS_DEVICE_HELPER int stedc(const Ex& ex, const D& d, const E& e, const W& 
     const int n = d.size();
     if (n <= 0) return 0;
     const auto L = detail::dc_layout<Real>(n, true);
-    return detail::bottom_up(ex, d, e, w, l3::Global<Real>{carve_global(ws, L.z), n, n, n}, detail::ptrs(ws, L), opts.max_sec_iter);
+    return detail::dc_run<detail::part_size>(ex, d, e, w, l3::Global<Real>{carve_global(ws, L.z), n, n, n}, detail::ptrs(ws, L), opts.max_sec_iter);
 }
 
 }  // namespace batchlas::device

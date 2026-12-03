@@ -78,6 +78,7 @@ static_assert(runs_any<rt::ormqr<Side::Right, Transpose::Trans>, C<M>, C<V>, C<M
 static_assert(runs_any<rt::ormbr<dv::Vect::P, Side::Right, Transpose::Trans>, C<M>, C<V>, C<M>, W>);
 static_assert(runs_any<rt::sygst<dv::Itype::AB, Uplo::Upper>, C<M>, C<M>, W>);
 static_assert(runs_any<rt::syev<JobType::EigenVectors, Uplo::Upper>, C<M>, C<V>, W, C<dv::SyevOptions<F>>>);
+static_assert(runs_any<rt::syevd<JobType::EigenVectors, Uplo::Upper>, C<M>, C<V>, W, C<dv::SyevdOptions<F>>>);
 static_assert(runs_any<rt::stedc<JobType::EigenVectors>, C<V>, C<V>, C<V>, C<M>, W, C<dv::StedcOptions<F>>>);
 static_assert(runs_any<rt::steqr<JobType::EigenVectors>, C<V>, C<V>, C<M>, W>);
 static_assert(runs_any<rt::gesvd<SvdVectors::All, SvdVectors::None>, C<M>, C<V>, C<M>, C<M>, W>);

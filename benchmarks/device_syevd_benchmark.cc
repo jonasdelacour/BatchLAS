@@ -5,6 +5,7 @@
 //   0 syev Blocked, whole       1 sytrd only
 //   2 syev Blocked without steqr (Z = I into ormqr, then the sort and copy-out)
 //   3 stedc<EigenVectors, Blocked<1>> alone   4 steqr<EigenVectors, Blocked<1>> alone (Z = I)
+//   5 syevd Blocked, whole   6, 7 stedc alone with 8- and 16-wide secular partitions (32 is arm 3)
 // "Time (ms) / matrix" is the per-problem time Avery's d&c reports.
 #include <batchlas/util/minibench.hh>
 
@@ -25,12 +26,13 @@ namespace dv = batchlas::device;
 
 template <typename Benchmark> inline void DeviceSyevdBenchSizes(Benchmark* b) {
     for (int n : {160, 240, 280, 320})
-        for (int arm = 0; arm < 5; ++arm) b->Args({n, 512, arm});
+        for (int arm = 0; arm < 8; ++arm) b->Args({n, 512, arm});
 }
 
 using SyevR = dv::routine::syev<JobType::EigenVectors, Uplo::Lower>;
 template <class T> using SyevL = dv::launch<SyevR, dv::tier::Blocked<32>, T>;
 template <class T> using StedcL = dv::launch<dv::routine::stedc<JobType::EigenVectors>, dv::tier::Blocked<1>, T>;
+template <class T> using SyevdL = dv::launch<dv::routine::syevd<JobType::EigenVectors, Uplo::Lower>, dv::tier::Blocked<32>, T>;
 template <class T> using SteqrL = dv::launch<dv::routine::steqr<JobType::EigenVectors>, dv::tier::Blocked<1>, T>;
 
 // syev_blocked_run's body (real, Lower) up to arm: 1 stops after sytrd, 2 runs all but steqr.
@@ -98,7 +100,22 @@ template <int Arm, class T> void launch_stages(sycl::queue& sq, T* a, int ld, lo
     });
 }
 
-template <class T> void launch_stedc(sycl::queue& sq, const T* d0, const T* e0, T* w, T* z, std::byte* gws, int n, int batch) {
+template <class T> void launch_syevd(sycl::queue& sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch) {
+    using L = SyevdL<T>;
+    const auto sz = L::buffer_size(n);
+    sq.submit([&](sycl::handler& h) {
+        auto slm = dv::local_workspace<L>(h, sz);
+        h.parallel_for(L::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
+            const auto ex = L::exec(it);
+            const auto s = L::slot(it, batch);
+            (void)dv::syevd<JobType::EigenVectors, Uplo::Lower, dv::tier::Blocked<32>>(ex, dv::mat(a + s.b * stride, n, n, ld), dv::vec(w + long(s.b) * n, n),
+                                                                                       L::workspace(it, slm, gws, sz));
+        });
+    });
+}
+
+// P: the secular partition width (dv::detail::part_size is the public op's).
+template <int P, class T> void launch_stedc(sycl::queue& sq, const T* d0, const T* e0, T* w, T* z, std::byte* gws, int n, int batch) {
     using L = StedcL<T>;
     const auto sz = L::buffer_size(n);
     sq.submit([&](sycl::handler& h) {
@@ -107,9 +124,9 @@ template <class T> void launch_stedc(sycl::queue& sq, const T* d0, const T* e0, 
             const auto ex = L::exec(it);
             const auto s = L::slot(it, batch);
             const long b = s.b;
-            (void)dv::stedc<JobType::EigenVectors, dv::tier::Blocked<1>>(ex, dv::vec(d0 + b * n, n), dv::vec(e0 + b * n, n - 1), dv::vec(w + b * n, n),
-                                                                        dv::mat(z + b * n * n, n, n, n), L::workspace(it, slm, gws, sz),
-                                                                        dv::StedcOptions<T>{});
+            const auto L0 = dv::detail::dc_layout<T>(n, false);
+            (void)dv::detail::dc_run<P>(ex, dv::vec(d0 + b * n, n), dv::vec(e0 + b * n, n - 1), dv::vec(w + b * n, n), dv::l3::Global<T>{z + b * n * n, n, n, n},
+                                        dv::detail::ptrs(L::workspace(it, slm, gws, sz), L0), 50);
         });
     });
 }
@@ -153,6 +170,7 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
     std::size_t gbytes = SyevL<T>::buffer_size(n).global_bytes;
     gbytes = std::max(gbytes, StedcL<T>::buffer_size(n).global_bytes);
     gbytes = std::max(gbytes, SteqrL<T>::buffer_size(n).global_bytes);
+    gbytes = std::max(gbytes, SyevdL<T>::buffer_size(n).global_bytes);
     const std::size_t un = std::size_t(n), ub = std::size_t(batch);
     std::byte* gws = sycl::malloc_device<std::byte>(std::max<std::size_t>(gbytes, 16) * ub, sq);
     T* w = sycl::malloc_device<T>(un * ub, sq);
@@ -182,8 +200,11 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
             case 0: launch_stages<0, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
             case 1: launch_stages<1, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
             case 2: launch_stages<2, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
-            case 3: launch_stedc<T>(sq, d0, e0, w, z, gws, n, batch); break;
-            default: launch_steqr<T>(sq, d0, e0, dw, ew, z, gws, n, batch); break;
+            case 3: launch_stedc<dv::detail::part_size, T>(sq, d0, e0, w, z, gws, n, batch); break;
+            case 4: launch_steqr<T>(sq, d0, e0, dw, ew, z, gws, n, batch); break;
+            case 5: launch_syevd<T>(sq, a, ld, stride, w, gws, n, batch); break;
+            case 6: launch_stedc<8, T>(sq, d0, e0, w, z, gws, n, batch); break;
+            default: launch_stedc<16, T>(sq, d0, e0, w, z, gws, n, batch); break;
         }
         (void)guard;
     });

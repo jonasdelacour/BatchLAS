@@ -24,6 +24,16 @@ short hexadecimal ids are commits of the 1.0 release branch.
   (included by `<batchlas/device/lapack.hh>`), the sparse ones in
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
+- `device::syevd<J, UL, tier::Blocked<32>>` (`<batchlas/device/lapack/syevd.hh>`): xSYEVD /
+  xHEEVD in one work-group, `syev`'s `sytrd` and `ormqr` around the in-group `stedc`. Its global
+  workspace is about \f$3n^2\f$ elements per matrix (`syev` Blocked: about \f$1.2n^2\f$).
+
+### Changed {#changelog-unreleased-changed}
+
+- `device::stedc` (and with it `device::bdsdc`) runs LAPACK's tree: (d, e) scaled by a power of two,
+  leaves of at most 32 solved by `steqr<Cta<32>>`, the merges level by level. Its eigenvalues and
+  vectors change in the last bits, its `buffer_size` changes, and `info` is also 1 when a leaf does
+  not converge.
 
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 

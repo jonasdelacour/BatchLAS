@@ -369,6 +369,7 @@ The getrs tiers share getrf's executor and local plan, so both run in one kernel
 | Routine | Tiers |
 | --- | --- |
 | `syev<J, UL, Tier>(ex, A, W, ws, SyevOptions<R>{}, live)` (ascending `W`; `A` holds the eigenvectors) | `Cta<4>`, `Cta<8>`, `Cta<16>`, `Cta<32>`, `Blocked<32>` |
+| `syevd<J, UL, Tier>(ex, A, W, ws, SyevdOptions<R>{}, live)` (as `syev`; divide and conquer with vectors, @ref algo_syevd) | `Blocked<32>` |
 | `sytrd<UL, Tier>(ex, A, d, e, tau, ws, live)` | `Cta<4>` .. `Cta<32>`; `Blocked<32>` for `Uplo::Lower` only |
 | `steqr<J, Tier>(ex, d, e, z, ws, SteqrOptions{}, live)` (eigenvalues unsorted in `d`) | `Cta<4>` .. `Cta<32>`, `Blocked<1>` |
 | `stedc<J, Tier>(ex, d, e, w[, z], ws, StedcOptions<R>{})` | `Blocked<1>` |
@@ -454,6 +455,13 @@ reads is 0.
 
 \include device/syev_any_n.cc
 
+### Divide and conquer for any n: syevd.cc {#device-guide-example-syevd}
+
+`Blocked<32>`, one matrix per `WorkGroup<256>`, fp64; its global workspace is about three times
+`syev`'s.
+
+\include device/syevd.cc
+
 ### In-group gemm: gemm_group.cc {#device-guide-example-gemm}
 
 No tier: the `l3::cfg` preset fixes the executor and the local stage.
@@ -479,7 +487,7 @@ No tier: the `l3::cfg` preset fixes the executor and the local stage.
 ## Not provided as device routines {#device-guide-not-provided}
 
 - `gesvdj` (one-sided Jacobi SVD) at any tier; use `gesvd`.
-- The `syevd` and `syevx` drivers: compose `sytrd`, `stedc`, `stebz` and `stein` in one kernel.
+- The `syevx` driver: compose `sytrd`, `stebz` and `stein` in one kernel.
 - The two-stage `syev` driver: `sy2sb` and `sb2st` are routines, the driver is host-only.
 - Cta tiers of `potrs`, `posv` and `potri`.
 - Lanczos (operator-based, host-only).

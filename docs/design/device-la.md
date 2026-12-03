@@ -96,7 +96,7 @@ the replaced code and the accepted exceptions are on @ref perf_device_la.
 | Not yet a device op for every n | Status |
 | --- | --- |
 | gesvdj as a device op (any tier) | not started: the host gesvdj is a CTA kernel (n <= 64, SLM-resident); a `Blocked` one-sided Jacobi over global columns has no host route to back or check it, and `gesvd` `Blocked` already covers every n |
-| syevd / syevx drivers | `sytrd`, `stedc`, `stebz` / `stein` compose in one kernel; no driver op |
+| syevx driver | `sytrd`, `stebz` / `stein` compose in one kernel; no driver op (`syevd` is a device op, `Blocked<32>`) |
 | the two-stage driver | sy2sb and sb2st are device ops; the driver stays host-launched |
 | Cta tiers of potrs, posv, potri | the host `tiny` / `fused` / `cta` bodies stay host-launched |
 | gemm register tiles, gemv_native, trsm diagonal solve, verification, sort | tuned host kernels on the device components, no separate device op |

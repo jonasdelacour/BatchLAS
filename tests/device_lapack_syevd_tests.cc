@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: MIT
+// device_lapack_syevd_tests: device::syevd<J, UL, tier::Blocked<32>> (include/batchlas/device/
+// lapack/syevd.hh: syev Blocked's sytrd and ormqr around the in-group stedc) from a user-style
+// kernel. Guards (docs/developer/agent-guide.md section 8):
+//   - eigenvalues against LAPACKE dsyevd / zheevd on the stored matrix (Check::values, scaled by
+//     max |lambda|), residual and orthogonality by EXPECT_VERIFY; no self-reference
+//   - inputs: graded spectrum 1e-6 .. 1e6, a cluster 1 + k eps, multiplicity 8 (each H D H with H
+//     a Householder reflector), glued Wilkinson W21+ blocks (already tridiagonal: tau = 0)
+//   - n straddles the leaf cap and the 64-wide gemm tile: 1, 2, 31, 32, 33, 63, 65, 320, and 511,
+//     512 (the ceiling launch, fp64 the heaviest)
+//   - lda = n + 3 with NaN pads, W at inc 2 with NaN pads (both untouched), the workspace filled
+//     with 1e30; Upper input with NaN in the lower triangle
+//   - batch 1024 of one matrix: every item bit-identical to item 0 (Saturating, heavy tier)
+//   - a 2^60 (fp32) / 2^500 (fp64) scaled copy, up and down: the same vectors bit for bit, W
+//     scaled exactly (stedc's power-of-two scaling)
+//   - info straddled: max_sec_iter 1 gives 1, 50 gives 0
+//   - J = NoEigenVectors is syev Blocked's values-only path, bit for bit
+// Deliberate breaks, one per axis, each red on the 4090 (2026-12-03):
+//   rescale with do_rescale = false               -> orthogonality (HardSpectra)
+//   laed2's deflation tolerance x 1e-3            -> orthogonality (HardSpectra, multiplicity 8)
+//   no barrier after the leaves                   -> HardSpectra, SaturatingBatch
+//   the roots of every merge but the first skipped -> values, residual (HardSpectra)
+//   ormqr skipped                                 -> residual (HardSpectra)
+#include <gtest/gtest.h>
+#include <tests/test_utils.hh>
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#include <batchlas/device/lapack/syevd.hh>
+#include <batchlas/verify/reference.hh>
+#include <src/queue.hh>
+
+using namespace batchlas;
+using batchlas::verify::Check;
+using test_utils::uval;
+
+namespace {
+
+namespace dv = batchlas::device;
+constexpr int kNB = 32;
+using Tier = dv::tier::Blocked<kNB>;
+constexpr JobType kV = JobType::EigenVectors;
+constexpr JobType kN = JobType::NoEigenVectors;
+constexpr int kWInc = 2;
+constexpr int kKinds = 4;
+
+template <class T> using Re = typename dv::Arith<T>::real_t;
+template <class T> constexpr bool kCplx = dv::Arith<T>::is_complex;
+template <class T> bool same_bits(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+template <class T> T nan_v() { return T(std::numeric_limits<Re<T>>::quiet_NaN()); }
+
+struct Dev {
+    std::optional<Queue> ctx = test_utils::sycl_device_visible() ? std::optional<Queue>(std::in_place, Device::default_device()) : std::nullopt;
+    sycl::queue& q() { return sycl_queue(*ctx); }
+    // Shared USM: eigen_residual / orthogonality read the views on the host.
+    template <class T> T* up(const std::vector<T>& h) {
+        T* p = sycl::malloc_shared<T>(std::max<std::size_t>(h.size(), 1), q());
+        if (!h.empty()) q().memcpy(p, h.data(), h.size() * sizeof(T)).wait();
+        ptrs.push_back(p);
+        return p;
+    }
+    template <class T> std::vector<T> down(const T* p, std::size_t n) {
+        std::vector<T> h(n);
+        if (n) q().memcpy(h.data(), p, n * sizeof(T)).wait();
+        return h;
+    }
+    ~Dev() {
+        if (ctx)
+            for (void* p : ptrs) sycl::free(p, q());
+    }
+    std::vector<void*> ptrs;
+};
+
+// Matrix kind k of order n (column-major, ld n), in double: 0 graded (+-1e-6 .. 1e6), 1 a cluster
+// 1 + k eps(T), 2 multiplicity 8, each H D H; 3 glued Wilkinson W21+ (d = |10 - i mod 21|, e = 1,
+// glue 1e-7). seed varies H.
+template <class T> std::vector<std::complex<double>> kind_matrix(int k, int n, std::uint64_t seed) {
+    std::vector<std::complex<double>> a(std::size_t(n) * n, 0.0);
+    if (k == 3) {
+        for (int i = 0; i < n; ++i) {
+            a[i + std::size_t(i) * n] = std::abs(10 - i % 21);
+            if (i + 1 < n) a[i + 1 + std::size_t(i) * n] = a[i + std::size_t(i + 1) * n] = (i % 21 == 20) ? 1e-7 : 1.0;
+        }
+        return a;
+    }
+    const double eps = std::numeric_limits<Re<T>>::epsilon();
+    std::vector<double> d(n);
+    for (int i = 0; i < n; ++i) {
+        if (k == 0) d[i] = (i % 2 ? -1.0 : 1.0) * std::pow(10.0, n > 1 ? -6.0 + 12.0 * i / (n - 1) : 0.0);
+        else if (k == 1) d[i] = 1.0 + (i % 9 - 4) * eps;
+        else d[i] = (i % 2 ? -1.0 : 1.0) * (1.0 + i / 8);
+    }
+    // H D H^H = D - (u (D u)^H + (D u) u^H) 2 / uu + u u^H 4 (u^H D u) / uu^2.
+    std::vector<std::complex<double>> u(n), du(n);
+    double uu = 0, udu = 0;
+    for (int i = 0; i < n; ++i) {
+        u[i] = kCplx<T> ? std::complex<double>(uval(seed * 7919 + 2 * i), uval(seed * 7919 + 2 * i + 1)) : uval(seed * 7919 + i);
+        du[i] = d[i] * u[i];
+        uu += std::norm(u[i]);
+        udu += d[i] * std::norm(u[i]);
+    }
+    for (int c = 0; c < n; ++c)
+        for (int r = 0; r < n; ++r) {
+            std::complex<double> s = r == c ? d[r] : 0.0;
+            s -= (u[r] * std::conj(du[c]) + du[r] * std::conj(u[c])) * (2.0 / uu);
+            s += u[r] * std::conj(u[c]) * (4.0 * udu / (uu * uu));
+            if (r == c) s = s.real();
+            a[r + std::size_t(c) * n] = s;
+        }
+    return a;
+}
+template <class T> T narrow(std::complex<double> x) {
+    if constexpr (kCplx<T>) return T(Re<T>(x.real()), Re<T>(x.imag()));
+    else return T(x.real());
+}
+
+// A batch on the device layout: item b at stride ld * n, UL's triangle holds data, the other
+// triangle (and the pad rows) NaN.
+template <class T> struct Batch {
+    int n, ld, batch;
+    std::vector<T> a;     // device layout
+    std::vector<T> full;  // every item, both triangles, ld n
+};
+template <class T> Batch<T> make_batch(int n, int batch, Uplo ul, auto&& item) {
+    Batch<T> B{n, n + 3, batch, std::vector<T>(std::size_t(n + 3) * n * batch, nan_v<T>()), std::vector<T>(std::size_t(n) * n * batch)};
+    for (int b = 0; b < batch; ++b) {
+        const std::vector<std::complex<double>> m = item(b);
+        for (int c = 0; c < n; ++c)
+            for (int r = 0; r < n; ++r) {
+                const T x = narrow<T>(m[r + std::size_t(c) * n]);
+                B.full[std::size_t(b) * n * n + r + std::size_t(c) * n] = x;
+                if (ul == Uplo::Upper ? r <= c : r >= c) B.a[std::size_t(b) * B.ld * n + r + std::size_t(c) * B.ld] = x;
+            }
+    }
+    return B;
+}
+
+template <class T> struct Out {
+    T* a;      // the vectors, device layout (shared)
+    Re<T>* w;  // stride n * kWInc + 1, inc kWInc
+    int sw;
+    std::vector<int> info;
+};
+
+template <JobType J, Uplo UL, class T> class SyevdKernel;
+template <JobType J, Uplo UL, class T> Out<T> run(Dev& dev, const Batch<T>& B, std::int32_t max_sec_iter = 50) {
+    using R = dv::routine::syevd<J, UL>;
+    using L = dv::launch<R, Tier, T>;
+    const int n = B.n, ld = B.ld, batch = B.batch;
+    Out<T> o{dev.up(B.a), nullptr, n * kWInc + 1, {}};
+    o.w = dev.up(std::vector<Re<T>>(std::size_t(o.sw) * batch, std::numeric_limits<Re<T>>::quiet_NaN()));
+    int* info = dev.up(std::vector<int>(batch, -7));
+    const auto sz = L::buffer_size(n);
+    // The global workspace poisoned with 1e30 (every byte pattern a real 1e30).
+    std::byte* gws = reinterpret_cast<std::byte*>(dev.up(std::vector<Re<T>>(sz.global_bytes * batch / sizeof(Re<T>) + 1, Re<T>(1e30))));
+    T* const a = o.a;
+    Re<T>* const w = o.w;
+    const int sw = o.sw;
+    dv::SyevdOptions<Re<T>> opts;
+    opts.max_sec_iter = max_sec_iter;
+    dev.q().submit([&](sycl::handler& h) {
+           auto slm = dv::local_workspace<L>(h, sz);
+           h.parallel_for<SyevdKernel<J, UL, T>>(L::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
+               const auto ex = L::exec(it);
+               const auto s = L::slot(it, batch);
+               const int r = dv::syevd<J, UL, Tier>(ex, dv::mat(a + std::size_t(s.b) * ld * n, n, n, ld), dv::vec(w + std::size_t(s.b) * sw, n, kWInc),
+                                                    L::workspace(it, slm, gws, sz), opts, s.live);
+               if (s.live && ex.leader()) info[s.b] = r;
+           });
+       }).wait_and_throw();
+    o.info = dev.down(info, batch);
+    return o;
+}
+
+// Item b's eigenvalues (dense, n) from the strided W.
+template <class T> std::vector<double> w_of(const Out<T>& o, int n, int b) {
+    std::vector<double> w(n);
+    for (int i = 0; i < n; ++i) w[i] = o.w[std::size_t(b) * o.sw + std::size_t(i) * kWInc];
+    return w;
+}
+
+// Pads: A's rows n..ld and W's gaps still NaN; for Lower, the strict upper triangle is
+// overwritten by the vectors, so only the pad rows are checked.
+template <class T> int pads_touched(const Batch<T>& B, const Out<T>& o) {
+    int k = 0;
+    for (int b = 0; b < B.batch; ++b) {
+        for (int c = 0; c < B.n; ++c)
+            for (int r = B.n; r < B.ld; ++r) k += !same_bits(o.a[std::size_t(b) * B.ld * B.n + r + std::size_t(c) * B.ld], nan_v<T>());
+        for (int i = 0; i < o.sw; ++i)
+            if (i % kWInc != 0 || i / kWInc >= B.n) k += !std::isnan(o.w[std::size_t(b) * o.sw + i]);
+    }
+    return k;
+}
+
+// Values against LAPACKE (?syevd / ?heevd on the stored matrix, promoted), residual and
+// orthogonality, for items.
+template <class T> void expect_accurate(Dev& dev, const Batch<T>& B, const Out<T>& o, const std::vector<int>& items, const std::string& tag) {
+    using MV = MatrixView<T, MatrixFormat::Dense>;
+    const int n = B.n;
+    using D = std::conditional_t<kCplx<T>, std::complex<double>, double>;
+    for (int b : items) {
+        const auto w = w_of(o, n, b);
+        EXPECT_TRUE(std::is_sorted(w.begin(), w.end())) << tag << " item " << b;
+        std::vector<D> a(std::size_t(n) * n);
+        for (std::size_t x = 0; x < a.size(); ++x) a[x] = D(B.full[std::size_t(b) * n * n + x]);
+        std::vector<double> ref;
+        ASSERT_TRUE(batchlas::verify::eigenvalues(n, a, ref)) << tag << ": LAPACKE ?syevd failed";
+        double err = 0, scale = 1e-300;
+        for (int i = 0; i < n; ++i) {
+            err = std::max(err, std::fabs(w[i] - ref[i]));
+            scale = std::max(scale, std::fabs(ref[i]));
+        }
+        EXPECT_VERIFY(T, Check::values, n, err / scale) << tag << " item " << b;
+    }
+    T* full = dev.up(B.full);
+    const MV A0(full, n, n, n, n * n, B.batch);
+    const MV V(o.a, n, n, B.ld, B.ld * n, B.batch);
+    const VectorView<Re<T>> W(o.w, n, B.batch, kWInc, o.sw);
+    EXPECT_VERIFY(T, Check::eigen_residual, n, MV::eigen_residual(*dev.ctx, A0, V, W, items)) << tag;
+    EXPECT_VERIFY(T, Check::orthogonality, n, MV::orthogonality(*dev.ctx, V, items)) << tag;
+}
+
+template <class T> class DeviceApiSyevd : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if (!dev.ctx) GTEST_SKIP() << "no SYCL device visible";
+        if (test_utils::lacks_fp64<T>(dev.q().get_device())) GTEST_SKIP() << "device has no fp64";
+        if (!batchlas::verify::have_reference) GTEST_SKIP() << "no LAPACKE reference in this build";
+        bool fits = false;
+        try {
+            dv::with_tier<dv::routine::syevd<kV, Uplo::Lower>, T>(dev.q().get_device(), 1, [&](auto) { fits = true; });
+        } catch (const batchlas::invalid_argument&) {
+        }
+        if (!fits) GTEST_SKIP() << "no syevd tier fits this device (work-group 256, sub-group 32)";
+    }
+    Dev dev;
+};
+using RealTypes = ::testing::Types<float, double>;
+TYPED_TEST_SUITE(DeviceApiSyevd, RealTypes);
+template <class T> class DeviceApiSyevdComplex : public DeviceApiSyevd<T> {};
+using ComplexTypes = ::testing::Types<std::complex<float>, std::complex<double>>;
+TYPED_TEST_SUITE(DeviceApiSyevdComplex, ComplexTypes);
+
+// One launch per n, item k of kind k; Lower storage.
+template <class T> void hard_spectra(Dev& dev, std::initializer_list<int> ns) {
+    for (int n : ns) {
+        const std::string tag = "n=" + std::to_string(n);
+        const auto B = make_batch<T>(n, kKinds, Uplo::Lower, [&](int b) { return kind_matrix<T>(b, n, 3 + b); });
+        const auto o = run<kV, Uplo::Lower>(dev, B);
+        for (int b = 0; b < kKinds; ++b) EXPECT_EQ(o.info[b], 0) << tag << " kind " << b;
+        EXPECT_EQ(pads_touched(B, o), 0) << tag;
+        expect_accurate(dev, B, o, {0, 1, 2, 3}, tag);
+    }
+}
+TYPED_TEST(DeviceApiSyevd, HardSpectraAgainstLapacke) { hard_spectra<TypeParam>(this->dev, {1, 2, 31, 32, 33, 63, 65, 320}); }
+// The ceiling launch: n = 512 needs the most workspace and the deepest tree here.
+TYPED_TEST(DeviceApiSyevd, HardSpectraAtTheCeiling) { hard_spectra<TypeParam>(this->dev, {511, 512}); }
+
+TYPED_TEST(DeviceApiSyevd, UpperIgnoresThePoisonedLowerTriangle) {
+    using T = TypeParam;
+    for (int n : {33, 65}) {
+        const auto B = make_batch<T>(n, kKinds, Uplo::Upper, [&](int b) { return kind_matrix<T>(b, n, 5 + b); });
+        const auto o = run<kV, Uplo::Upper>(this->dev, B);
+        for (int b = 0; b < kKinds; ++b) EXPECT_EQ(o.info[b], 0) << "n=" << n;
+        EXPECT_EQ(pads_touched(B, o), 0) << "n=" << n;
+        expect_accurate(this->dev, B, o, {0, 1, 2, 3}, "upper n=" + std::to_string(n));
+    }
+}
+
+TYPED_TEST(DeviceApiSyevd, SaturatingBatchIsBitIdentical) {
+    using T = TypeParam;
+    constexpr int kBatch = 1024;
+    for (int n : {33, 65}) {
+        const auto B = make_batch<T>(n, kBatch, Uplo::Lower, [&](int) { return kind_matrix<T>(0, n, 11); });
+        const auto o = run<kV, Uplo::Lower>(this->dev, B);
+        const std::size_t per_a = std::size_t(B.ld) * n;
+        int diff = 0, bad_info = 0;
+        for (int b = 1; b < kBatch; ++b) {
+            bad_info += o.info[b] != 0;
+            for (std::size_t x = 0; x < per_a; ++x) diff += !same_bits(o.a[b * per_a + x], o.a[x]);
+            for (int i = 0; i < o.sw; ++i) diff += !same_bits(o.w[std::size_t(b) * o.sw + i], o.w[i]);
+        }
+        EXPECT_EQ(diff, 0) << "n=" << n;
+        EXPECT_EQ(bad_info + (o.info[0] != 0), 0) << "n=" << n;
+        expect_accurate(this->dev, B, o, {0, kBatch - 1}, "saturating n=" + std::to_string(n));
+    }
+}
+
+// Items: A, 2^k A, 2^-k A (k = 60 fp32, 500 fp64; random symmetric, no underflow on the way).
+TYPED_TEST(DeviceApiSyevd, PowerOfTwoScaledCopyGivesTheSameVectors) {
+    using T = TypeParam;
+    const int k = std::is_same_v<T, float> ? 60 : 500;
+    for (int n : {33, 65}) {
+        std::vector<std::complex<double>> m(std::size_t(n) * n);
+        for (int c = 0; c < n; ++c)
+            for (int r = c; r < n; ++r) m[r + std::size_t(c) * n] = m[c + std::size_t(r) * n] = double(T(uval(977 * n + r * n + c)));
+        const double f[3] = {1.0, std::ldexp(1.0, k), std::ldexp(1.0, -k)};
+        const auto B = make_batch<T>(n, 3, Uplo::Lower, [&](int b) {
+            auto s = m;
+            for (auto& x : s) x *= f[b];
+            return s;
+        });
+        const auto o = run<kV, Uplo::Lower>(this->dev, B);
+        const std::size_t per_a = std::size_t(B.ld) * n;
+        for (int b = 1; b < 3; ++b) {
+            EXPECT_EQ(o.info[b], 0);
+            int diff = 0;
+            for (std::size_t x = 0; x < per_a; ++x) diff += !same_bits(o.a[b * per_a + x], o.a[x]);
+            for (int i = 0; i < n; ++i) diff += !same_bits(T(o.w[std::size_t(b) * o.sw + i * kWInc]), T(std::ldexp(o.w[i * kWInc], b == 1 ? k : -k)));
+            EXPECT_EQ(diff, 0) << "n=" << n << " scale 2^" << (b == 1 ? k : -k);
+        }
+        expect_accurate(this->dev, B, o, {0}, "scaled n=" + std::to_string(n));
+    }
+}
+
+TYPED_TEST(DeviceApiSyevd, InfoStraddlesTheSecularCap) {
+    using T = TypeParam;
+    const int n = 65;
+    const auto B = make_batch<T>(n, 3, Uplo::Lower, [&](int b) { return kind_matrix<T>(b, n, 17); });
+    const auto lo = run<kV, Uplo::Lower>(this->dev, B, 1);
+    const auto hi = run<kV, Uplo::Lower>(this->dev, B, 50);
+    for (int b = 0; b < 3; ++b) {
+        EXPECT_EQ(lo.info[b], 1) << "max_sec_iter 1, item " << b;
+        EXPECT_EQ(hi.info[b], 0) << "max_sec_iter 50, item " << b;
+    }
+}
+
+// J = NoEigenVectors runs syev Blocked's values-only path (xSYEVD with jobz = N calls xSTERF).
+template <class T> class SyevBlockedValues;
+TYPED_TEST(DeviceApiSyevd, ValuesOnlyIsSyevBlocked) {
+    using T = TypeParam;
+    using L = dv::launch<dv::routine::syev<kN, Uplo::Lower>, Tier, T>;
+    const int n = 65;
+    const auto B = make_batch<T>(n, kKinds, Uplo::Lower, [&](int b) { return kind_matrix<T>(b, n, 23); });
+    const auto d = run<kN, Uplo::Lower>(this->dev, B);
+    T* a = this->dev.up(B.a);
+    Re<T>* w = this->dev.up(std::vector<Re<T>>(std::size_t(n) * kKinds, Re<T>(0)));
+    const auto sz = L::buffer_size(n);
+    std::byte* gws = reinterpret_cast<std::byte*>(this->dev.up(std::vector<Re<T>>(sz.global_bytes * kKinds / sizeof(Re<T>) + 1, Re<T>(0))));
+    const int ld = B.ld;
+    this->dev.q().submit([&](sycl::handler& h) {
+        auto slm = dv::local_workspace<L>(h, sz);
+        h.parallel_for<SyevBlockedValues<T>>(L::nd_range(kKinds), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
+            const auto s = L::slot(it, kKinds);
+            (void)dv::syev<kN, Uplo::Lower, Tier>(L::exec(it), dv::mat(a + std::size_t(s.b) * ld * n, n, n, ld), dv::vec(w + std::size_t(s.b) * n, n),
+                                                  L::workspace(it, slm, gws, sz));
+        });
+    }).wait_and_throw();
+    int diff = 0;
+    for (int b = 0; b < kKinds; ++b)
+        for (int i = 0; i < n; ++i) diff += !same_bits(d.w[std::size_t(b) * d.sw + i * kWInc], w[std::size_t(b) * n + i]);
+    EXPECT_EQ(diff, 0);
+    for (int b = 0; b < kKinds; ++b) EXPECT_EQ(d.info[b], 0);
+}
+
+TYPED_TEST(DeviceApiSyevdComplex, HermitianBothTriangles) {
+    using T = TypeParam;
+    for (int n : {33, 65}) {
+        const auto lo = make_batch<T>(n, 3, Uplo::Lower, [&](int b) { return kind_matrix<T>(b, n, 29 + b); });
+        const auto up = make_batch<T>(n, 3, Uplo::Upper, [&](int b) { return kind_matrix<T>(b, n, 29 + b); });
+        const auto ol = run<kV, Uplo::Lower>(this->dev, lo);
+        const auto ou = run<kV, Uplo::Upper>(this->dev, up);
+        for (int b = 0; b < 3; ++b) EXPECT_EQ(ol.info[b] + ou.info[b], 0) << "n=" << n;
+        EXPECT_EQ(pads_touched(lo, ol) + pads_touched(up, ou), 0) << "n=" << n;
+        expect_accurate(this->dev, lo, ol, {0, 1, 2}, "lower n=" + std::to_string(n));
+        expect_accurate(this->dev, up, ou, {0, 1, 2}, "upper n=" + std::to_string(n));
+    }
+}
+
+TEST(DeviceApiSyevdTier, WithTierAndBufferSize) {
+    using T = double;
+    using R = dv::routine::syevd<kV, Uplo::Lower>;
+    for (int n : {1, 33, 320, 1000}) {
+        const auto s = dv::buffer_size<R, Tier, T>(n);
+        const auto q = dv::buffer_size<dv::routine::stedc<kV>, dv::tier::Blocked<1>, T>(n);
+        const auto sv = dv::buffer_size<dv::routine::syev<kV, Uplo::Lower>, Tier, T>(n);
+        // d, e, tau, Z, rank, then at least stedc's slice.
+        EXPECT_GE(s.global_bytes, std::size_t(n) * n * sizeof(T) + q.global_bytes) << n;
+        EXPECT_GE(s.local_bytes, q.local_bytes) << n;
+        EXPECT_GE(s.global_bytes, sv.global_bytes) << n;
+        EXPECT_EQ((dv::buffer_size<dv::routine::syevd<kN, Uplo::Lower>, Tier, T>(n)), (dv::buffer_size<dv::routine::syev<kN, Uplo::Lower>, Tier, T>(n))) << n;
+    }
+    static_assert(std::is_same_v<dv::resolve_tier_t<R, T, dv::tier::upto<1 << 20>>, Tier>);
+    Dev dev;
+    if (!dev.ctx) GTEST_SKIP() << "no SYCL device visible";
+    try {
+        dv::with_tier<R, T>(dev.q().get_device(), 0, [](auto) {});
+        ADD_FAILURE() << "with_tier admitted n = 0";
+    } catch (const batchlas::invalid_argument& ex) {
+        EXPECT_NE(std::string(ex.what()).find("syevd: no device tier admits n=0"), std::string::npos) << ex.what();
+    }
+}
+
+}  // namespace
