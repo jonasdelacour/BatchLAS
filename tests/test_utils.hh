@@ -386,7 +386,7 @@ class BatchLASTest : public ::testing::Test {
 protected:
     using ScalarType = typename Config::ScalarType;
     static constexpr batchlas::Backend BackendType = Config::BackendVal;
-    std::shared_ptr<Queue> ctx;
+    std::shared_ptr<batchlas::Queue> ctx;
 
     void SetUp() override {
         // Runtime filtering
@@ -407,8 +407,8 @@ protected:
         // silently resolving to whatever the device vendor suggests.
         if constexpr (BackendType != batchlas::Backend::NETLIB) {
             try {
-                ctx = std::make_shared<Queue>(Device("gpu"), BackendType, true);
-                if (ctx->device().type != DeviceType::GPU) {
+                ctx = std::make_shared<batchlas::Queue>(batchlas::Device("gpu"), BackendType, true);
+                if (ctx->device().type != batchlas::DeviceType::GPU) {
                     GTEST_SKIP() << "GPU backend requires GPU device, but none was selected";
                 }
             } catch (const sycl::exception& e) {
@@ -424,7 +424,7 @@ protected:
 #if !BATCHLAS_HAS_CPU_TARGET
             GTEST_SKIP() << "NETLIB backend requires CPU SYCL target support (no CPU target in fsycl-targets)";
 #endif
-            ctx = std::make_shared<Queue>(Device("cpu"), BackendType, true);
+            ctx = std::make_shared<batchlas::Queue>(batchlas::Device("cpu"), BackendType, true);
         }
     }
 

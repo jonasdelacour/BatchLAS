@@ -23,6 +23,9 @@ inline int str_to_vendor = 4;
 
 #include <batchlas.hh>
 #include <batchlas/blas/linalg.hh>
+#include <batchlas/util/mempool.hh>
+#include <batchlas/util/sycl-span.hh>
+#include <batchlas/util/sycl-vector.hh>
 
 #include <gtest/gtest.h>
 
