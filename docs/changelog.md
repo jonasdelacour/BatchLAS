@@ -20,9 +20,12 @@ short hexadecimal ids are commits of the 1.0 release branch.
   [the short spelling](guide/device-api.md#device-guide-short-spelling)):
   - `device::for_each_matrix` (`<batchlas/device/frame.hh>`, with `frame_lapack.hh` or
     `frame_sparse.hh` for the routines) picks the tier, owns the workspaces and launches the
-    kernel; in its body `k.run(operands...)` passes the executor, workspace, options and `live`,
-    and `k.store_info(out, info)` is the guarded info write. `launch_set`, `sized`, `frame`,
-    `GlobalWorkspace`, `max_size` and `store_info` are its pieces, usable on their own.
+    kernel, blocking, or without waiting on a caller-owned `GlobalWorkspace` that it grows and
+    reuses. In its body `k.run(operands...)` passes the executor, workspace, options and `live`,
+    and `k.store_info(out, info)` is the guarded info write. A routine whose workspace depends on
+    more than `n` is named with every extent, `sized<routine::geqrf>(m, n)`. `launch_set`,
+    `sized`, `frame`, `GlobalWorkspace`, `max_size` and `store_info` are its pieces, usable on
+    their own.
   - `device::BatchMat`, `BatchVec`, `BatchCsr` (`batch_mat`, `batch_square_mat`, `batch_vec`,
     `batch_csr`) give item `b` of a batch as `a[b]`; `UsmBatchMat` and `UsmBatchVec` own the
     device memory (`<batchlas/device/batch.hh>`, `sparse_batch.hh`, `usm_batch.hh`).
