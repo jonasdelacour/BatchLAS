@@ -87,8 +87,8 @@ inline void getri_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 
 /// @brief Batched inverse \f$ C = A^{-1} \f$ from the LU factors produced by getrf().
 ///
-/// A and @p pivots must be exactly what getrf() produced on the same backend
-/// (see getrf() for the packed 1-based int32 pivot format). The inverse is
+/// A and @p pivots must be exactly what getrf() produced (see getrf() for the
+/// 1-based int64 pivot format, identical on every backend). The inverse is
 /// written to C, out of place; A is not part of the output.
 ///
 /// Asynchronous: C and @p info are readable after the returned event is waited on.

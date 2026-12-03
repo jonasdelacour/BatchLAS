@@ -72,15 +72,12 @@ inline void getrf_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 /// and \f$U\f$ upper triangular, and overwrites A with \f$L\f$ (below the diagonal, unit
 /// diagonal implied) and \f$U\f$ (on and above it), as LAPACK `?getrf`.
 ///
-/// **Pivot format.** @p pivots is typed `int64_t`, but on the GPU backends and
-/// every native kernel it holds *packed 1-based int32* indices: item \f$b\f$'s row
-/// interchange \f$i\f$ (row \f$i\f$ was swapped with row `ipiv[i]`) is the int32 at index
-/// `b * n + i` of the span's bytes reinterpreted as `int32_t`. The NETLIB
-/// backend writes genuine 1-based int64 instead. Pass the span unchanged to
-/// getrs() / getri() on the same backend; do not read or compare the entries
-/// across backends. Complex pivots are chosen on `|Re| + |Im|` natively and on
-/// the modulus by cuBLAS, so pivot sequences can differ between kernels while
-/// both factorizations are valid.
+/// **Pivot format.** @p pivots holds 1-based `int64_t` row interchanges, identical in
+/// format on every backend and route: item \f$b\f$'s interchange \f$i\f$ (row \f$i\f$
+/// was swapped with row `ipiv[i]`) is `pivots[b * min(m, n) + i]`. The span can be
+/// passed to getrs() / getri() on any backend. Complex pivots are chosen on
+/// `|Re| + |Im|` natively and on the modulus by cuBLAS, so pivot sequences can
+/// differ between kernels while both factorizations are valid.
 ///
 /// Asynchronous: A, @p pivots and @p info are readable after the returned event
 /// is waited on.
@@ -89,7 +86,7 @@ inline void getrf_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 /// @param[in]     ctx        queue the kernels are enqueued on
 /// @param[in,out] A          batch of \f$n \times n\f$ matrices; overwritten with \f$L\f$ and \f$U\f$.
 ///                           An \f$m \times n\f$ batch is factored whole, \f$\min(m, n)\f$ pivots per
-///                           item packed at stride \f$\min(m, n)\f$, by the native kernels on a GPU
+///                           item at stride \f$\min(m, n)\f$, by the native kernels on a GPU
 ///                           queue and by the NETLIB and ROCm vendors
 /// @param[out]    pivots     pivot output in the format above, at least `min(m, n) * batch`
 ///                           `int64_t` elements
@@ -150,7 +147,7 @@ namespace batchlas::backend {
 ///        kernel family, not by users.
 /// @param[in]     ctx        queue the kernels are enqueued on
 /// @param[in,out] A          batch of matrices; overwritten with \f$L\f$ and \f$U\f$ as in getrf()
-/// @param[out]    pivots     pivot output in getrf()'s backend format
+/// @param[out]    pivots     pivot output in getrf()'s format (1-based int64)
 /// @param[out]    workspace  scratch of at least getrf_vendor_buffer_size() bytes; contents undefined
 ///                           on return
 /// @param[out]    info_out   per-item LAPACK status as getrf()'s `info`; empty means not requested

@@ -6,6 +6,8 @@
 
 #include <batchlas/blas/functions/gemm.hh>
 #include <batchlas/blas/functions/getrf.hh>
+#include <batchlas/blas/functions/getri.hh>
+#include <batchlas/blas/functions/getrs.hh>
 #include <batchlas/blas/options.hh>
 #include <batchlas/blas/functions/trsm.hh>
 #include <src/select/coverage.hh>
@@ -26,6 +28,8 @@
 
 #include <src/ops/getrf/getrf_native.hh>
 #include <src/ops/getrf/choice.hh>
+#include <src/ops/getri/choice.hh>
+#include <src/ops/getrs/choice.hh>
 #include <src/util/resident_capacity.hh>
 
 #include <algorithm>
@@ -37,11 +41,15 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -73,7 +81,7 @@ struct Lu {
     UnifiedVector<int64_t> piv;
     UnifiedVector<int32_t> info;
     MVof<Scalar> A() { return MVof<Scalar>(buf.data(), n, n, ld, stride, batch, ptrs.data()); }
-    const int* ip(int b) const { return reinterpret_cast<const int*>(piv.data()) + std::size_t(b) * n; }
+    const int64_t* ip(int b) const { return piv.data() + std::size_t(b) * n; }
 };
 
 // Column-dominant rows, cyclically shifted so every column pivots off the diagonal; complex
@@ -113,7 +121,7 @@ void expect_factored(Queue& ctx, const Lu<T>& p, const std::string& what, bool i
     const std::vector<int> items = p.batch > 1 ? std::vector<int>{0, p.batch - 1} : std::vector<int>{0};
     const MVof<T> A0(const_cast<T*>(p.a0.data()), p.n, p.n, p.ld, p.stride, p.batch);
     const MVof<T> F(p.buf.data(), p.n, p.n, p.ld, p.stride, p.batch);
-    const VectorView<int32_t> piv(const_cast<int32_t*>(reinterpret_cast<const int32_t*>(p.ip(0))), p.n, p.batch, 1, p.n);
+    const VectorView<int64_t> piv(const_cast<int64_t*>(p.ip(0)), p.n, p.batch, 1, p.n);
     const double r = MVof<T>::getrf_residual(ctx, A0, F, piv, items);
     EXPECT_VERIFY(T, verify::Check::factorization, p.n, r) << what << " residual " << r;
     for (std::size_t e = 0; e < p.a0.size(); ++e) {
@@ -125,8 +133,8 @@ void expect_factored(Queue& ctx, const Lu<T>& p, const std::string& what, bool i
 
 // An m x n batch: padded ld, a stride that is not ld * n, a poisoned pad, unstructured entries with
 // an imaginary part, an optional exactly-zero column (its U diagonal is exactly zero, so info is
-// zero_col + 1). The pivot span is exactly min(m, n) * batch int64s; the int32 tail past the packed
-// list is poisoned and must survive.
+// zero_col + 1). The pivot span is exactly min(m, n) * batch int64s; the tail past the list is
+// poisoned and must survive.
 template <typename Scalar>
 struct Rect {
     int m = 0, n = 0, batch = 0, ld = 0, stride = 0;
@@ -138,7 +146,7 @@ struct Rect {
     int mn() const { return std::min(m, n); }
     MVof<Scalar> A() { return MVof<Scalar>(buf.data(), m, n, ld, stride, batch, ptrs.data()); }
     Span<int64_t> pivots() { return Span<int64_t>(piv.data(), std::size_t(mn()) * batch); }
-    const int* ip(int b) const { return reinterpret_cast<const int*>(piv.data()) + std::size_t(b) * mn(); }
+    const int64_t* ip(int b) const { return piv.data() + std::size_t(b) * mn(); }
 };
 
 template <typename Scalar>
@@ -167,9 +175,8 @@ void expect_rect_factored(Queue& ctx, const Rect<T>& p, const std::string& what,
     const int mn = p.mn();
     const int want_info = (zero_col >= 0 && zero_col < mn) ? zero_col + 1 : 0;
     for (int b = 0; b < p.batch; ++b) ASSERT_EQ(p.info[b], want_info) << what << " item " << b;
-    const int* raw = reinterpret_cast<const int*>(p.piv.data());
-    for (std::size_t i = std::size_t(mn) * p.batch; i < 2 * p.piv.size(); ++i)
-        ASSERT_EQ(raw[i], int(0x0BADBEEF)) << what << ": pivot tail written at int32 " << i;
+    for (std::size_t i = std::size_t(mn) * p.batch; i < p.piv.size(); ++i)
+        ASSERT_EQ(p.piv[i], int64_t(0x0BADBEEF0BADBEEFLL)) << what << ": pivot tail written at " << i;
     std::vector<int> items{0, p.batch - 1};
     if (p.batch == 1) items = {0};
     const MVof<T> A0(const_cast<T*>(p.a0.data()), p.m, p.n, p.ld, p.stride, p.batch);
@@ -181,7 +188,7 @@ void expect_rect_factored(Queue& ctx, const Rect<T>& p, const std::string& what,
             for (int k = 0; k < mn; ++k) ASSERT_EQ(p.ip(b)[k], ref[k]) << what << " item " << b << ": LAPACKE pivot " << k;
     }
     const MVof<T> F(const_cast<T*>(p.buf.data()), p.m, p.n, p.ld, p.stride, p.batch);
-    const VectorView<int32_t> piv(const_cast<int32_t*>(reinterpret_cast<const int32_t*>(p.ip(0))), mn, p.batch, 1, mn);
+    const VectorView<int64_t> piv(const_cast<int64_t*>(p.ip(0)), mn, p.batch, 1, mn);
     const double r = MVof<T>::getrf_residual(ctx, A0, F, piv, items);
     EXPECT_VERIFY(T, verify::Check::factorization, std::max(p.m, p.n), r) << what << " residual " << r;
     for (std::size_t e = 0; e < p.a0.size(); ++e) {
@@ -698,7 +705,7 @@ TYPED_TEST(GetrfCandidates, CanRunFalsePinsThrow) {
 }
 
 // The pivot-format gate: the native
-// tiers write packed int32 where netlib writes int64, so a NETLIB getrf runs no native family,
+// tiers once wrote packed int32 where netlib wrote int64, so a NETLIB getrf runs no native family,
 // even on a GPU queue. Without LAPACKE (select::kHostNative) every NETLIB pivot is native, so
 // there each native pin factors under NETLIB.
 TYPED_TEST(GetrfCandidates, NetlibBackendRunsNoNativeFamily) {
@@ -996,6 +1003,314 @@ TEST(GetrfTranscribedTable, RowsHoldTheTranscribedPreferenceOnSm89) {
             EXPECT_EQ(got, r.ranked) << t.file << ":" << row->line << " n=" << r.n << " batch=" << r.batch;
         }
     SKIP_IF_NO_TRANSCRIBED_ROWS(held);
+}
+
+// ---- honest pivots: 1-based int64 on every route -------------------------------------------------
+// A_b = Pi_b D + 1e-3 noise, D graded and positive, Pi_b random per item: each column's winner
+// dominates in cabs1 and in the modulus, so every route (cuBLAS included) must give the host getf2
+// interchange list exactly, and sign(P) sign(prod Re U_kk) = parity(Pi_b). Pivots are poisoned
+// whole-int64 and read as int64, so a route that stores int32 halves fails on the range check.
+constexpr int64_t kPivPoison = int64_t(0x0BADBEEF0BADBEEFLL);
+constexpr int kPivTail = 8;
+
+template <typename Scalar>
+struct PermLu {
+    Lu<Scalar> lu;
+    std::vector<int> parity;  // sign of Pi_b
+};
+
+template <typename Scalar>
+PermLu<Scalar> make_perm_lu(int n, int batch, unsigned seed) {
+    PermLu<Scalar> out;
+    Lu<Scalar>& p = out.lu;
+    p.n = n, p.batch = batch, p.ld = n + 3, p.stride = p.ld * n + 5;
+    p.buf = UnifiedVector<Scalar>(std::size_t(p.stride) * batch, MVof<Scalar>::make(-9.75e3, 4.5e3));
+    p.ptrs = UnifiedVector<Scalar*>(std::size_t(batch), nullptr);
+    p.piv = UnifiedVector<int64_t>(std::size_t(n) * batch + kPivTail, kPivPoison);
+    p.info = UnifiedVector<int32_t>(std::size_t(batch), int32_t(-12345));
+    std::mt19937 g(seed);
+    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    std::vector<int> perm(static_cast<std::size_t>(n));
+    out.parity.assign(std::size_t(batch), 1);
+    for (int b = 0; b < batch; ++b) {
+        std::iota(perm.begin(), perm.end(), 0);
+        std::shuffle(perm.begin(), perm.end(), g);
+        std::vector<int> cyc(perm);
+        for (int i = 0; i < n; ++i)
+            while (cyc[std::size_t(i)] != i) {
+                std::swap(cyc[std::size_t(i)], cyc[std::size_t(cyc[std::size_t(i)])]);
+                out.parity[std::size_t(b)] = -out.parity[std::size_t(b)];
+            }
+        for (int j = 0; j < n; ++j)
+            for (int r = 0; r < n; ++r) {
+                const double d = r == perm[std::size_t(j)] ? 1.0 / (1 + j % 9) : 0.0;  // graded, >= 1/9
+                p.buf[std::size_t(b) * p.stride + std::size_t(j) * p.ld + r] =
+                    MVof<Scalar>::make(d + 1e-3 * u(g), kCx<Scalar> ? 1e-3 * u(g) : 0.0);
+            }
+    }
+    p.a0.assign(p.buf.begin(), p.buf.end());
+    return out;
+}
+
+// ?GETF2's interchange list on the host, cabs1, in double.
+template <typename Scalar>
+std::vector<int64_t> host_getf2_piv(const Lu<Scalar>& p, int b) {
+    using P = std::conditional_t<kCx<Scalar>, std::complex<double>, double>;
+    const int n = p.n;
+    std::vector<P> a(std::size_t(n) * n);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) a[std::size_t(j) * n + i] = P(p.a0[std::size_t(b) * p.stride + std::size_t(j) * p.ld + i]);
+    std::vector<int64_t> ipiv(static_cast<std::size_t>(n));
+    for (int k = 0; k < n; ++k) {
+        int r = k;
+        double best = -1.0;
+        for (int i = k; i < n; ++i) {
+            const P v = a[std::size_t(k) * n + i];
+            const double m = std::abs(std::real(v)) + std::abs(std::imag(v));
+            if (m > best) best = m, r = i;
+        }
+        ipiv[std::size_t(k)] = r + 1;
+        if (r != k)
+            for (int j = 0; j < n; ++j) std::swap(a[std::size_t(j) * n + k], a[std::size_t(j) * n + r]);
+        const P piv = a[std::size_t(k) * n + k];
+        for (int i = k + 1; i < n; ++i) {
+            a[std::size_t(k) * n + i] /= piv;
+            for (int j = k + 1; j < n; ++j) a[std::size_t(j) * n + i] -= a[std::size_t(k) * n + i] * a[std::size_t(j) * n + k];
+        }
+    }
+    return ipiv;
+}
+
+// Item b's int64 pivots: in [k+1, n], the host oracle's, and det-consistent with Pi_b; `live`
+// false: every slot still holds the poison.
+template <typename T>
+::testing::AssertionResult honest_item(const PermLu<T>& pp, int b, bool live) {
+    const Lu<T>& p = pp.lu;
+    const int64_t* ip = p.ip(b);
+    if (!live) {
+        for (int k = 0; k < p.n; ++k)
+            if (ip[k] != kPivPoison) return ::testing::AssertionFailure() << "masked item " << b << " slot " << k << " = " << ip[k];
+        return ::testing::AssertionSuccess();
+    }
+    for (int k = 0; k < p.n; ++k)
+        if (ip[k] < k + 1 || ip[k] > p.n)
+            return ::testing::AssertionFailure() << "item " << b << ": pivot " << k << " = " << ip[k] << " outside [k+1, n]";
+    const auto want = host_getf2_piv(p, b);
+    for (int k = 0; k < p.n; ++k)
+        if (ip[k] != want[std::size_t(k)])
+            return ::testing::AssertionFailure() << "item " << b << ": pivot " << k << " = " << ip[k] << ", host getf2 " << want[std::size_t(k)];
+    int sign = 1;
+    for (int k = 0; k < p.n; ++k) {
+        if (ip[k] != k + 1) sign = -sign;
+        if (std::real(p.buf[std::size_t(b) * p.stride + std::size_t(k) * p.ld + k]) < 0) sign = -sign;
+    }
+    if (sign != pp.parity[std::size_t(b)])
+        return ::testing::AssertionFailure() << "item " << b << ": sign(P) sign(prod U_kk) = " << sign << ", parity(Pi) "
+                                             << pp.parity[std::size_t(b)];
+    return ::testing::AssertionSuccess();
+}
+
+template <typename T>
+::testing::AssertionResult honest_pivots(const PermLu<T>& pp, const std::vector<std::uint8_t>& mask = {}) {
+    const Lu<T>& p = pp.lu;
+    for (int b = 0; b < p.batch; ++b)
+        if (auto r = honest_item(pp, b, mask.empty() || mask[std::size_t(b)] != 0); !r) return r;
+    for (std::size_t i = std::size_t(p.n) * p.batch; i < p.piv.size(); ++i)
+        if (p.piv[i] != kPivPoison) return ::testing::AssertionFailure() << "pivot tail written at " << i;
+    return ::testing::AssertionSuccess();
+}
+
+::testing::AssertionResult reached_getrf(const std::vector<test_support::ReachedRow>& rows, const std::string& backend,
+                                         const std::string& spelling) {
+    for (const auto& r : rows)
+        if (r.op == "getrf" && r.backend == backend && (spelling.empty() || r.spelling == spelling))
+            return ::testing::AssertionSuccess();
+    return ::testing::AssertionFailure() << "no reached getrf row " << backend << " / " << spelling;
+}
+
+std::string backend_name(Backend b) {
+    return b == Backend::CUDA ? "CUDA" : b == Backend::ROCM ? "ROCM" : b == Backend::SYCL ? "SYCL" : b == Backend::NETLIB ? "NETLIB" : "?";
+}
+
+// The CPU NETLIB queue the GPU suites factor on, or nullptr where the build or runtime has none.
+std::unique_ptr<Queue> netlib_cpu_queue() {
+#if BATCHLAS_HAS_CPU_TARGET
+    if (!batchlas::select::kHasNetlib || Device::get_devices(DeviceType::CPU).empty()) return nullptr;
+    return std::make_unique<Queue>(Device("cpu"), Backend::NETLIB, true);
+#else
+    return nullptr;
+#endif
+}
+
+template <Backend B, typename T>
+void factor_on(Queue& q, Lu<T>& p, Span<const std::uint8_t> mask = {}) {
+    const auto A = mask.empty() ? p.A() : p.A().with_batch_mask(mask);
+    const std::size_t bytes = getrf_buffer_size<B, T>(q, A);
+    UnifiedVector<std::byte> ws(std::max<std::size_t>(bytes, 1));
+    (void)getrf<B, T>(q, A, Span<int64_t>(p.piv.data(), std::size_t(p.n) * p.batch), Span<std::byte>(ws.data(), bytes),
+                      p.info.to_span());
+    q.wait();
+}
+
+struct HonestCase {
+    C c;
+    int n, batch;
+};
+
+std::vector<HonestCase> honest_cases() {
+    return {{gf::Tiny{}, 5, 1029}, {gf::Tiny{}, 8, 1029},     {gf::Cta{}, 33, 1029},
+            {gf::Cta{}, 64, 1029}, {gf::Blocked{}, 129, 33}, {gf::Blocked{}, 300, 5},
+            {gf::Vendor{}, 4, 1029}};
+}
+
+// Guard 1: every pinned route, reached, writes the host getf2 list as int64.
+TYPED_TEST(GetrfCandidates, EveryRouteWritesHonestInt64Pivots) {
+    using T = typename TestFixture::T;
+    static constexpr Backend B = TestFixture::B;
+    int ran = 0;
+    for (const HonestCase& hc : honest_cases()) {
+        if (!this->expect_runs(hc.c, hc.n)) continue;
+        auto pp = make_perm_lu<T>(hc.n, hc.batch, 9100u + unsigned(hc.n));
+        const std::string what = this->name(hc.c, hc.n, hc.batch);
+        const auto rows = test_support::reached_rows([&] {
+            const Pin pin("getrf", hc.c);
+            factor_on<B, T>(*this->ctx, pp.lu);
+        });
+        ASSERT_TRUE(reached_getrf(rows, backend_name(B), select::to_string(hc.c))) << what;
+        for (int b = 0; b < hc.batch; ++b) ASSERT_EQ(pp.lu.info[b], 0) << what << " item " << b;
+        EXPECT_TRUE(honest_pivots(pp)) << what;
+        ++ran;
+    }
+    EXPECT_GE(ran, 3) << "fewer than three pinned routes ran";
+    if constexpr (B != Backend::NETLIB) {
+        auto cpu = netlib_cpu_queue();
+        if (!cpu) return;
+        auto pp = make_perm_lu<T>(24, 1029, 9177u);
+        const auto rows = test_support::reached_rows([&] { factor_on<Backend::NETLIB, T>(*cpu, pp.lu); });
+        ASSERT_TRUE(reached_getrf(rows, "NETLIB", "")) << "NETLIB on the CPU queue";
+        EXPECT_TRUE(honest_pivots(pp)) << "NETLIB on the CPU queue";
+    }
+}
+
+// Guard 4: a masked item keeps its poison on every route that honours a mask (the natives store
+// directly; NETLIB widens its int32 scratch per live item).
+TYPED_TEST(GetrfCandidates, MaskedItemKeepsItsPivotPoison) {
+    using T = typename TestFixture::T;
+    static constexpr Backend B = TestFixture::B;
+    auto mask_of = [](int batch) {
+        std::vector<std::uint8_t> m(std::size_t(batch), 1);
+        for (int b = 1; b < batch; b += 3) m[std::size_t(b)] = 0;
+        m[std::size_t(batch - 1)] = 0;
+        return m;
+    };
+    auto check = [&](Queue& q, auto backend_tag, const C* c, int n, int batch) {
+        constexpr Backend Bq = decltype(backend_tag)::value;
+        auto pp = make_perm_lu<T>(n, batch, 9300u + unsigned(n));
+        const auto m = mask_of(batch);
+        UnifiedVector<std::uint8_t> dm(m.size());
+        std::copy(m.begin(), m.end(), dm.data());
+        const std::string what = (c ? select::to_string(*c) : std::string("netlib")) + " n=" + std::to_string(n);
+        if (c) {
+            const Pin pin("getrf", *c);
+            factor_on<Bq, T>(q, pp.lu, Span<const std::uint8_t>(dm.data(), dm.size()));
+        } else {
+            factor_on<Bq, T>(q, pp.lu, Span<const std::uint8_t>(dm.data(), dm.size()));
+        }
+        EXPECT_TRUE(honest_pivots(pp, m)) << what;
+    };
+    for (const HonestCase& hc : honest_cases()) {
+        if (std::holds_alternative<gf::Vendor>(hc.c) || !this->expect_runs(hc.c, hc.n)) continue;
+        check(*this->ctx, std::integral_constant<Backend, B>{}, &hc.c, hc.n, std::min(hc.batch, 101));
+    }
+    if constexpr (B != Backend::NETLIB) {
+        if (auto cpu = netlib_cpu_queue()) check(*cpu, std::integral_constant<Backend, Backend::NETLIB>{}, nullptr, 24, 101);
+    }
+}
+
+// Guard 2: pivots NETLIB wrote on the CPU queue drive every getrs and getri route on this queue.
+TYPED_TEST(GetrfCandidates, NetlibPivotsDriveEveryGetrsAndGetriRoute) {
+    using T = typename TestFixture::T;
+    static constexpr Backend B = TestFixture::B;
+    if constexpr (B == Backend::NETLIB) {
+        GTEST_SKIP() << "the consumer side runs on a GPU queue";
+    } else {
+        auto cpu = netlib_cpu_queue();
+        if (!cpu) GTEST_SKIP() << "no NETLIB CPU queue in this build or runtime";
+        const int n = 24, nrhs = 3, batch = 37;
+        auto pp = make_perm_lu<T>(n, batch, 9500u);
+        Lu<T>& p = pp.lu;
+        factor_on<Backend::NETLIB, T>(*cpu, p);
+        ASSERT_TRUE(honest_pivots(pp)) << "NETLIB factor";
+        UnifiedVector<T> a0(p.a0.size());
+        std::copy(p.a0.begin(), p.a0.end(), a0.data());
+        const MVof<T> A0(a0.data(), n, n, p.ld, p.stride, batch);
+        const std::vector<int> items{0, batch / 2, batch - 1};
+        const int ldb = n + 2, sb = ldb * nrhs + 3;
+        int ran = 0;
+        for (const auto& c : ops::getrs::candidates<T>()) {
+            if (std::holds_alternative<ops::getrs::Vendor>(c) && !TestFixture::kVendor) continue;
+            UnifiedVector<T> b0(std::size_t(sb) * batch), x(std::size_t(sb) * batch);
+            for (std::size_t e = 0; e < b0.size(); ++e) b0[e] = MVof<T>::make(double(int(e * 37 % 23) - 11) / 8, double(int(e % 5) - 2) / 4);
+            std::copy(b0.data(), b0.data() + b0.size(), x.data());
+            UnifiedVector<T*> xp(batch, nullptr);
+            const MVof<T> X(x.data(), n, nrhs, ldb, sb, batch, xp.data());
+            const std::string what = "getrs " + select::to_string(c);
+            bool runnable = true;
+            const auto rows = test_support::reached_rows([&] {
+                const select::ScopedPin<ops::getrs::GetrsChoice> pin("getrs", c);
+                std::size_t bytes = 0;
+                try {
+                    bytes = getrs_buffer_size<B, T>(*this->ctx, p.A(), X, Transpose::NoTrans);
+                } catch (const std::invalid_argument&) {
+                    runnable = false;
+                    return;
+                }
+                UnifiedVector<std::byte> ws(std::max<std::size_t>(bytes, 1));
+                (void)getrs<B, T>(*this->ctx, p.A(), X, Transpose::NoTrans, p.piv.to_span(), Span<std::byte>(ws.data(), bytes));
+                this->ctx->wait();
+            });
+            if (!runnable) continue;
+            bool hit = false;
+            for (const auto& r : rows) hit = hit || (r.op == "getrs" && r.spelling == select::to_string(c));
+            ASSERT_TRUE(hit) << what << " not reached";
+            const MVof<T> B0(b0.data(), n, nrhs, ldb, sb, batch);
+            const double r = MVof<T>::solve_residual(*this->ctx, A0, X, B0, items);
+            EXPECT_VERIFY(T, verify::Check::solve, n, r) << what << " residual " << r;
+            ++ran;
+        }
+        for (const auto& c : ops::getri::candidates<T>()) {
+            if (std::holds_alternative<ops::getri::Vendor>(c) && !TestFixture::kVendor) continue;
+            const int ldc = n + 1, sc = ldc * n + 2;
+            UnifiedVector<T> cbuf(std::size_t(sc) * batch, MVof<T>::make(7.0, -7.0));
+            UnifiedVector<T*> cp(batch, nullptr);
+            UnifiedVector<int32_t> info(batch, -7);
+            const MVof<T> Cv(cbuf.data(), n, n, ldc, sc, batch, cp.data());
+            const std::string what = "getri " + select::to_string(c);
+            bool runnable = true;
+            const auto rows = test_support::reached_rows([&] {
+                const select::ScopedPin<ops::getri::GetriChoice> pin("getri", c);
+                std::size_t bytes = 0;
+                try {
+                    bytes = getri_buffer_size<B, T>(*this->ctx, p.A());
+                } catch (const std::invalid_argument&) {
+                    runnable = false;
+                    return;
+                }
+                UnifiedVector<std::byte> ws(std::max<std::size_t>(bytes, 1));
+                (void)getri<B, T>(*this->ctx, p.A(), Cv, p.piv.to_span(), Span<std::byte>(ws.data(), bytes), info.to_span());
+                this->ctx->wait();
+            });
+            if (!runnable) continue;
+            bool hit = false;
+            for (const auto& r : rows) hit = hit || (r.op == "getri" && r.spelling == select::to_string(c));
+            ASSERT_TRUE(hit) << what << " not reached";
+            for (int b = 0; b < batch; ++b) ASSERT_EQ(info[b], 0) << what << " item " << b;
+            const double r = MVof<T>::solve_residual(*this->ctx, A0, Cv, MVof<T>(nullptr, 0, 0, 1), items);
+            EXPECT_VERIFY(T, verify::Check::solve, n, r) << what << " residual " << r;
+            ++ran;
+        }
+        EXPECT_GE(ran, 2) << "fewer than two consumer routes ran";
+    }
 }
 
 }  // namespace

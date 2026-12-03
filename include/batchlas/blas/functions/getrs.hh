@@ -75,8 +75,8 @@ inline void getrs_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 
 /// @brief Batched solve of \f$ \mathrm{op}(A) X = B \f$ using the LU factors from getrf().
 ///
-/// A and @p pivots must be exactly what getrf() produced on the same backend
-/// (see getrf() for the packed 1-based int32 pivot format). \f$ \mathrm{op}(A) \f$
+/// A and @p pivots must be exactly what getrf() produced (see getrf() for the
+/// 1-based int64 pivot format, identical on every backend). \f$ \mathrm{op}(A) \f$
 /// is \f$ A \f$, \f$ A^T \f$ or \f$ A^H \f$ for `NoTrans`, `Trans`, `ConjTrans`.
 /// B is overwritten with X. No singularity check is made: a zero \f$U_{ii}\f$
 /// (reported by getrf's `info`) produces infinities or NaNs in that item.

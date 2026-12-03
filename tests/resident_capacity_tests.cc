@@ -337,7 +337,7 @@ TYPED_TEST(PackedLeafTest, PackedLeafMatchesSoloBitForBit) {
         }
         std::vector<T> a0(packed.begin(), packed.end());
 
-        UnifiedVector<int> piv_p(static_cast<size_t>(n) * batch, -12345);
+        UnifiedVector<int64_t> piv_p(static_cast<size_t>(n) * batch, -12345);
         UnifiedVector<int32_t> info_p(static_cast<size_t>(batch), 0);
         bool resident = false;
         ASSERT_NO_THROW((void)ops::getrf::getrf_panel_factorize<T>(
@@ -379,7 +379,7 @@ TYPED_TEST(PackedLeafTest, PackedLeafMatchesSoloBitForBit) {
             UnifiedVector<T> solo(static_cast<size_t>(stride), MV::make(-9.75e3, 4.5e3));
             std::copy(a0.begin() + size_t(b) * stride,
                       a0.begin() + size_t(b + 1) * stride, solo.begin());
-            UnifiedVector<int> piv_s(static_cast<size_t>(n), -12345);
+            UnifiedVector<int64_t> piv_s(static_cast<size_t>(n), -12345);
             UnifiedVector<int32_t> info_s(1, 0);
             bool res_s = false;
             ASSERT_NO_THROW((void)ops::getrf::getrf_panel_factorize<T>(

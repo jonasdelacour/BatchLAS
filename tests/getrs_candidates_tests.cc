@@ -93,7 +93,7 @@ struct Sys {
     MVof<Scalar> B() { return {b.data(), s.n, s.nrhs, ldb, sb, s.batch, bptr.data()}; }
     Scalar& f(int it, int i, int j) { return a[std::size_t(it) * sa + std::size_t(j) * lda + i]; }
     Scalar& x(int it, int i, int j) { return b[std::size_t(it) * sb + std::size_t(j) * ldb + i]; }
-    int* p32() { return reinterpret_cast<int*>(piv.data()); }
+    std::int64_t* pv() { return piv.data(); }
 };
 
 template <typename Scalar>
@@ -115,8 +115,8 @@ Sys<Scalar> make_sys(const Spec& s) {
     p.aptr = UnifiedVector<Scalar*>(std::max(1, s.batch), nullptr);
     p.bptr = UnifiedVector<Scalar*>(std::max(1, s.batch), nullptr);
     p.piv = UnifiedVector<std::int64_t>(std::size_t(std::max(1, s.n)) * std::max(1, s.batch), 0);
-    int* pv = p.p32();
-    for (std::size_t k = 0; k < 2 * p.piv.size(); ++k) pv[k] = 1;  // second half: accepted poison
+    std::int64_t* pv = p.pv();
+    for (std::size_t k = 0; k < p.piv.size(); ++k) pv[k] = 1;  // every slot: accepted poison
     std::mt19937 gen(s.seed);
     std::uniform_real_distribution<R> d(R(0.1), R(1)), u(R(-1), R(1));
     const int reps = s.period > 0 ? std::min(s.period, s.batch) : s.batch;
@@ -154,7 +154,7 @@ Sys<Scalar> make_sys(const Spec& s) {
 template <typename Scalar>
 double residual(Queue& ctx, Sys<Scalar>& p, std::span<const int> items) {
     const int n = p.s.n, nr = p.s.nrhs;
-    const VectorView<std::int32_t> piv(p.p32(), n, p.s.batch, 1, n);
+    const VectorView<std::int64_t> piv(p.pv(), n, p.s.batch, 1, n);
     return MVof<Scalar>::lu_solve_residual(ctx, MVof<Scalar>(p.a.data(), n, n, p.lda, p.sa, p.s.batch), piv, p.s.trans,
                                            MVof<Scalar>(p.b.data(), n, nr, p.ldb, p.sb, p.s.batch),
                                            MVof<Scalar>(p.b0.data(), n, nr, p.ldb, p.sb, p.s.batch), items);

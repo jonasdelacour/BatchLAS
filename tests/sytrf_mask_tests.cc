@@ -140,8 +140,8 @@ struct Problem {
             return 0;
         };
         c.outputs = [this] {
-            const std::span<const int> p32(reinterpret_cast<const int*>(piv.data()), std::size_t(s.n) * s.batch);
-            std::vector<mc::Output> o{mc::Output::matrix("A", A.view()), mc::Output::span<int>("ipiv", p32, s.n)};
+            const std::span<const std::int64_t> p64(piv.data(), std::size_t(s.n) * s.batch);
+            std::vector<mc::Output> o{mc::Output::matrix("A", A.view()), mc::Output::span<std::int64_t>("ipiv", p64, s.n)};
             if (op != Op::sytrs) o.push_back(mc::Output::span<int32_t>("info", std::span<const int32_t>(info.data(), info.size()), 1));
             if (op != Op::sytrf) o.push_back(mc::Output::matrix("B", Bm.view()));
             return o;

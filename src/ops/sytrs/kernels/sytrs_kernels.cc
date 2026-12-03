@@ -75,7 +75,7 @@ void check_solve_args(const MatrixView<Scalar, MatrixFormat::Dense>& A, const Ma
 template <typename Scalar, int R>
 Event cta_launch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const MatrixView<Scalar,
                  MatrixFormat::Dense>& B,
-                 bool rev, const int* piv, const int32_t* skip, const std::uint8_t* mask, int nsg) {
+                 bool rev, const int64_t* piv, const int32_t* skip, const std::uint8_t* mask, int nsg) {
     using D = Dev<Scalar>;
     const int n = static_cast<int>(A.rows());
     const int batch = static_cast<int>(A.batch_size());
@@ -102,7 +102,7 @@ Event cta_launch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, c
                 const device::RtGroup<> all(it);
                 const Tile<D> G = rev_mat(const_cast<D*>(ap) + b * stra, lda, n, rev);
                 device::lacpy<device::Part::Lower, Transpose::NoTrans, device::alg::DivMod>(all, G, S);
-                const int* const gp = piv + b * n;  // before nsg: keeps the base closure layout
+                const int64_t* const gp = piv + b * n;  // before nsg: keeps the base closure layout
                 device::detail::sytrs_cta_run<R>(all, sg, lane, sgid, nsg, S, gp, rev, &im[3 * n], bp + b * strb, ldb, nrhs);
             });
     });
@@ -165,7 +165,7 @@ inline BlockedParts blocked_parts(int chunk, int batch) {
 
 // One work-group per item: stage and convert the factor into lw, gather B into bw (P^T B).
 template <typename Scalar>
-void prep_launch(Queue& ctx, const Scalar* a, int lda, int stra, const Scalar* b, int ldb, int strb, const int* piv,
+void prep_launch(Queue& ctx, const Scalar* a, int lda, int stra, const Scalar* b, int ldb, int strb, const int64_t* piv,
                  int n, int nrhs, int cb, bool rev, int wg, const BlockedWs<Scalar>& ws, const int32_t* skip,
                  const std::uint8_t* mask) {
     using D = Dev<Scalar>;
@@ -316,7 +316,7 @@ Event sytrs_cta_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
         static_cast<int>(dev.get_property(DeviceProperty::MAX_WORK_GROUP_SIZE)) / 32));
     const int nsg = std::min<int>(max_sg, static_cast<int>(B.cols()));
     const bool rev = uplo == Uplo::Upper;
-    const int* const piv = pivots.as_span<int>().data();
+    const int64_t* const piv = pivots.data();
     const std::uint8_t* const mask = detail::mask_ptr(detail::call_mask("sytrs_cta", A, B));
     if (n <= 32) return cta_launch<Scalar, 1>(ctx, A, B, rev, piv, skip_info, mask, nsg);
     if (n <= 64) return cta_launch<Scalar, 2>(ctx, A, B, rev, piv, skip_info, mask, nsg);
@@ -350,7 +350,7 @@ Event sytrs_blocked_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::
     const BlockedParts parts = blocked_parts(blocked_chunk<Scalar>(ctx, n, nrhs, batch), batch);
     BumpAllocator pool(workspace);
     const auto ws = blocked_layout<Scalar>(ctx, pool, n, nrhs, parts.largest());
-    const int* const piv = pivots.as_span<int>().data();
+    const int64_t* const piv = pivots.data();
     auto sync = [&] { if (!ctx.in_order()) ctx.wait(); };
     using MV = MatrixView<Scalar, MatrixFormat::Dense>;
     const Span<const std::uint8_t> mask = detail::call_mask("sytrs_blocked", A, B);

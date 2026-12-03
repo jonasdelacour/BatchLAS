@@ -213,7 +213,8 @@ Queue sibling(ctx, /*in_order=*/true);                   // ctx's SYCL context a
 Every entry point is batched and applies one operation to every item; **all matrix arguments of
 one call must have the same batch size**. What each call computes and writes is in its group:
 @ref api_blas2, @ref api_blas3, @ref api_factorizations, @ref api_qr, @ref api_eigen,
-@ref api_svd, @ref api_sparse. `pivots` are `int64_t`; `W` and `S` are the real counterpart of `T`.
+@ref api_svd, @ref api_sparse. `pivots` are 1-based `int64_t`, identical on every backend; `W` and
+`S` are the real counterpart of `T`.
 
 > **Warning:** `trmm` and `getri` write a second operand (`C`) and leave the input alone, unlike
 > reference `?trmm`; `trsm` is in place. `syrk`, `herk`, `syr2k` and `her2k` write only the `uplo`

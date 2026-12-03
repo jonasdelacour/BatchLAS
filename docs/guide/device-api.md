@@ -215,7 +215,8 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
 
 Scalars are `float`, `double`, `std::complex<float>`, `std::complex<double>` and any plain
 `{re, im}` struct such as `Cx<R>`, all through `Arith<T>`. `std::complex` arithmetic goes through
-`Arith`, never the Annex G `operator*` (no `__mulsc3` in device code). Pivots are 1-based `int32`.
+`Arith`, never the Annex G `operator*` (no `__mulsc3` in device code). Pivots are 1-based `int32`
+(the host routines' span is `int64_t`).
 
 | Routine | Scalar types | `info > 0` |
 | --- | --- | --- |

@@ -334,7 +334,7 @@ void init_linalg_ops(py::module_& module) {
             queue.wait();
             // linalg::lu runs getrf on this queue, so the pivots are in getrf's packing.
             return py::make_tuple(dense_matrix_to_numpy_t(r.factors),
-                                  pivots_to_numpy(r.pivots, pivots_packed_int32(queue), a.rows(), a.batch_size()),
+                                  pivots_to_numpy(r.pivots, a.rows(), a.batch_size()),
                                   info_to_python(r.info, a.batch_size()));
         });
     });

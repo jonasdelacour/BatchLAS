@@ -338,10 +338,12 @@ BATCHLAS_DEVICE_INLINE void lapmr(const Ex& ex, const MA& a, const K& k, const M
 /// @brief The pivot sink of a panel factorization: step `k`'s 0-based row is stored 1-based plus `base`.
 ///
 /// With `base` the panel's first global row, a panel writes global pivots with no fix-up pass.
+/// `P` is the stored width: int for a device-API `Vec<int>`, int64_t for the host routes' span.
 /// @ingroup api_device_lowlevel
+template <class P = int>
 struct IpivSink {
     /// The pivot array.
-    int* p;
+    P* p;
     /// The offset added to every pivot.
     int base;
     /// @brief `p[k] := base + row + 1`.
@@ -349,6 +351,7 @@ struct IpivSink {
     /// @param row the step's 0-based pivot row within the panel.
     BATCHLAS_DEVICE_INLINE void set(int k, int row) const { p[k] = base + row + 1; }
 };
+template <class P> IpivSink(P*, int) -> IpivSink<P>;
 
 // ---- plane rotations ----------------------------------------------------------------------------
 namespace alg {

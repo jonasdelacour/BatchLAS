@@ -116,7 +116,7 @@ template <typename Scalar, device::Scope SC>
 Event getrf_panel_resident_launch(Queue& ctx,
                                   Scalar* a_ptr, int ld, int stride,
                                   int m, int n, int batch,
-                                  int* piv_ptr, int piv_stride, int piv_base,
+                                  int64_t* piv_ptr, int piv_stride, int piv_base,
                                   int32_t* info_ptr,
                                   int wg, int G, const std::uint8_t* mask) {
     // std::complex is re-typed HERE, at the pointer boundary, and never enters the
@@ -191,7 +191,7 @@ template <typename Scalar>
 Event getrf_panel_global_launch(Queue& ctx,
                                 Scalar* a_ptr, int ld, int stride,
                                 int m, int n, int batch,
-                                int* piv_ptr, int piv_stride, int piv_base,
+                                int64_t* piv_ptr, int piv_stride, int piv_base,
                                 int32_t* info_ptr,
                                 int wg, const std::uint8_t* mask) {
     using DM = sycl_device::DevMap<Scalar>;
@@ -289,7 +289,7 @@ template <typename Scalar>
 Event getrf_panel_factorize(Queue& ctx,
                             Scalar* a_ptr, int ld, int stride,
                             int m, int n, int batch,
-                            int* piv_ptr, int piv_stride, int piv_base,
+                            int64_t* piv_ptr, int piv_stride, int piv_base,
                             int32_t* info_ptr,
                             bool* used_resident_out,
                             const std::uint8_t* mask) {
@@ -354,8 +354,7 @@ Event getrf_cta_dispatch(Queue& ctx,
     const int mn = std::min(m, n);
     const auto dev = native::require_launchable(ctx, "getrf_cta", A, {});
 
-    // int64 ON THE WIRE, PACKED 1-BASED int32 IN THE BUFFER: cuBLAS and rocSOLVER
-    // reinterpret_cast this span, so any other format is silent garbage downstream.
+    // 1-BASED int64, the format of every route (the vendor adapters widen theirs).
     if (pivots.size() < static_cast<std::size_t>(mn) * static_cast<std::size_t>(batch)) {
         throw batchlas::invalid_argument("getrf_cta: pivot span is shorter than min(m, n) * batch");
     }
@@ -383,11 +382,10 @@ Event getrf_cta_dispatch(Queue& ctx,
     batchlas::detail::info_clear(ctx, info, batch, mask);
     if (!ctx.in_order()) ctx.wait();
 
-    auto piv_i32 = pivots.as_span<int>();
 
     bool resident = false;
     Event e = getrf_panel_factorize<Scalar>(ctx, A.data_ptr(), A.ld(), A.stride(), m, n, batch,
-                                            piv_i32.data(), mn, 0, info.data(), &resident,
+                                            pivots.data(), mn, 0, info.data(), &resident,
                                             batchlas::detail::mask_ptr(mask));
     if (!resident) {
         // Unreachable: same budget and same arithmetic as the check above. Asserted
@@ -408,7 +406,7 @@ Event getrf_cta_dispatch(Queue& ctx,
     template unsigned getrf_cta_debug_launch<T>(Queue&, int, int);                            \
     template std::size_t getrf_cta_buffer_size<T>(Queue&,                                     \
                                                   const MatrixView<T, MatrixFormat::Dense>&); \
-    template Event getrf_panel_factorize<T>(Queue&, T*, int, int, int, int, int, int*, int,   \
+    template Event getrf_panel_factorize<T>(Queue&, T*, int, int, int, int, int, int64_t*, int,\
                                             int, int32_t*, bool*, const std::uint8_t*);       \
     template Event getrf_cta_dispatch<T>(Queue&, const MatrixView<T, MatrixFormat::Dense>&,   \
                                          Span<int64_t>, Span<std::byte>, Span<int32_t>);

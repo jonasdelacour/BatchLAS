@@ -49,8 +49,8 @@ using sysv_buffer_size = size_t(Queue&, const MatrixView<Scalar, MatrixFormat::D
 /// @param[in,out] B           batch of \f$n \times n_{\mathrm{rhs}}\f$ right-hand sides; overwritten with
 ///                            the solution \f$X\f$ (kept unchanged for an item with `info > 0`)
 /// @param[in]     uplo        triangle of \f$A\f$ that is read and receives the factor
-/// @param[out]    pivots      pivots written by sytrf(), at least `n * batch` int64 entries (int32
-///                            packed, as sytrf())
+/// @param[out]    pivots      pivots written by sytrf(), at least `n * batch` int64 entries (as
+///                            sytrf())
 /// @param[out]    work_space  device-accessible scratch of at least sysv_buffer_size() bytes; contents
 ///                            undefined on return
 /// @param[out]    info        per-item status as for sytrf(): 0 on success, \f$i > 0\f$ if
@@ -93,8 +93,8 @@ BATCHLAS_API size_t sysv_buffer_size(Queue& ctx, const MatrixView<Scalar, Matrix
 /// @param[in,out] B           batch of \f$n \times n_{\mathrm{rhs}}\f$ right-hand sides; overwritten with
 ///                            the solution \f$X\f$ (kept unchanged for an item whose \f$D\f$ is singular)
 /// @param[in]     uplo        triangle of \f$A\f$ that is read and receives the factor
-/// @param[out]    pivots      pivots written by sytrf(), at least `n * batch` int64 entries (int32
-///                            packed, as sytrf())
+/// @param[out]    pivots      pivots written by sytrf(), at least `n * batch` int64 entries (as
+///                            sytrf())
 /// @param[out]    work_space  device-accessible scratch of at least sysv_buffer_size() bytes; contents
 ///                            undefined on return
 /// @return event of the last enqueued kernel

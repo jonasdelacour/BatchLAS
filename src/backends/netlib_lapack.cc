@@ -29,6 +29,7 @@
 #include <src/backends/host_blas_health.hh>
 #include <src/util/template-instantiations.hh>
 #include <src/util/batch_mask.hh>
+#include <src/backends/pivot_width.hh>
 #include <batchlas/settings.hh>
 
 namespace batchlas{
@@ -805,25 +806,27 @@ Event trmm_vendor(Queue& ctx,
 
 namespace backend {
 
-// LAPACKE ?sytrf / ?sytrs per item. The pivots are written as int32 straight into the packed
-// first half of the int64 span (lapack_int is int32 in this build; a mismatch fails to compile),
-// the format the native kernels read. A batch mask is read inside the host task (idiom I4): an
-// inactive item's A, ipiv and info are never touched. evidence: docs/perf/sytrf.md
+// LAPACKE ?sytrf / ?sytrs per item, through one item's int32 list on the host (lapack_int is int32
+// in this build; a mismatch fails to compile), widened into or narrowed from the int64 span the
+// native kernels use. A batch mask is read inside the host task (idiom I4): an inactive item's A,
+// ipiv and info are never touched. evidence: docs/perf/sytrf.md
 template <Backend B, typename Scalar>
 Event sytrf_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, Span<int64_t> pivots,
                    Span<std::byte> /*workspace*/, Span<int32_t> info_out) {
     const std::uint8_t* const mask = ::batchlas::detail::mask_ptr(::batchlas::detail::call_mask("sytrf_vendor", A));
     auto A_view = A;
-    auto piv = pivots.as_span<int>();
+    auto piv = pivots;
     auto info = info_out;
     const bool want_info = info.size() >= static_cast<size_t>(A.batch_size());
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.sytrf", [=] {
         const int n = A_view.rows();
+        std::vector<int> p32(static_cast<size_t>(n));
         for (int i = 0; i < A_view.batch_size(); ++i) {
             if (mask != nullptr && mask[i] == 0) continue;
             auto st = call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_ssytrf, LAPACKE_dsytrf, LAPACKE_csytrf, LAPACKE_zsytrf, Layout::ColMajor, uplo, n,
-                A_view[i].data_ptr(), A_view.ld(), piv.data() + static_cast<size_t>(i) * n);
+                A_view[i].data_ptr(), A_view.ld(), p32.data());
+            std::copy(p32.begin(), p32.end(), piv.data() + static_cast<size_t>(i) * n);
             if (want_info) info[i] = static_cast<int32_t>(st);
         }
     });
@@ -841,15 +844,18 @@ Event sytrs_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     const std::uint8_t* const mask = ::batchlas::detail::mask_ptr(::batchlas::detail::call_mask("sytrs_vendor", A, Bm));
     auto A_view = A;
     auto B_view = Bm;
-    auto piv = pivots.as_span<int>();
+    auto piv = pivots;
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.sytrs", [=] {
         const int n = A_view.rows();
+        std::vector<int> p32(static_cast<size_t>(n));
         for (int i = 0; i < A_view.batch_size(); ++i) {
             if (mask != nullptr && mask[i] == 0) continue;
             if (skip_info != nullptr && skip_info[i] != 0) continue;
+            const int64_t* const pi = piv.data() + static_cast<size_t>(i) * n;
+            for (int k = 0; k < n; ++k) p32[static_cast<size_t>(k)] = static_cast<int>(pi[k]);
             (void)call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_ssytrs, LAPACKE_dsytrs, LAPACKE_csytrs, LAPACKE_zsytrs, Layout::ColMajor, uplo, n,
-                B_view.cols(), A_view[i].data_ptr(), A_view.ld(), piv.data() + static_cast<size_t>(i) * n,
+                B_view.cols(), A_view[i].data_ptr(), A_view.ld(), p32.data(),
                 B_view[i].data_ptr(), B_view.ld());
         }
     });
@@ -1183,17 +1189,8 @@ Event getrs_vendor(Queue& ctx,
     auto piv = pivots;
     const int n = A_view.rows();
     const int batch = A_view.batch_size();
-    auto piv_i32 = pool.allocate<int>(ctx, n * batch);
-
-    EventImpl conv_impl = ctx->submit([&](sycl::handler& h) {
-        auto piv_in = piv.as_span<int64_t>();
-        auto piv_out = piv_i32;
-        batchlas::impl::parallel_for(h, sycl::range<1>(static_cast<size_t>(n * batch)), [=](sycl::id<1> idx) {
-            piv_out[static_cast<int>(idx[0])] = static_cast<int>(piv_in[static_cast<int>(idx[0])]);
-        });
-    });
-    Event conv_event(std::move(conv_impl));
-    ctx.enqueue(conv_event);
+    auto piv_i32 = ::batchlas::detail::pivot_scratch(ctx, pool, n, batch);
+    ::batchlas::detail::narrow_pivots(ctx, piv, piv_i32, n, batch, mask);
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.getrs", [=] {
         int nrhs = B_view.cols();
         for (int i = 0; i < A_view.batch_size(); ++i) {
@@ -1244,16 +1241,16 @@ Event getrf_vendor(Queue& ctx,
     BumpAllocator pool(workspace);
     auto A_view = A;
     auto piv = pivots;
-    // An m x n item (B6): LAPACKE factors the whole matrix, min(m, n) pivots per item, packed.
+    // An m x n item (B6): LAPACKE factors the whole matrix, min(m, n) pivots per item at stride min(m, n).
     const int m = A_view.rows(), n = A_view.cols(), mn = std::min(m, n);
     const int batch = A_view.batch_size();
-    auto piv_i32 = pool.allocate<int>(ctx, mn * batch);
+    auto piv_i32 = ::batchlas::detail::pivot_scratch(ctx, pool, mn, batch);
     // See potrf above: the LAPACKE return was discarded, so a singular item
     // was indistinguishable from a factorised one (issue #73).
     auto info = info_out;
     const bool want_info = info.size() >= static_cast<size_t>(batch);
 
-    Event getrf_event = ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.getrf", [=] {
+    (void)::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.getrf", [=] {
         for (int i = 0; i < batch; ++i) {
             if (mask != nullptr && mask[i] == 0) continue;
             auto st = call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
@@ -1267,20 +1264,7 @@ Event getrf_vendor(Queue& ctx,
             if (want_info) info[i] = static_cast<int32_t>(st);
         }
     });
-    ctx.enqueue(getrf_event);
-
-    EventImpl piv_impl = ctx->submit([&](sycl::handler& h) {
-        auto piv_out = piv.as_span<int64_t>();
-        auto piv_in = piv_i32;
-        h.depends_on(static_cast<sycl::event>(*ctx.get_event()));
-        batchlas::impl::parallel_for(h, sycl::range<1>(static_cast<size_t>(mn * batch)), [=](sycl::id<1> idx) {
-            if (mask != nullptr && mask[static_cast<int>(idx[0]) / mn] == 0) return;
-            piv_out[static_cast<int>(idx[0])] = static_cast<int64_t>(piv_in[static_cast<int>(idx[0])]);
-        });
-    });
-    Event piv_event(std::move(piv_impl));
-    ctx.enqueue(piv_event);
-    return ctx.get_event();
+    return ::batchlas::detail::widen_pivots(ctx, piv_i32, piv, mn, batch, mask);
 }
 
 }  // namespace backend

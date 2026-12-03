@@ -2,9 +2,9 @@
 // getrf (flat-kernel-selection.md §4.3, R1; phase 5): select::run takes the first entry of the nearest
 // tuned/getrf.<device>.txt row that can_run() admits. Tiny holds the whole matrix in registers,
 // Cta in local memory; Blocked factorises Cta-sized panels and updates the rest with the public trsm and
-// gemm, each of which picks its own kernel. PIVOTS: every family packs 1-based int32 into the int64 span's
-// first half (getrf_native.hh), except NETLIB's LAPACKE, which writes int64 -- so no native family runs on
-// that backend unless it has no LAPACKE (select::kHostNative: natives only, one format). An m x n item has min(m, n) pivots at stride min(m, n); Cta and Blocked take it, Tiny is
+// gemm, each of which picks its own kernel. PIVOTS: every family writes 1-based int64 (getrf_native.hh;
+// the vendor adapters widen). No native family runs on NETLIB unless it has no LAPACKE
+// (select::kHostNative), a gate from the old packed-int32 format that a routing follow-up may drop. An m x n item has min(m, n) pivots at stride min(m, n); Cta and Blocked take it, Tiny is
 // square-only. evidence: docs/perf/lu.md#getrf-non-square-m-x-n
 
 #include <batchlas/backend_config.h>

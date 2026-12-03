@@ -80,9 +80,9 @@ struct Staged {
     D& operator()(int i, int j) const { return L[i + static_cast<std::ptrdiff_t>(j) * ldt]; }
 };
 
-inline int logical_piv(int raw, int n, bool rev) {
+template <class I> inline int logical_piv(I raw, int n, bool rev) {  // I: int, or int64_t from a host span
     if (raw == 0 || raw < -n || raw > n) return 0;
-    const int p = (raw > 0 ? raw : -raw) - 1;
+    const int p = static_cast<int>(raw > 0 ? raw : -raw) - 1;
     const int lp = rev ? n - 1 - p : p;
     return raw > 0 ? lp + 1 : -(lp + 1);
 }
@@ -459,9 +459,9 @@ template <class Tier, class Ex, class MA, class MB> BATCHLAS_DEVICE_INLINE int s
 // sytrs `cta`'s solve on a factor staged in local memory (sytrs `cta`; the second half of sysv
 // `cta`): S's logical ipiv from `raw` (LAPACK's, physical order), ?syconv, then every column of
 // B (ld ldb) on sub-group sgid of nsg. `flag`: one int of local memory. No trailing barrier.
-template <int R, class All, class D>
+template <int R, class All, class D, class P>
 BATCHLAS_DEVICE_INLINE void sytrs_cta_run(const All& all, const sycl::sub_group& sg, int lane, int sgid, int nsg, const Staged<D>& S,
-                                         const int* raw, bool rev, int* flag, D* bb, std::ptrdiff_t ldb, int nrhs) {
+                                         const P* raw, bool rev, int* flag, D* bb, std::ptrdiff_t ldb, int nrhs) {
     const int n = S.n;
     for_each_owned(all, n, [&](int k) BATCHLAS_DEVICE_BODY { S.ps[k] = logical_piv(raw[rev ? n - 1 - k : k], n, rev); });
     sync<Scope::Group>(all, Mem::Global);

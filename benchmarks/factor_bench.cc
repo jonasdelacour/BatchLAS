@@ -376,9 +376,8 @@ int run(const Cfg& c) {
 
     UnifiedVector<int32_t> info(nbatch, 0);
     UnifiedVector<int64_t> piv(size_t(n) * nbatch, 0);
-    // getrf packs 1-based int32 pivots in the FIRST HALF of the int64 span
-    // (src/ops/getrf/getrf_native.hh), min(m, n) per item.
-    const int* pivi = reinterpret_cast<const int*>(piv.data());
+    // getrf writes 1-based int64 pivots (src/ops/getrf/getrf_native.hh), min(m, n) per item.
+    const int64_t* pivi = piv.data();
     const int pstride = kmin;
     UnifiedVector<Scalar> tau(size_t(kmin) * nbatch);
 
@@ -599,8 +598,8 @@ int run(const Cfg& c) {
                 within = verify::within<Scalar>(Check::factorization, n, a.residual);
                 break;
             case OpKind::getrf: {
-                // Packed 1-based int32 pivots, min(m, n) per item, in the first half of the int64 span.
-                VectorView<int32_t> pivv(reinterpret_cast<int32_t*>(piv.data()), kmin, batch, 1, pstride);
+                // 1-based int64 pivots, min(m, n) per item.
+                VectorView<int64_t> pivv(piv.data(), kmin, batch, 1, pstride);
                 a.residual = MV::getrf_residual(*q, A0v, Av, pivv, items);
                 within = verify::within<Scalar>(Check::factorization, n, a.residual);
                 // The discriminating oracle: pivots elementwise against host xGETRF.

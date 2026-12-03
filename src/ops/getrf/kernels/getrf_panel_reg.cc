@@ -118,7 +118,7 @@ constexpr int panel_reg_wg(int m) {
 template <typename Scalar, int NB>
 Event getrf_panel_reg_launch(Queue& ctx, Scalar* a_ptr, int ld, int stride,
                              int m, int ncols, int batch,
-                             int* piv_ptr, int piv_stride, int piv_base,
+                             int64_t* piv_ptr, int piv_stride, int piv_base,
                              int32_t* info_ptr, int wg, const std::uint8_t* mask) {
     // std::complex is re-typed HERE, at the pointer boundary: its Annex-G operator* costs
     // an isnan branch and a libcall in device code.
@@ -200,7 +200,7 @@ template <typename Scalar>
 Event getrf_panel_reg_factorize(Queue& ctx,
                                 Scalar* a_ptr, int ld, int stride,
                                 int m, int n, int batch,
-                                int* piv_ptr, int piv_stride, int piv_base,
+                                int64_t* piv_ptr, int piv_stride, int piv_base,
                                 int32_t* info_ptr, const std::uint8_t* mask) {
     const auto dev = ctx.device();
     if (m < 1 || n < 1 || batch < 1) {
@@ -247,7 +247,7 @@ Event getrf_panel_reg_factorize(Queue& ctx,
     template int getrf_panel_reg_max_m<T>();                                                \
     template bool getrf_panel_reg_fits<T>(int, int, int);                                   \
     template unsigned getrf_panel_reg_debug_launch<T>(Queue&, int, int);                    \
-    template Event getrf_panel_reg_factorize<T>(Queue&, T*, int, int, int, int, int, int*,  \
+    template Event getrf_panel_reg_factorize<T>(Queue&, T*, int, int, int, int, int, int64_t*,\
                                                 int, int, int32_t*, const std::uint8_t*);
 
 BATCHLAS_GETRF_PANEL_REG_INSTANTIATE(float)

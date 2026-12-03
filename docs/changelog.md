@@ -25,6 +25,17 @@ short hexadecimal ids are commits of the 1.0 release branch.
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
 
+### Changed {#changelog-unreleased-changed}
+
+- The host `getrf`, `gesv`, `sytrf` and `sysv` write their pivots as 1-based `int64_t`, identical
+  on every backend and route, and `getrs`, `getri` and `sytrs` read them so: item \f$b\f$'s pivot
+  \f$i\f$ is `pivots[b * min(m, n) + i]`. Before, every backend but NETLIB packed 1-based int32
+  into the first half of the span. Code that read the span through `as_span<int>()` or an
+  `int32_t` cast reads garbage now; read the `int64_t` entries. The int32 vendor calls (cuBLAS,
+  rocSOLVER, cuSOLVER sytrf, LAPACKE) run on workspace scratch, so their `*_buffer_size` grow by
+  `n * batch` int32. `MatrixView::getrf_residual`, `lu_solve_residual` and `pivots_valid` gain
+  `VectorView<int64_t>` overloads. Device-API pivots stay `int32`.
+
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 
 First release. Everything below is new relative to "no release"; the groups say what a user of a

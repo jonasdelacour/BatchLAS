@@ -254,9 +254,8 @@ Event getrf_blocked_dispatch(Queue& ctx,
     // requested" and falls back to pool scratch, and it is THAT span that is zeroed.
     const bool info_requested = info_out.size() >= static_cast<std::size_t>(batch);
 
-    // PACKED 1-BASED int32, matching the vendor arms bit for bit (getrf_native.hh's
-    // PIVOT CONTRACT); the stride is min(m, n), cublas?getrfBatched's PivotArray layout.
-    auto piv_i32 = pivots.as_span<int>();
+    // 1-BASED int64, matching the vendor arms bit for bit (getrf_native.hh's PIVOT
+    // CONTRACT); the stride is min(m, n), cublas?getrfBatched's PivotArray layout.
 
     const int ld = A.ld();
     const int stride = A.stride();
@@ -265,7 +264,7 @@ Event getrf_blocked_dispatch(Queue& ctx,
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;   // the last part takes the remainder
         Scalar* const a_ptr = A.data_ptr() + static_cast<std::ptrdiff_t>(b0) * stride;
-        int* const piv_ptr = piv_i32.data() + static_cast<std::ptrdiff_t>(b0) * mn;
+        int64_t* const piv_ptr = pivots.data() + static_cast<std::ptrdiff_t>(b0) * mn;
         int32_t* const info_ptr = info_requested ? info_out.data() + b0 : ws.info.data();
         // This part's mask slice: every launch below and every sub-view skips its inactive items.
         const Span<const std::uint8_t> pmask =

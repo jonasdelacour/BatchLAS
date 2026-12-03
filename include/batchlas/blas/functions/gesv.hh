@@ -77,7 +77,7 @@ inline void gesv_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>& 
 /// @brief Batched solve of \f$ A X = B \f$ by LU with partial pivoting.
 ///
 /// Semantically getrf() followed by getrs() with `Transpose::NoTrans`: on return
-/// A holds L and U as getrf() leaves them, @p pivots the same packed 1-based
+/// A holds L and U as getrf() leaves them, @p pivots the same 1-based int64
 /// interchange list getrf() writes (so the factors can be reused with getrs()
 /// or getri()), B holds X and @p info carries getrf's per-item status. No
 /// vendor library call sits behind this op; it is served by a native fused
