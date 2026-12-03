@@ -2,10 +2,9 @@
 #pragma once
 
 // Native batched GETRF, declarations only. The blocked driver's panel leaf IS the CTA tier's
-// device function, so both TUs must sit in one device-code cluster. PIVOT CONTRACT: the
-// int64_t span holds 1-based pivots, item b at [b mn, (b+1) mn), stored as int64 by the kernels
-// -- an interchange list, not a permutation; complex pivots on cabs1, not cuBLAS's modulus.
-// evidence: docs/perf/lu.md
+// device function, so both TUs must sit in one device-code cluster. PIVOT CONTRACT: 1-based int64,
+// item b at [b mn, (b+1) mn) -- an interchange list, not a permutation; complex pivots on cabs1,
+// not cuBLAS's modulus. evidence: docs/perf/lu.md
 
 #include <src/util/internal-api.hh>
 #include <src/util/resident_capacity.hh>

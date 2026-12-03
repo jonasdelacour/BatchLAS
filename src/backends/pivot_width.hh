@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// The vendor adapters' int32 <-> int64 pivot bridge. cuBLAS ?getrf/getrs/getriBatched, rocSOLVER,
-// cusolverDn<t>sytrf and LAPACKE (lapack_int is int32) take int32 ipiv, while the public span holds
-// 1-based int64 on every backend. An adapter runs the library on int32 scratch from its workspace,
-// narrowing before a consumer call and widening after a producer call. Both skip a masked item, so
-// its pivots keep what the caller left there. evidence: docs/design/vendor-independence.md
+// The vendor adapters' int32 <-> int64 pivot bridge: cuBLAS, rocSOLVER, cuSOLVER sytrf and LAPACKE
+// take int32 ipiv, the public span holds 1-based int64. The library runs on int32 workspace scratch,
+// narrowed before or widened after; a masked item keeps its pivots. evidence: docs/design/vendor-independence.md
 
 #include <batchlas/util/mempool.hh>
 #include <batchlas/util/sycl-span.hh>
@@ -17,7 +15,6 @@
 
 namespace batchlas::detail {
 
-// The int32 scratch an adapter draws: count it in the route's *_buffer_size.
 inline Span<int32_t> pivot_scratch(Queue& ctx, BumpAllocator& pool, std::size_t per_item, std::size_t batch) {
     return pool.allocate<int32_t>(ctx, per_item * batch);
 }
