@@ -80,7 +80,7 @@ BATCHLAS_DEVICE_INLINE void stages(const dv::WorkGroup<256, 32>& ex, const dv::l
     }
 }
 
-template <int Arm, class T> void launch_stages(sycl::queue& sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch, T* d0, T* e0) {
+template <int Arm, class T> void launch_stages(sycl::queue sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch, T* d0, T* e0) {
     using L = SyevL<T>;
     const auto sz = L::buffer_size(n);
     sq.submit([&](sycl::handler& h) {
@@ -100,7 +100,7 @@ template <int Arm, class T> void launch_stages(sycl::queue& sq, T* a, int ld, lo
     });
 }
 
-template <class T> void launch_syevd(sycl::queue& sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch) {
+template <class T> void launch_syevd(sycl::queue sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch) {
     using L = SyevdL<T>;
     const auto sz = L::buffer_size(n);
     sq.submit([&](sycl::handler& h) {
@@ -115,7 +115,7 @@ template <class T> void launch_syevd(sycl::queue& sq, T* a, int ld, long stride,
 }
 
 // P: the secular partition width (dv::detail::part_size is the public op's).
-template <int P, class T> void launch_stedc(sycl::queue& sq, const T* d0, const T* e0, T* w, T* z, std::byte* gws, int n, int batch) {
+template <int P, class T> void launch_stedc(sycl::queue sq, const T* d0, const T* e0, T* w, T* z, std::byte* gws, int n, int batch) {
     using L = StedcL<T>;
     const auto sz = L::buffer_size(n);
     sq.submit([&](sycl::handler& h) {
@@ -132,7 +132,7 @@ template <int P, class T> void launch_stedc(sycl::queue& sq, const T* d0, const 
 }
 
 // The tridiagonal is copied into (dw, ew) first: steqr overwrites d and e.
-template <class T> void launch_steqr(sycl::queue& sq, const T* d0, const T* e0, T* dw, T* ew, T* z, std::byte* gws, int n, int batch) {
+template <class T> void launch_steqr(sycl::queue sq, const T* d0, const T* e0, T* dw, T* ew, T* z, std::byte* gws, int n, int batch) {
     using L = SteqrL<T>;
     const auto sz = L::buffer_size(n);
     sq.submit([&](sycl::handler& h) {
