@@ -134,7 +134,10 @@ re-run to confirm.
 Open, performance only. `intel::max_work_group_size(1, 1, N)` in the macro
 (`include/batchlas/device/detail/kernel_attrs.hh:18-19`) lowers to no `.maxntid` on NVPTX with the `/opt/dpcpp-cuda`
 DPC++, and `.minnctapersm` alone is dropped, so register counts are uncapped. Still affected:
-`getrf_tiny.cc:89`, `gesv_tiny_kernel.hh:113`, `posv_tiny_kernel.hh:96`. Every gemm functor that uses the macro
+[`getrf_tiny.cc:162`](https://github.com/jonasdelacour/BatchLAS/blob/15d480ef29e840a20060032a790f7e2eb1e1f884/src/ops/getrf/kernels/getrf_tiny.cc#L162),
+[`gesv_tiny_kernel.hh:110`](https://github.com/jonasdelacour/BatchLAS/blob/5250e8a77811c4f7a3b01b5abac90c560f5935e6/src/ops/gesv/kernels/gesv_tiny_kernel.hh#L110),
+[`posv_tiny_kernel.hh:93`](https://github.com/jonasdelacour/BatchLAS/blob/5250e8a77811c4f7a3b01b5abac90c560f5935e6/src/ops/posv/kernels/posv_tiny_kernel.hh#L93).
+Every gemm functor that uses the macro
 also declares `reqd_work_group_size` (`.reqntid`;
 [gemm.md](../perf/gemm.md#gemm-wp-q-the-launch-bound-was-ignored)). The intel/llvm build on the
 2x4090 box behaves the other way round; the configure probe `BATCHLAS_NVPTX_REQD_WG_OK`
