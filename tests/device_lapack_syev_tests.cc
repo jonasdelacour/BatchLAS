@@ -335,7 +335,9 @@ constexpr int kNB = 32;
 using BlockedTier = batchlas::device::tier::Blocked<kNB>;
 constexpr int kBlockedBatch = 6;
 
-template <JobType J, Uplo UL, class Scalar> Out<Scalar> blocked_device(Dev& dev, int n, int ld, int batch, const std::vector<Scalar>& a0) {
+// RawW passes W as a bare Real* rather than a vector operand.
+template <JobType J, Uplo UL, class Scalar, bool RawW = false>
+Out<Scalar> blocked_device(Dev& dev, int n, int ld, int batch, const std::vector<Scalar>& a0) {
     using R = Rt<J, UL>;
     constexpr int WG = batchlas::device::tier_info<R, BlockedTier, Scalar>::wg_size;
     Scalar* A = dev.up(a0);
@@ -350,7 +352,11 @@ template <JobType J, Uplo UL, class Scalar> Out<Scalar> blocked_device(Dev& dev,
         const batchlas::device::Workspace ws{sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::yes>(
                                    reinterpret_cast<std::byte*>(lm)),
                                batchlas::device::global_slice(g, sz, b)};
-        const int r = batchlas::device::syev<J, UL, BlockedTier>(ex, batchlas::device::mat(A + std::size_t(b) * ld * n, n, n, ld), batchlas::device::vec(w + std::size_t(b) * n, n), ws);
+        const auto a = batchlas::device::mat(A + std::size_t(b) * ld * n, n, n, ld);
+        real_of<Scalar>* const wb = w + std::size_t(b) * n;
+        int r;
+        if constexpr (RawW) r = batchlas::device::syev<J, UL, BlockedTier>(ex, a, wb, ws);
+        else r = batchlas::device::syev<J, UL, BlockedTier>(ex, a, batchlas::device::vec(wb, n), ws);
         if (ex.leader()) info[b] = r;
     });
     return {dev.down(A, a0.size()), dev.down(w, std::size_t(n) * batch), dev.down(info, batch)};
@@ -501,6 +507,30 @@ TYPED_TEST(DeviceApiSyevBlockedTest, ResidualSeesAWrongMatrix) {
     h[n - 1] += LD<T>(1);
     h[std::size_t(n - 1) * n] += LD<T>(1);
     EXPECT_GT(residual<T>(h, g.a, g.w, n, ld, 0).first, tol<T>(n));
+}
+
+// W as a bare Real* (documented beside the vector operand) did not compile in tier::Blocked. It
+// must write what vec(W, n) writes, bit for bit, over NaN poison, and match the known spectrum.
+TYPED_TEST(DeviceApiSyevBlockedTest, RealPointerWMatchesTheVectorOperand) {
+    using T = TypeParam;
+    const int n = 33, ld = n + 3;
+    std::vector<long double> spec;
+    const auto a0 = graded<T>(n, ld, Uplo::Upper, kBlockedBatch, spec);
+    const auto p = blocked_device<kV, Uplo::Upper, T, true>(this->dev, n, ld, kBlockedBatch, a0);
+    const auto v = blocked_device<kV, Uplo::Upper, T>(this->dev, n, ld, kBlockedBatch, a0);
+    EXPECT_EQ(std::count(p.info.begin(), p.info.end(), 0), kBlockedBatch);
+    ASSERT_EQ(p.w.size(), v.w.size());
+    ASSERT_EQ(p.a.size(), v.a.size());
+    std::size_t dw = 0, da = 0;
+    for (std::size_t i = 0; i < p.w.size(); ++i) dw += !same_bits(p.w[i], v.w[i]) || std::isnan(p.w[i]);
+    for (std::size_t i = 0; i < p.a.size(); ++i) da += !same_bits(p.a[i], v.a[i]);
+    EXPECT_EQ(dw, 0u);
+    EXPECT_EQ(da, 0u);
+    double worst = 0;
+    for (int b = 0; b < kBlockedBatch; ++b)
+        for (int i = 0; i < n; ++i)
+            worst = std::max(worst, std::abs(static_cast<double>(p.w[std::size_t(b) * n + i] - spec[i])));
+    EXPECT_LE(worst, tol<T>(n));
 }
 
 TEST(DeviceApiSyevTier, BlockedBufferSizeHoldsTheStages) {

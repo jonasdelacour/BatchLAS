@@ -667,6 +667,10 @@ struct GetrsOptions {
 struct SyevOptions {
     JobType jobz = JobType::EigenVectors;  ///< eigenvectors too, or eigenvalues only
     Uplo uplo = Uplo::Lower;               ///< triangle of A that is read
+    /// Per-item convergence status, one int32 per batch item, as the positional syev()'s `info`:
+    /// 0 converged, \f$> 0\f$ did not. Empty (the default) reports nothing; otherwise
+    /// device-accessible, at least `batch_size` long, written in place.
+    Span<int32_t> info = {};
 };
 
 /// @brief potrf with a compile-time backend and a caller workspace.
@@ -1048,7 +1052,7 @@ inline Event orgqr(Queue& ctx, const MA& A, Span<Scalar> tau) {
 /// @param[in,out] A     \f$n \times n\f$ per item; the `uplo` triangle is read, then overwritten with
 ///                      the eigenvectors (EigenVectors) or left unspecified
 /// @param[out]    W     real, at least `n * batch_size` entries; eigenvalues ascending per item
-/// @param[in]     opts  jobz, uplo
+/// @param[in]     opts  jobz, uplo and an optional per-item `info` span (see SyevOptions::info)
 /// @param[out]    ws    at least `syev_buffer_size` bytes; contents undefined on return
 /// @return        event of the last enqueued kernel
 /// @throws batchlas::invalid_argument as the Queue-deducing overload
@@ -1059,7 +1063,8 @@ inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type
     detail::require_square("syev", "A", A);
     detail::require_span_at_least("syev", "W", W.size(),
                                   static_cast<size_t>(A.rows()) * A.batch_size());
-    return syev<B, Scalar>(ctx, V(A), W, opts.jobz, opts.uplo, ws);
+    detail::require_info_span("syev", opts.info.size(), static_cast<size_t>(A.batch_size()));
+    return syev<B, Scalar>(ctx, V(A), W, opts.jobz, opts.uplo, ws, opts.info);
 }
 
 /// @brief syev with a compile-time backend; workspace leased from the arena.
@@ -1068,7 +1073,7 @@ inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type
 /// @param[in,out] A     \f$n \times n\f$ per item; the `uplo` triangle is read, then overwritten with
 ///                      the eigenvectors (EigenVectors) or left unspecified
 /// @param[out]    W     real, at least `n * batch_size` entries; eigenvalues ascending per item
-/// @param[in]     opts  jobz, uplo
+/// @param[in]     opts  jobz, uplo and an optional per-item `info` span (see SyevOptions::info)
 /// @return        event of the last enqueued kernel
 /// @throws batchlas::invalid_argument as the Queue-deducing overload
 template <Backend B, detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
@@ -1078,8 +1083,9 @@ inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type
     detail::require_square("syev", "A", A);
     detail::require_span_at_least("syev", "W", W.size(),
                                   static_cast<size_t>(A.rows()) * A.batch_size());
+    detail::require_info_span("syev", opts.info.size(), static_cast<size_t>(A.batch_size()));
     auto lease = ctx.workspace(syev_buffer_size<B, Scalar>(ctx, V(A), W, opts.jobz, opts.uplo));
-    return syev<B, Scalar>(ctx, V(A), W, opts.jobz, opts.uplo, lease.span());
+    return syev<B, Scalar>(ctx, V(A), W, opts.jobz, opts.uplo, lease.span(), opts.info);
 }
 
 /// @brief Batched symmetric/Hermitian eigensolver with a caller-owned workspace;
@@ -1088,14 +1094,14 @@ inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type
 /// @param[in,out] A     \f$n \times n\f$ per item; the `uplo` triangle is read, then overwritten with
 ///                      the eigenvectors (EigenVectors) or left unspecified
 /// @param[out]    W     real, at least `n * batch_size` entries; eigenvalues ascending per item
-/// @param[in]     opts  jobz, uplo
+/// @param[in]     opts  jobz, uplo and an optional per-item `info` span (see SyevOptions::info)
 /// @param[out]    ws    device-accessible scratch of at least `syev_buffer_size` bytes;
 ///                      contents undefined on return
 /// @return        event of the last enqueued kernel
 template <detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type> W,
                   const SyevOptions& opts, Span<std::byte> ws) {
-    BATCHLAS_CHECK_ARGS(ctx, "syev", A, W, ws);
+    BATCHLAS_CHECK_ARGS(ctx, "syev", A, W, ws, opts.info);
     detail::require_square("syev", "A", A);
     detail::require_span_at_least("syev", "W", W.size(),
                                   static_cast<size_t>(A.rows()) * A.batch_size());
@@ -1105,21 +1111,21 @@ inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type
 
 /// @brief Batched symmetric/Hermitian eigendecomposition \f$A_i = V_i\Lambda_iV_i^H\f$.
 ///
-/// Workspace is leased from the queue's arena. This spelling reports no per-item
-/// convergence status; use the positional syev() with an `info` span for that.
+/// Workspace is leased from the queue's arena. A non-empty `opts.info` receives the per-item
+/// convergence status, as the positional syev()'s `info` span does.
 /// @param[in]     ctx   queue; supplies the backend and the arena
 /// @param[in,out] A     \f$n \times n\f$ per item; the `uplo` triangle is read. Overwritten with the
 ///                      eigenvectors (columns) when `opts.jobz == JobType::EigenVectors`,
 ///                      left unspecified otherwise
 /// @param[out]    W     real, at least `n * batch_size` entries; eigenvalues ascending per item
-/// @param[in]     opts  jobz, uplo
+/// @param[in]     opts  jobz, uplo and an optional per-item `info` span (see SyevOptions::info)
 /// @return        event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if `A` is not square or `W` is too short
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type> W,
                   const SyevOptions& opts = {}) {
-    BATCHLAS_CHECK_ARGS(ctx, "syev", A, W);
+    BATCHLAS_CHECK_ARGS(ctx, "syev", A, W, opts.info);
     detail::require_square("syev", "A", A);
     detail::require_span_at_least("syev", "W", W.size(),
                                   static_cast<size_t>(A.rows()) * A.batch_size());

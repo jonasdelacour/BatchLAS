@@ -12,6 +12,8 @@
 #include <thread>
 #include <stdexcept>
 
+using namespace batchlas;
+
 class BumpAllocatorTest : public ::testing::Test {
 protected:
     void SetUp() override {

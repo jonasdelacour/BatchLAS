@@ -30,9 +30,11 @@ int main() {
 }
 ```
 
-Everything is in namespace `batchlas`. The headers also re-export `Queue`, `Device`, `Event`,
-`Span`, `UnifiedVector` and `BumpAllocator` at global scope, a transitional shim that
-`BATCHLAS_NO_GLOBAL_NAMES` turns off. `Matrix` and `MatrixView` default to
+Everything is in namespace `batchlas`, and nothing is declared at global scope. Defining
+`BATCHLAS_GLOBAL_NAMES` before the first BatchLAS include re-exports `Queue`, `Device`, `Event`,
+`Span`, `UnifiedVector`, `BumpAllocator` and their neighbours at global scope, for code written
+against the 1.0 default (the migration note is in the [changelog](changelog.md));
+`BATCHLAS_NO_GLOBAL_NAMES` is still accepted and wins. `Matrix` and `MatrixView` default to
 `<float, MatrixFormat::Dense>`; spell the format only when it is not `Dense`.
 
 ### Building and installing BatchLAS
@@ -455,6 +457,8 @@ with_backend(ctx, [&](auto Back) {
 });
 ```
 
+- A `*_buffer_size` query reads only shapes: a view over a null pointer, built before the
+  operands are allocated, sizes the same as the real one.
 - The arena keeps its peak; `ctx.trim_workspace()` frees it when no lease is outstanding.
 - Pass your own span on an out-of-order queue or a sibling queue; never one backed by a local
   `UnifiedVector` that dies before the kernels run.
