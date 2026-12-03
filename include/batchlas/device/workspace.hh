@@ -164,15 +164,17 @@ BATCHLAS_DEVICE_INLINE std::byte* global_slice(std::byte* base, const WorkspaceS
 /// For a kernel that allocates its own local arena instead of local_workspace, and so has no
 /// launch::workspace. `local` points into local memory (the kernel's own `sycl::local_accessor`
 /// or work-group memory) and is cast back to the local address space, so the routine's accesses
-/// stay local loads and stores. A debug build asserts that both pointers are 16-byte aligned
-/// (WorkspaceSize::align).
+/// stay local loads and stores. Both pointers must be 16-byte aligned (WorkspaceSize::align); a
+/// DPC++ build without NDEBUG asserts it (AdaptiveCpp does not check).
 /// @param local the start of the routine's local slice, at least `local_bytes` long; 16-byte aligned
 /// @param global this matrix's global slice, at least `global_bytes` long (global_slice); 16-byte
 ///        aligned, or nullptr when the routine needs none
 /// @return the Workspace the routine takes as `ws`
 BATCHLAS_DEVICE_INLINE Workspace workspace(std::byte* local, std::byte* global = nullptr) {
+#if !BATCHLAS_SYCL_IMPL_ACPP  // AdaptiveCpp's CUDA device pass cannot link __assert_fail
     assert(reinterpret_cast<std::uintptr_t>(local) % 16 == 0 && "workspace: the local slice is not 16-byte aligned");
     assert(reinterpret_cast<std::uintptr_t>(global) % 16 == 0 && "workspace: the global slice is not 16-byte aligned");
+#endif
     return {sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::yes>(local), global};
 }
 

@@ -8,7 +8,8 @@
 // log det A = 2 sum log L(j, j).
 // Exit 0 when every info is 0, every residual max |L L^T - A| / (n (n + 1)) is small and every
 // log det matches the host's, else 1.
-#include <batchlas/device/lapack/potrf.hh>
+#include <batchlas/device.hh>                // launch, tiers, workspace
+#include <batchlas/device/lapack/potrf.hh>  // the one routine this kernel calls
 
 #include <cmath>
 #include <cstdio>
