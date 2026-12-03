@@ -198,7 +198,8 @@ set(EXTENSIONS_LATRD_SOURCES
 # (acpp, CPU-s, posv+gesv), these six cost 946 against 812 unsplit, one per type 1163 and NR
 # split across shards 1321. Longest shard (posv c32) 186 s against 455. One layout serves both.
 set(BATCHLAS_POSV_TINY_SHARDS
-    "c32|cfloat:32:1 cfloat:32:2 cfloat:32:4"
+    "c32_4|cfloat:32:4"
+    "c32_12|cfloat:32:1 cfloat:32:2"
     "c|cfloat:8:1 cfloat:8:2 cfloat:8:4 cfloat:16:1 cfloat:16:2 cfloat:16:4"
     "s32|float:32:1 float:32:2 float:32:4"
     "sd|float:8:1 float:8:2 float:8:4 float:16:1 float:16:2 float:16:4 double:8:1 double:8:2 double:8:4 double:16:1 double:16:2 double:16:4"
