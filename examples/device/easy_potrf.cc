@@ -27,7 +27,7 @@ int run(sycl::queue& q, int n, int batch) {
 
     // [easy-potrf] begin
     int* const inf = info.data();
-    const auto ran = device::for_each_matrix<Potrf, T>(q, batch, n, [=](const auto& k) {
+    const auto ran = device::for_each_matrix<Potrf, T>(q, batch, n, [=](const auto& k) {  // [=], never [&]
         k.store_info(inf, k.run(a[k.b]));  // device::potrf<Uplo::Lower, Tier>(k.ex, a[k.b], k.ws, k.live)
     });
     // [easy-potrf] end

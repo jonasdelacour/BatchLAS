@@ -129,6 +129,7 @@ template <class Cfg, int SG = 32> struct launch {
     static_assert(Config<Cfg>, "l3::launch: Cfg is an l3::cfg preset (l3::cfg::Default<T> or l3::cfg::RegTiled<...>)");
     using cfg_type = Cfg;  ///< The configuration.
     using value_type = typename Cfg::value_type;  ///< The element type.
+    using scalar_type = value_type;  ///< The element type, under device::launch's name.
     using executor = WorkGroup<Cfg::threads, SG>;  ///< The executor of one matrix: the whole work-group.
     static constexpr int wg_size = Cfg::threads;  ///< Work-items per work-group.
     static constexpr int sg_size = SG;  ///< The sub-group size the kernel must run at.

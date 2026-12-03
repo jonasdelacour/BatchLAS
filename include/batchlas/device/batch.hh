@@ -84,31 +84,26 @@ template <class T, bool Square = false> struct BatchMat {
 /// @ingroup api_device_operands
 ///
 /// Inc is the item's stride type, as Vec's: Unit (`batch_vec(p, n[, stride])`, items are
-/// `device::vec(q, n)`) or Dyn (`batch_vec(p, n, stride, inc)`, items are `device::vec(q, n, inc)`).
+/// `device::vec(q, n)`, no inc member) or Dyn (`batch_vec(p, n, stride, inc)`, items are
+/// `device::vec(q, n, inc)`). This primary template is the Dyn form.
 /// @tparam T the element type (const for a read-only batch)
 /// @tparam Inc Unit or Dyn
-// inc is an int even for Unit: no empty member in a type kernels capture (written for DPC++'s
-// kernel-argument handling, not measured).
 template <class T, class Inc = Unit> struct BatchVec {
-    static_assert(std::is_same_v<Inc, Unit> || std::is_same_v<Inc, Dyn>, "BatchVec: Inc is Unit or Dyn");
+    static_assert(std::is_same_v<Inc, Dyn>, "BatchVec: Inc is Unit or Dyn");
     using value_type = std::remove_cv_t<T>;  ///< The element type without cv.
     T* p;  ///< Item 0's first element.
     int n;  ///< The elements of every item.
     std::ptrdiff_t stride;  ///< The element distance between consecutive items.
-    int inc = 1;  ///< The stride within an item (1 when Inc is Unit).
+    int inc;  ///< The element distance within an item.
 
-    /// @brief Item b: `device::vec(p + b * stride, n)` (Unit) or `device::vec(p + b * stride, n,
-    /// inc)` (Dyn), the product in 64 bits.
+    /// @brief Item b: `device::vec(p + b * stride, n, inc)`, the product in 64 bits.
     /// @param b the item, 0 to batch - 1 (a dead slot's b is never read through)
     /// @return the item's operand
-    BATCHLAS_DEVICE_INLINE Vec<T, Dyn, Inc> operator[](int b) const {
-        if constexpr (std::is_same_v<Inc, Unit>) return device::vec(p + b * stride, n);
-        else return device::vec(p + b * stride, n, inc);
-    }
+    BATCHLAS_DEVICE_INLINE Vec<T, Dyn, Dyn> operator[](int b) const { return device::vec(p + b * stride, n, inc); }
     /// @brief The slot's item: `(*this)[s.b]`.
     /// @param s the executor's MatrixSlot (`launch<>::slot`)
     /// @return the item's operand
-    BATCHLAS_DEVICE_INLINE Vec<T, Dyn, Inc> operator[](const MatrixSlot& s) const { return (*this)[s.b]; }
+    BATCHLAS_DEVICE_INLINE Vec<T, Dyn, Dyn> operator[](const MatrixSlot& s) const { return (*this)[s.b]; }
     /// @brief The elements an allocation of `batch` items holds: `stride * batch`.
     /// @param batch the number of items
     constexpr std::size_t elements(int batch) const { return static_cast<std::size_t>(stride) * static_cast<std::size_t>(batch); }
@@ -119,7 +114,39 @@ template <class T, class Inc = Unit> struct BatchVec {
     /// @brief The same batch, read-only.
     template <class U = T>
         requires(std::is_same_v<U, T> && !std::is_const_v<U>)
-    BATCHLAS_DEVICE_INLINE constexpr operator BatchVec<const U, Inc>() const { return {p, n, stride, inc}; }
+    BATCHLAS_DEVICE_INLINE constexpr operator BatchVec<const U, Dyn>() const { return {p, n, stride, inc}; }
+};
+
+/// @brief A batch of contiguous vectors (Inc = Unit): item b is n elements at `p + b * stride`.
+/// @ingroup api_device_operands
+///
+/// Pointer, n and stride only: a kernel captures nothing the hand-written `vec(q, n)` lacks.
+/// @tparam T the element type (const for a read-only batch)
+template <class T> struct BatchVec<T, Unit> {
+    using value_type = std::remove_cv_t<T>;  ///< The element type without cv.
+    T* p;  ///< Item 0's first element.
+    int n;  ///< The elements of every item.
+    std::ptrdiff_t stride;  ///< The element distance between consecutive items.
+
+    /// @brief Item b: `device::vec(p + b * stride, n)`, the product in 64 bits.
+    /// @param b the item, 0 to batch - 1 (a dead slot's b is never read through)
+    /// @return the item's operand
+    BATCHLAS_DEVICE_INLINE Vec<T, Dyn, Unit> operator[](int b) const { return device::vec(p + b * stride, n); }
+    /// @brief The slot's item: `(*this)[s.b]`.
+    /// @param s the executor's MatrixSlot (`launch<>::slot`)
+    /// @return the item's operand
+    BATCHLAS_DEVICE_INLINE Vec<T, Dyn, Unit> operator[](const MatrixSlot& s) const { return (*this)[s.b]; }
+    /// @brief The elements an allocation of `batch` items holds: `stride * batch`.
+    /// @param batch the number of items
+    constexpr std::size_t elements(int batch) const { return static_cast<std::size_t>(stride) * static_cast<std::size_t>(batch); }
+    /// @brief The position of element i of item b in the allocation: `b * stride + i`.
+    /// @param i the element
+    /// @param b the item
+    constexpr std::size_t index(int i, int b) const { return static_cast<std::size_t>(b * stride + i); }
+    /// @brief The same batch, read-only.
+    template <class U = T>
+        requires(std::is_same_v<U, T> && !std::is_const_v<U>)
+    BATCHLAS_DEVICE_INLINE constexpr operator BatchVec<const U, Unit>() const { return {p, n, stride}; }
 };
 
 /// @brief m x n matrices at p, leading dimension ld, packed one after another (stride `ld * n`).

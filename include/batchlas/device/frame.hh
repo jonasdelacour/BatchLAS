@@ -8,16 +8,23 @@
  *
  *     using T = float;
  *     device::for_each_matrix<device::routine::potrf<Uplo::Lower>, T>(q, batch, n, [=](const auto& k) {
- *         k.store_info(info, k.run(device::mat(a + k.b * stride, n, n, ld)));
+ *         k.store_info(info, k.run(a[k.b]));  // [=], never [&]: the body is copied to the device
  *     });
+ *     device::for_each_matrix<T>(q, batch, n, device::sized<device::routine::geqrf>(m, n), body);
  *
  * The pieces, for a kernel written by hand: `frame<Launch>(it, batch, slm, gws, sz)` gives this
  * item's Frame (`k.ex`, `k.b`, `k.live`, `k.ws`); `k.run(operands...)` calls the routine with
  * `ex` in front and `ws` (with default options where the routine takes them before `live`) and
  * `live` behind, as its signature asks; `k.store_info(out, info)` stores from the leader of a live
- * slot. GlobalWorkspace owns the batch's global workspace, launch_set launches several routines on
- * one tier, and max_size (workspace.hh) merges their sizes. Everything in a kernel is inline and
- * compile-time: the frame is the hand-written frame's own values.
+ * slot. GlobalWorkspace owns the batch's global workspace and can be reused across launches,
+ * launch_set launches several routines on one tier, and max_size (workspace.hh) merges their
+ * sizes. Everything in a kernel is inline and compile-time: the frame is the hand-written frame's
+ * own values.
+ *
+ * Sizing: `sized<Routine>(extents...)` takes every extent the routine's `buffer_size` takes
+ * (`sized<geqrf>(m, n)`, `sized<sytrs<UL>>(n, nrhs)`); fewer or more is a compile error, so the
+ * workspace cannot be sized for a smaller problem by accident. The short form
+ * `for_each_matrix<Routine, T>(q, batch, n, body)` compiles only for routines sized by n alone.
  *
  * k.run decides at compile time which of these the routine takes, the first that compiles:
  * `(ex, ops..., ws, live)`, `(ex, ops..., ws, default options, live)`, `(ex, ops..., ws)`; with
@@ -27,6 +34,7 @@
  * `<batchlas/device/frame_sparse.hh>` hold the probes; this header includes no routine.
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -39,6 +47,7 @@
 #include <batchlas/device/arith.hh>
 #include <batchlas/device/core.hh>
 #include <batchlas/device/detail/kernel_attrs.hh>
+#include <batchlas/device/diagnose.hh>
 #include <batchlas/device/launch.hh>
 #include <batchlas/device/tier.hh>
 #include <batchlas/device/workspace.hh>
@@ -46,12 +55,16 @@
 
 namespace batchlas::device {
 
-/// @brief Host: owns one batch's global workspace in device USM, `sz.global_bytes * batch` bytes.
+/// @brief Host: owns a batch's global workspace in device USM, at least `sz.global_bytes * batch`
+/// bytes, and can be reused across launches.
 /// @ingroup api_device_launch
 ///
-/// `get()` is the pointer a kernel captures (nullptr when the routine needs no global workspace);
-/// the destructor frees it, so free it only after the kernels that use it have finished. Not
-/// copyable, movable (a moved-from owner holds nothing).
+/// `get()` is the pointer a kernel captures (nullptr while nothing is needed). reserve grows the
+/// buffer on demand and never shrinks it, so one owner serves launches of different sizes. The
+/// owner tracks the last launch recorded on it (for_each_matrix records its own; a hand-written
+/// `q.submit` calls `depend(h)` and `record(e)`): the next launch depends on it, and reserve and
+/// the destructor wait for it before freeing. Not copyable, movable (a moved-from owner holds
+/// nothing).
 class GlobalWorkspace {
 public:
     /// @brief Owns nothing; `get()` is nullptr.
@@ -62,23 +75,17 @@ public:
     /// @param batch the number of matrices
     /// @throws batchlas::invalid_argument for a negative batch
     /// @throws batchlas::device_error when the allocation fails
-    GlobalWorkspace(const sycl::queue& q, const WorkspaceSize& sz, int batch) {
-        if (batch < 0) throw batchlas::invalid_argument("global_workspace: batch " + std::to_string(batch) + " is negative");
-        bytes_ = sz.global_bytes * static_cast<std::size_t>(batch);
-        if (bytes_ == 0) return;
-        p_ = sycl::malloc_device<std::byte>(bytes_, q);
-        if (!p_) throw batchlas::device_error("global_workspace: sycl::malloc_device of " + std::to_string(bytes_) + " bytes failed");
-        ctx_.emplace(q.get_context());
-    }
+    GlobalWorkspace(const sycl::queue& q, const WorkspaceSize& sz, int batch) { reserve(q, sz, batch); }
     GlobalWorkspace(const GlobalWorkspace&) = delete;
     GlobalWorkspace& operator=(const GlobalWorkspace&) = delete;
-    /// @brief Takes o's buffer; o then holds nothing.
+    /// @brief Takes o's buffer and last launch; o then holds nothing.
     /// @param o the owner to move from
     GlobalWorkspace(GlobalWorkspace&& o) noexcept
-        : p_(std::exchange(o.p_, nullptr)), bytes_(std::exchange(o.bytes_, 0)), ctx_(std::move(o.ctx_)) {
+        : p_(std::exchange(o.p_, nullptr)), bytes_(std::exchange(o.bytes_, 0)), ctx_(std::move(o.ctx_)), last_(std::move(o.last_)) {
         o.ctx_.reset();
+        o.last_.reset();
     }
-    /// @brief Frees this buffer, then takes o's; o then holds nothing.
+    /// @brief Frees this buffer (after its last launch), then takes o's; o then holds nothing.
     /// @param o the owner to move from
     /// @return this owner
     GlobalWorkspace& operator=(GlobalWorkspace&& o) noexcept {
@@ -87,21 +94,59 @@ public:
             p_ = std::exchange(o.p_, nullptr);
             bytes_ = std::exchange(o.bytes_, 0);
             ctx_ = std::move(o.ctx_);
+            last_ = std::move(o.last_);
             o.ctx_.reset();
+            o.last_.reset();
         }
         return *this;
     }
-    /// @brief Frees the buffer.
+    /// @brief Waits for the last recorded launch, then frees the buffer.
     ~GlobalWorkspace() { release(); }
+    /// @brief Makes the buffer hold at least `sz.global_bytes * batch` bytes on q's context:
+    /// nothing when it already does, else waits for the last launch, frees and allocates.
+    /// @param q the queue whose device and context hold the buffer
+    /// @param sz the workspace of one matrix
+    /// @param batch the number of matrices
+    /// @throws batchlas::invalid_argument for a negative batch
+    /// @throws batchlas::device_error when the allocation fails
+    void reserve(const sycl::queue& q, const WorkspaceSize& sz, int batch) {
+        if (batch < 0) throw batchlas::invalid_argument("global_workspace: batch " + std::to_string(batch) + " is negative");
+        const std::size_t need = sz.global_bytes * static_cast<std::size_t>(batch);
+        if (need == 0 || (need <= bytes_ && ctx_ && *ctx_ == q.get_context())) return;
+        release();
+        p_ = sycl::malloc_device<std::byte>(need, q);
+        if (!p_) throw batchlas::device_error("global_workspace: sycl::malloc_device of " + std::to_string(need) + " bytes failed");
+        bytes_ = need;
+        ctx_.emplace(q.get_context());
+    }
+    /// @brief In a command group: makes it run after the last recorded launch.
+    /// @param h the command group handler
+    void depend(sycl::handler& h) const {
+        if (last_) h.depends_on(*last_);
+    }
+    /// @brief Records e as the last launch that uses the buffer.
+    /// @param e the launch's event
+    void record(const sycl::event& e) { last_ = e; }
+    /// @brief Waits for the last recorded launch.
+    void wait() const {
+        if (!last_) return;
+        sycl::event e = *last_;  // sycl::event::wait is not const in every implementation
+        e.wait();
+    }
     /// @brief The buffer a kernel captures: launch::workspace's `gws`.
-    /// @return the device pointer, or nullptr when no global workspace is needed
+    /// @return the device pointer, or nullptr when no global workspace is held
     std::byte* get() const noexcept { return p_; }
     /// @brief The buffer's size.
-    /// @return its size in bytes, `sz.global_bytes * batch`
+    /// @return its size in bytes, at least the last reserve's `sz.global_bytes * batch`
     std::size_t bytes() const noexcept { return bytes_; }
 
 private:
     void release() noexcept {
+        try {
+            wait();
+        } catch (...) {  // a failed launch is the queue's to report; the buffer is freed regardless
+        }
+        last_.reset();
         if (p_) sycl::free(p_, *ctx_);
         p_ = nullptr;
         bytes_ = 0;
@@ -109,6 +154,7 @@ private:
     std::byte* p_ = nullptr;
     std::size_t bytes_ = 0;
     std::optional<sycl::context> ctx_;
+    std::optional<sycl::event> last_;
 };
 
 /// @brief A routine's options passed through Frame::run: `k.run(A, W, device::options(o))`.
@@ -137,9 +183,15 @@ template <class Routine, class... E> struct sized_routine {
     using routine = Routine;  ///< The routine tag.
     std::tuple<E...> extents;  ///< The extents (n, or m and n, or n and nrhs, ...).
 };
-/// @brief Names a routine and the extents its workspace is sized at:
-/// `sized<routine::sytrs<Uplo::Lower>>(n, nrhs)`.
+/// @brief Names a routine and every extent its workspace is sized at:
+/// `sized<routine::sytrs<Uplo::Lower>>(n, nrhs)`, `sized<routine::geqrf>(m, n)`.
 /// @ingroup api_device_launch
+///
+/// Pass the full list the routine's `buffer_size` takes on its widest tier; a shorter list (which
+/// a default argument such as sytrs' `nrhs = 1` would accept) or a longer one is a compile error
+/// naming the routine and the counts. getrs and gesv may take n alone: their nrhs does not enter
+/// the workspace (frame_probe's `sizing_extents`). A tier whose buffer_size takes fewer extents
+/// is sized at the leading ones.
 /// @tparam Routine a routine tag from device::routine
 /// @tparam E the extent types
 /// @param extents the extents, as `launch<Routine, Tier, T>::buffer_size` takes them
@@ -168,8 +220,9 @@ struct default_options {
 /// routine_call's forwarding with a return type that fails to substitute instead of failing to
 /// compile, so Frame::run can ask which trailing arguments the routine takes. A routine whose
 /// options type is deduced from its operands (`const SyevOptions<Re>&`) names it as
-/// `template <class T> using options`. The primary template has `known = false`, and Frame::run
-/// refuses such a tag at compile time.
+/// `template <class T> using options`; one whose trailing extents are documented not to enter its
+/// workspace (getrs, gesv) declares `static constexpr int sizing_extents`, the count sized<> may
+/// stop at. The primary template has `known = false`, and Frame::run refuses such a tag.
 /// @tparam Routine a routine tag from device::routine
 template <class Routine> struct frame_probe {
     static constexpr bool known = false;  ///< False: no probe is declared for Routine.
@@ -202,10 +255,6 @@ template <class F, class... A> inline constexpr bool first_is_tag<F, A...> = Rou
 template <class... A> inline constexpr bool last_is_options = false;
 template <class F, class... A>
 inline constexpr bool last_is_options<F, A...> = is_options_arg_v<std::remove_cvref_t<std::tuple_element_t<sizeof...(A), std::tuple<F, A...>>>>;
-template <class Tier> constexpr int tier_bound() {
-    if constexpr (tier::is_blocked_v<Tier>) return Tier::nb;
-    else return Tier::n_max;
-}
 
 template <class R, class T> using options_for = typename frame_probe<R>::template options<T>;
 
@@ -224,6 +273,48 @@ concept CallsWsGivenOptsLive = Probes<R, Tier, const Ex&, A..., const Workspace&
 template <class R, class Tier, class Ex, class O, class... A>
 concept CallsWsGivenOpts = Probes<R, Tier, const Ex&, A..., const Workspace&, const O&>;
 template <class...> inline constexpr bool no_call = false;
+// Failed static_asserts print these with their arguments: the routine tag, the operand count and
+// the operand types the call received.
+template <class R, int Operands, class... A> struct operands_match_a_call : std::false_type {};
+template <class R, bool Packed, int Operands, class... A> struct operands_match_a_live_call : std::bool_constant<!Packed> {};
+
+// Operand shapes, checked before the routine is instantiated (its templates are unconstrained, so
+// a misplaced operand would otherwise fail deep inside it): M matrix, V vector, S anything else.
+// frame_probe<R>::operands lists the routine's, X for any, '|' between overloads.
+template <char... C> struct shapes {};
+template <class X> constexpr char shape_of() {
+    using U = std::remove_cvref_t<X>;
+    if constexpr (requires(const U& m) { m.rows(); m.cols(); m(0, 0); }) return 'M';
+    else if constexpr (requires(const U& v) { v.size(); v(0); }) return 'V';
+    else return 'S';
+}
+template <class R, class... A> constexpr bool operands_fit() {
+    if constexpr (!requires { frame_probe<R>::operands; }) return true;
+    else {
+        constexpr char got[] = {shape_of<A>()..., '\0'};
+        for (const char* p = frame_probe<R>::operands;; ++p) {
+            std::size_t i = 0;
+            bool ok = true;
+            for (; *p && *p != '|'; ++p, ++i) ok = ok && i < sizeof...(A) && (*p == 'X' || *p == got[i]);
+            if (ok && i == sizeof...(A)) return true;
+            if (!*p) return false;
+        }
+    }
+}
+template <class R, std::size_t... I> auto expected_shapes(std::index_sequence<I...>) -> shapes<frame_probe<R>::operands[I]...>;
+template <class R> auto expected_shapes_of() {
+    if constexpr (requires { frame_probe<R>::operands; })
+        return decltype(expected_shapes<R>(std::make_index_sequence<sizeof(frame_probe<R>::operands) - 1>{})){};
+    else return shapes<>{};
+}
+template <class R, class Takes, class Passed, class... A> struct operands_have_the_routines_shapes : std::false_type {};
+template <class R, class... A> constexpr bool check_shapes() {
+    static_assert(operands_have_the_routines_shapes<R, decltype(expected_shapes_of<R>()), shapes<shape_of<A>()...>, A...>::value,
+                  "Frame::run: operands missing or out of order? operands_have_the_routines_shapes<Routine, shapes it takes, shapes "
+                  "passed, operand types...> (M matrix, V vector, S scalar or int, X any, '|' between overloads): pass the "
+                  "routine's operands before ws, in its order (C3), and options as device::options(o)");
+    return false;
+}
 
 // The form frame_call picks: 1 (ws, live), 2 (ws, options, live), 3 (ws), 0 none; the probe test
 // checks it per routine tag against the routines' signatures.
@@ -246,27 +337,40 @@ BATCHLAS_DEVICE_INLINE decltype(auto) frame_call(const Ex& ex, const Workspace& 
     using C = routine_call<R>;
     using O = options_for<R, T>;
     constexpr int form = frame_form<R, Tier, T, Ex, A...>();
-    if constexpr (form == 1) return C::template run<Tier>(ex, static_cast<A&&>(a)..., ws, live);
+    if constexpr (!operands_fit<R, A...>()) return int(check_shapes<R, A...>());  // the static_assert, and no call
+    else if constexpr (form == 1) return C::template run<Tier>(ex, static_cast<A&&>(a)..., ws, live);
     else if constexpr (form == 2) return C::template run<Tier>(ex, static_cast<A&&>(a)..., ws, O{}, live);
     else if constexpr (form == 3) {
-        static_assert(!Packed, "Frame::run: on this packed tier (per_group > 1) the call must pass live, and no call with live matches; "
-                               "if the routine takes options before live, pass them: k.run(..., device::options(o))");
+        static_assert(operands_match_a_live_call<R, Packed, sizeof...(A), A...>::value,
+                      "Frame::run: operands missing or out of order? On this packed tier (per_group > 1) the call must pass live, and "
+                      "no call with live takes these operands; pass the routine's operands before ws in its order (C3), and "
+                      "options that precede live as device::options(o)");
         return C::template run<Tier>(ex, static_cast<A&&>(a)..., ws);
-    } else
-        static_assert(no_call<R, A...>, "Frame::run: no call of this routine takes these operands followed by the workspace (and live); "
-                                        "pass every operand the routine takes before ws, in its order (C3), and options as device::options(o)");
+    } else {
+        static_assert(operands_match_a_call<R, sizeof...(A), A...>::value,
+                      "Frame::run: operands missing or out of order? No call of this routine takes these operands followed by "
+                      "the workspace (and live); pass every operand the routine takes before ws, in its order (C3), and options "
+                      "as device::options(o)");
+        return 0;
+    }
 }
 template <class R, class Tier, bool Packed, class Ex, class O, class... A>
 BATCHLAS_DEVICE_INLINE decltype(auto) frame_call_opts(const Ex& ex, const Workspace& ws, bool live, const O& o, A&&... a) {
     using C = routine_call<R>;
     constexpr int form = frame_form_given<R, Tier, Ex, O, A...>();
-    if constexpr (form == 1) return C::template run<Tier>(ex, static_cast<A&&>(a)..., ws, o, live);
+    if constexpr (!operands_fit<R, A...>()) return int(check_shapes<R, A...>());
+    else if constexpr (form == 1) return C::template run<Tier>(ex, static_cast<A&&>(a)..., ws, o, live);
     else if constexpr (form == 3) {
-        static_assert(!Packed, "Frame::run: on this packed tier (per_group > 1) the call must pass live, and no call with live matches");
+        static_assert(operands_match_a_live_call<R, Packed, sizeof...(A), A..., options_arg<O>>::value,
+                      "Frame::run: operands missing or out of order? On this packed tier (per_group > 1) the call must pass live, and "
+                      "no call with these options and live takes these operands");
         return C::template run<Tier>(ex, static_cast<A&&>(a)..., ws, o);
-    } else
-        static_assert(no_call<R, A...>, "Frame::run: no call of this routine takes these operands, the workspace and these options; "
-                                        "a routine whose options come before ws takes them as a plain operand");
+    } else {
+        static_assert(operands_match_a_call<R, sizeof...(A), A..., options_arg<O>>::value,
+                      "Frame::run: operands missing or out of order, or options this routine does not take? No call takes these "
+                      "operands, the workspace and these options; a routine whose options come before ws takes them as a plain operand");
+        return 0;
+    }
 }
 // The last argument is options(o): move it behind ws.
 template <class R, class Tier, bool Packed, class Ex, class Tup, std::size_t... I>
@@ -275,10 +379,11 @@ BATCHLAS_DEVICE_INLINE decltype(auto) frame_call_split(const Ex& ex, const Works
 }
 template <class R, class Tier, class T, bool Packed, class Ex, class... A>
 BATCHLAS_DEVICE_INLINE decltype(auto) frame_dispatch(const Ex& ex, const Workspace& ws, bool live, A&&... a) {
-    if constexpr (!frame_probe<R>::known)
+    if constexpr (!frame_probe<R>::known) {
         static_assert(no_call<R>, "Frame::run: no frame_probe for this routine tag; include <batchlas/device/frame_lapack.hh> "
                                   "(LAPACK routines) or <batchlas/device/frame_sparse.hh> (sparse routines)");
-    else if constexpr (last_is_options<A...>)
+        return 0;
+    } else if constexpr (last_is_options<A...>)
         return frame_call_split<R, Tier, Packed>(ex, ws, live, std::forward_as_tuple(static_cast<A&&>(a)...),
                                                  std::make_index_sequence<sizeof...(A) - 1>{});
     else return frame_call<R, Tier, T, Packed>(ex, ws, live, static_cast<A&&>(a)...);
@@ -297,6 +402,53 @@ template <class List> struct list_front;
 template <class F, class... R> struct list_front<routine_list<F, R...>> {
     using type = F;
 };
+
+// ---- extents: how many ints a tier's buffer_size takes, and the routine's full list ------------
+template <class I, class Seq> struct sizes_with_seq : std::false_type {};
+template <class I, std::size_t... J>
+    requires requires { I::buffer_size(((void)J, 0)...); }
+struct sizes_with_seq<I, std::index_sequence<J...>> : std::true_type {};
+template <class I, int K> inline constexpr bool sizes_with_v = sizes_with_seq<I, std::make_index_sequence<K>>::value;
+inline constexpr int any_extents = 1 << 20;  // a buffer_size taking any number of extents
+template <class I> constexpr int tier_extents() {
+    if constexpr (sizes_with_v<I, 7>) return any_extents;
+    else return sizes_with_v<I, 4> ? 4 : sizes_with_v<I, 3> ? 3 : sizes_with_v<I, 2> ? 2 : sizes_with_v<I, 1> ? 1 : 0;
+}
+template <class R, class T, class Fallback> auto routine_tiers() {
+    if constexpr (requires { typename tiers_t<R, T>; }) return tiers_t<R, T>{};
+    else return Fallback{};
+}
+template <class R, class T, class... Tr> constexpr int most_extents(tier::list<Tr...>) {
+    int most = -1;
+    ((most = tier_extents<tier_info<R, typename launch<R, Tr, T>::tier_type, T>>() == any_extents
+                 ? most
+                 : std::max(most, tier_extents<tier_info<R, typename launch<R, Tr, T>::tier_type, T>>())),
+     ...);
+    return most < 0 ? any_extents : most;
+}
+// The most extents R's buffer_size takes on any of its tiers (tiers_t, else Fallback), and the
+// fewest sized<> may pass: the same, or frame_probe's sizing_extents.
+template <class R, class T, class Fallback> constexpr int extents_most() { return most_extents<R, T>(decltype(routine_tiers<R, T, Fallback>()){}); }
+template <class R, class T, class Fallback> constexpr int extents_fewest() {
+    if constexpr (requires { frame_probe<R>::sizing_extents; }) return frame_probe<R>::sizing_extents;
+    else return extents_most<R, T, Fallback>() == any_extents ? 0 : extents_most<R, T, Fallback>();
+}
+template <class R, int Given, int Fewest, int Most> struct sized_with_every_extent : std::bool_constant<Given >= Fewest && Given <= Most> {};
+template <class R, class T, class Fallback, int Given> constexpr bool check_extents() {
+    static_assert(sized_with_every_extent<R, Given, extents_fewest<R, T, Fallback>(), extents_most<R, T, Fallback>()>::value,
+                  "sized<Routine>(extents...): pass every extent the routine's buffer_size takes, no fewer and no more "
+                  "(sized_with_every_extent<Routine, given, fewest, most>): sized<geqrf>(m, n), sized<sytrs<UL>>(n, nrhs), "
+                  "sized<gesvd<JU, JVT>>(m, n)");
+    return true;
+}
+// One routine's workspace on Tier from the full extent list: a tier whose buffer_size takes
+// fewer extents is sized at the leading ones.
+template <class R, class Tier, class T, class... E> constexpr WorkspaceSize size_on(const std::tuple<E...>& e) {
+    using I = tier_info<R, Tier, T>;
+    constexpr int k = tier_extents<I>();
+    constexpr std::size_t use = (k == any_extents || k >= static_cast<int>(sizeof...(E))) ? sizeof...(E) : static_cast<std::size_t>(k);
+    return [&]<std::size_t... J>(std::index_sequence<J...>) { return I::buffer_size(std::get<J>(e)...); }(std::make_index_sequence<use>{});
+}
 }  // namespace detail
 
 /// @brief Several routines launched in ONE kernel on one tier: the shared nd_range, executor,
@@ -337,18 +489,22 @@ template <class Tier, class T, class... Routines> struct launch_set {
 
     /// @brief One matrix's workspace when every routine is sized at the same extents: the
     /// max_size of the routines' buffer_size(extents...).
+    ///
+    /// Each routine must take exactly this extent list (as sized<> checks it); routines sized at
+    /// different extents take buffer_size(sized<R>(...)...).
     /// @tparam E the extent types
     /// @param extents the extents every routine's buffer_size takes
     /// @return the WorkspaceSize of one matrix
     template <class... E>
         requires(!(detail::is_sized_v<E> || ...))
     static constexpr WorkspaceSize buffer_size(E... extents) {
-        return max_size(launch_of<Routines>::buffer_size(extents...)...);
+        static_assert((detail::check_extents<Routines, T, tier::list<tier_type>, static_cast<int>(sizeof...(E))>() && ...));
+        return max_size(detail::size_on<Routines, tier_type, T>(std::tuple<E...>(extents...))...);
     }
     /// @brief One matrix's workspace with each routine sized at its own extents:
     /// `buffer_size(sized<routine::sytrf<L>>(n), sized<routine::sytrs<L>>(n, nrhs))`.
     /// @tparam S sized_routine types; together they must name every routine of the set
-    /// @param s one sized routine per routine of the set
+    /// @param s one sized routine per routine of the set, each with its full extent list
     /// @return the max_size of the routines' workspaces
     template <class... S>
         requires(sizeof...(S) > 0 && (detail::is_sized_v<S> && ...))
@@ -356,7 +512,10 @@ template <class Tier, class T, class... Routines> struct launch_set {
         static_assert((contains<typename S::routine> && ...), "launch_set::buffer_size: a sized routine is not in the set");
         static_assert(((detail::in_list_v<Routines, detail::routine_list<typename S::routine...>>) && ...),
                       "launch_set::buffer_size: size every routine of the set, or its workspace may overflow");
-        return max_size(std::apply([](auto... e) { return launch_of<typename S::routine>::buffer_size(e...); }, s.extents)...);
+        static_assert(
+            (detail::check_extents<typename S::routine, T, tier::list<tier_type>, static_cast<int>(std::tuple_size_v<decltype(s.extents)>)>() &&
+             ...));
+        return max_size(detail::size_on<typename S::routine, tier_type, T>(s.extents)...);
     }
     /// @brief The kernel's nd-range for batch matrices, as launch::nd_range.
     /// @param batch the number of matrices
@@ -419,6 +578,13 @@ template <class Tier, class T, class... R> struct routines_of<launch_set<Tier, T
 /// `ws`); frame() builds it. run calls the launch's routine (or, for a launch_set, the routine
 /// named by a leading tag) with `ex` in front and `ws`, default options and `live` behind, as the
 /// routine's signature takes them; store_info is the guarded info store.
+///
+/// Dead slots: on a packed tier (`packed`, per_group > 1) the last work-group's surplus executors
+/// have `live == false` and `b` past the batch. Every item calls every routine, so never branch on
+/// `k.live` or on a per-matrix value around `k.run` on a packed tier (the executor's work-group
+/// barriers would deadlock); write per-matrix results only through `k.store_info` or under
+/// `if (k.live)`. A routine without live compiles only on unpacked tiers, where a branch on its
+/// result is uniform over the work-group.
 /// @tparam Launch a launch or launch_set type
 template <class Launch> struct Frame {
     using launch_type = Launch;  ///< The launch type.
@@ -437,7 +603,7 @@ template <class Launch> struct Frame {
     /// `k.run(A, P)` is `run<Tier>(ex, A, P, ws, live)`, `(ex, A, P, ws, default options, live)`
     /// or `(ex, A, P, ws)`, whichever the routine takes, chosen at compile time. A trailing
     /// `device::options(o)` passes o after ws. For a launch_set, name the routine first:
-    /// `k.run(routine::getrf{}, A, P)`.
+    /// `k.run(routine::getrf{}, A, P)`. Call it on every item, dead slots included.
     /// @tparam A the argument types
     /// @param a the operands (C3: matrices, vectors, free sizes) without ex, ws and live
     /// @return what the routine returns: its `info`
@@ -459,7 +625,10 @@ template <class Launch> struct Frame {
     /// @param out the batch's info array
     /// @param info the value to store, uniform over the executor
     template <class Out, class V> BATCHLAS_DEVICE_INLINE void store_info(const Out& out, const V& info) const {
-        if (live && ex.leader()) out[b] = info;
+        if constexpr (!requires { out[b] = info; })
+            static_assert(detail::no_call<Out>, "Frame::store_info: out[k.b] = info must compile: pass the int* (UsmBatchVec<int>::data()), "
+                                                "not a BatchVec view, whose [b] is a vector");
+        else if (live && ex.leader()) out[b] = info;
     }
     /// @brief The slot as launch::slot gives it.
     /// @return `{b, live}`
@@ -467,9 +636,10 @@ template <class Launch> struct Frame {
 
 private:
     template <class R, class... A> BATCHLAS_DEVICE_INLINE decltype(auto) run_tagged(R, A&&... a) const {
-        if constexpr (!detail::in_list_v<R, typename detail::routines_of<Launch>::type>)
+        if constexpr (!detail::in_list_v<R, typename detail::routines_of<Launch>::type>) {
             static_assert(detail::no_call<R>, "Frame::run: this routine is not one of the frame's launch");
-        else {
+            return 0;
+        } else {
             static_assert(sizeof...(A) > 0, "Frame::run: pass the routine's operands after its tag: k.run(routine::getrf{}, A, P)");
             return detail::frame_dispatch<R, tier_type, scalar_type, packed>(ex, ws, live, static_cast<A&&>(a)...);
         }
@@ -494,18 +664,24 @@ BATCHLAS_DEVICE_INLINE Frame<Launch> frame(const sycl::nd_item<1>& it, int batch
     return {it, Launch::exec(it), s.b, s.live, Launch::workspace(it, slm, gws, sz)};
 }
 
-/// @brief What for_each_matrix launched: the tier it chose and its geometry.
+/// @brief What for_each_matrix launched: the tier it chose, its geometry and the launch's event.
 /// @ingroup api_device_launch
 struct TierRun {
-    const char* kind = "";  ///< "Reg", "Cta" or "Blocked".
+    const char* tier = "";  ///< tier_name of the tier, e.g. "Reg<8>", "Blocked<32>".
+    const char* kind = "";  ///< tier_kind of the tier: "Reg", "Cta" or "Blocked".
     int bound = 0;  ///< The tier's N: n_max of Reg and Cta, nb of Blocked.
     int wg_size = 0;  ///< Work-items per work-group.
     int sg_size = 0;  ///< The sub-group size.
     int per_group = 0;  ///< Matrices per work-group.
     WorkspaceSize workspace;  ///< One matrix's workspace.
+    mutable sycl::event event;  ///< The kernel's event: complete on return unless a GlobalWorkspace was passed (mutable: wait is not const everywhere).
 };
 
 namespace detail {
+template <class Tier> constexpr int tier_bound() {
+    if constexpr (tier::is_blocked_v<Tier>) return Tier::nb;
+    else return Tier::n_max;
+}
 template <class Body, class Fr> BATCHLAS_DEVICE_INLINE void invoke_body(const Body& body, const Fr& k) {
 #if defined(__clang__) && __clang_major__ >= 18
     // A call-site always_inline: the body is inlined into the kernel whatever the SYCL front end
@@ -516,16 +692,20 @@ template <class Body, class Fr> BATCHLAS_DEVICE_INLINE void invoke_body(const Bo
 #endif
 }
 
-template <class Set, class Body> void launch_frames(sycl::queue& q, int batch, const WorkspaceSize& sz, const Body& body) {
-    const GlobalWorkspace owner(q, sz, batch);
+template <class Set, class Body>
+sycl::event launch_frames(sycl::queue& q, GlobalWorkspace& owner, int batch, const WorkspaceSize& sz, const Body& body) {
+    owner.reserve(q, sz, batch);
     std::byte* const gws = owner.get();
-    q.submit([&](sycl::handler& h) {
-         const LocalWorkspace slm = Set::local_workspace(h, sz);
-         h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
-             const Frame<Set> k = device::frame<Set>(it, batch, slm, gws, sz);
-             detail::invoke_body(body, k);
-         });
-     }).wait_and_throw();
+    const sycl::event e = q.submit([&](sycl::handler& h) {
+        owner.depend(h);
+        const LocalWorkspace slm = Set::local_workspace(h, sz);
+        h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
+            const Frame<Set> k = device::frame<Set>(it, batch, slm, gws, sz);
+            detail::invoke_body(body, k);
+        });
+    });
+    owner.record(e);
+    return e;
 }
 
 template <class Tier, class T, class... R> constexpr bool set_compiles() {
@@ -538,36 +718,120 @@ template <class Tier, class T, class... R> constexpr bool set_compiles() {
                 ...);
     }
 }
+// with_tier's admission without its buffer_size(n) filter: for_each_matrix checks the local
+// memory of the real extents instead.
+template <class R, class Tier, class T> bool tier_admits(const DeviceLimits& lim, int n) {
+    using I = tier_info<R, Tier, T>;
+    if (!bound_admits<Tier>(n) || !I::admits(n)) return false;
+    if (std::is_same_v<real_t<T>, double> && !lim.fp64) return false;
+    if (static_cast<std::size_t>(I::wg_size) > lim.max_work_group_size) return false;
+    for (std::size_t s : lim.sub_group_sizes)
+        if (s == static_cast<std::size_t>(I::sg_size)) return true;
+    return false;
+}
 
 template <class T, class Tier, class Body, class... S>
-bool try_tier(sycl::queue& q, const DeviceLimits& lim, int batch, int n, const Body& body, TierRun& out, const S&... s) {
+bool try_tier(sycl::queue& q, GlobalWorkspace& owner, const DeviceLimits& lim, int batch, int n, const Body& body, TierRun& out, const S&... s) {
     if constexpr (!set_compiles<Tier, T, typename S::routine...>()) return false;
     else {
         using Set = launch_set<Tier, T, typename S::routine...>;
-        if (!(tier_fits<typename S::routine, Tier, T>(lim, n) && ...)) return false;
+        using Tr = typename Set::tier_type;
+        if (!(tier_admits<typename S::routine, Tr, T>(lim, n) && ...)) return false;
         const WorkspaceSize sz = Set::buffer_size(s...);
         if (sz.local_bytes * static_cast<std::size_t>(Set::per_group) > lim.local_mem_for(Set::wg_size)) return false;
-        static_assert(std::is_invocable_v<const Body&, const Frame<Set>&>,
-                      "for_each_matrix: the body must take the frame by const reference: [=](const auto& k) { ... }");
-        launch_frames<Set>(q, batch, sz, body);
-        using Tr = typename Set::tier_type;
-        out = {tier::is_reg_v<Tr> ? "Reg" : tier::is_cta_v<Tr> ? "Cta" : "Blocked", tier_bound<Tr>(), Set::wg_size, Set::sg_size, Set::per_group, sz};
-        return true;
+        if constexpr (!std::is_invocable_v<const Body&, const Frame<Set>&>) {
+            static_assert(std::is_invocable_v<const Body&, const Frame<Set>&>,
+                          "for_each_matrix: the body must be callable as body(k) on a const body with a const Frame k: "
+                          "[=](const auto& k) { ... }, not mutable");
+            return false;
+        } else {
+            const sycl::event e = launch_frames<Set>(q, owner, batch, sz, body);
+            out = {tier_name<Tr>(), tier_kind<Tr>(), tier_bound<Tr>(), Set::wg_size, Set::sg_size, Set::per_group, sz, e};
+            return true;
+        }
     }
 }
 
+// The tiers of List that every routine lists in its tiers_t, in List's order.
+template <class... L> struct tier_concat {
+    using type = tier::list<>;
+};
+template <class... A> struct tier_concat<tier::list<A...>> {
+    using type = tier::list<A...>;
+};
+template <class... A, class... B, class... L> struct tier_concat<tier::list<A...>, tier::list<B...>, L...> {
+    using type = typename tier_concat<tier::list<A..., B...>, L...>::type;
+};
+template <class Tier, class List> inline constexpr bool tier_in_v = false;
+template <class Tier, class... Ts> inline constexpr bool tier_in_v<Tier, tier::list<Ts...>> = (std::is_same_v<Tier, Ts> || ...);
+template <class T, class Tier, class All, class... R>
+inline constexpr bool listed_by_all_v = (tier_in_v<Tier, decltype(routine_tiers<R, T, All>())> && ...);
+template <class T, class List, class... R> struct common_tiers;
+template <class T, class... Ts, class... R> struct common_tiers<T, tier::list<Ts...>, R...> {
+    using all = tier::list<Ts...>;
+    using type = typename tier_concat<std::conditional_t<listed_by_all_v<T, Ts, all, R...>, tier::list<Ts>, tier::list<>>...>::type;
+};
+template <class List> inline constexpr bool tiers_empty_v = true;
+template <class F, class... Ts> inline constexpr bool tiers_empty_v<tier::list<F, Ts...>> = false;
+template <class T, class List, class... R> struct multi_tiers {
+    using base = std::conditional_t<std::is_void_v<List>, tiers_t<typename first_of<R...>::type, T>, List>;
+    using type = typename common_tiers<T, base, R...>::type;
+    // With no List, each routine's own order of the common tiers must agree, or the choice would
+    // depend on the order the routines are passed in.
+    static constexpr bool one_order = !std::is_void_v<List> || (std::is_same_v<typename common_tiers<T, decltype(routine_tiers<R, T, base>()), R...>::type, type> && ...);
+};
+
 template <class T, class Body, class... Tiers, class... S>
-TierRun for_each_in(sycl::queue& q, int batch, int n, const Body& body, tier::list<Tiers...>, const S&... s) {
+TierRun for_each_in(sycl::queue& q, GlobalWorkspace& owner, int batch, int n, const Body& body, tier::list<Tiers...>, const S&... s) {
+    static_assert(sycl::is_device_copyable_v<Body>,
+                  "for_each_matrix: capture by value [=]: views and pointers, not owners or containers (the body is copied to the device)");
+    static_assert((check_extents<typename S::routine, T, tier::list<Tiers...>, static_cast<int>(std::tuple_size_v<decltype(s.extents)>)>() && ...));
     static_assert((set_compiles<Tiers, T, typename S::routine...>() || ...),
-                  "for_each_matrix: no tier of the list runs every routine on one executor; launch them in separate kernels");
+                  "for_each_matrix: no tier that every routine lists runs them all on one executor and geometry; launch them in separate kernels");
     if (batch < 0) throw batchlas::invalid_argument("for_each_matrix: batch " + std::to_string(batch) + " is negative");
     const DeviceLimits lim = DeviceLimits::of(q.get_device());
     TierRun out;
     bool done = false;
-    ((done = done || try_tier<T, Tiers>(q, lim, batch, n, body, out, s...)), ...);
-    using R0 = typename first_of<typename S::routine...>::type;
-    if (!done) throw batchlas::invalid_argument(std::string(R0::name) + ": no device tier admits n=" + std::to_string(n));
+    ((done = done || try_tier<T, Tiers>(q, owner, lim, batch, n, body, out, s...)), ...);
+    if (!done) {
+        std::string names;
+        ((names += (names.empty() ? "" : "+") + std::string(S::routine::name)), ...);
+        const std::string hint = "; device::explain_tier<Routine, T>(device, n) lists each tier's reason";
+        if (std::is_same_v<real_t<T>, double> && !lim.fp64)
+            throw batchlas::unsupported(names + ": a double or complex<double> scalar needs fp64, which the device lacks" + hint);
+        throw batchlas::invalid_argument(names + ": no device tier admits n=" + std::to_string(n) + " on this device" + hint);
+    }
     return out;
+}
+
+template <class T, class List, class Body, class... S>
+TierRun for_each_sized(sycl::queue& q, GlobalWorkspace& owner, int batch, int n, const Body& body, const S&... s) {
+    using M = multi_tiers<T, List, typename S::routine...>;
+    static_assert(!tiers_empty_v<typename M::type>,
+                  "for_each_matrix: these routines list no tier in common (each routine's tiers_t, filtered by the List given); "
+                  "launch them in separate kernels");
+    static_assert(M::one_order, "for_each_matrix: the routines list their common tiers in different orders; pass the order to try: "
+                                "for_each_matrix<T, tier::list<...>>(...)");
+    if constexpr (tiers_empty_v<typename M::type> || !M::one_order) return TierRun{};  // the static_assert above reports it
+    else return for_each_in<T>(q, owner, batch, n, body, typename M::type{}, s...);
+}
+
+template <class T, class List, class... A, std::size_t... I>
+TierRun for_each_split(sycl::queue& q, GlobalWorkspace& owner, int batch, int n, const std::tuple<const A&...>& all, std::index_sequence<I...>) {
+    using Last = std::remove_cvref_t<std::tuple_element_t<sizeof...(I), std::tuple<A...>>>;
+    constexpr bool all_sized = (is_sized_v<std::remove_cvref_t<std::tuple_element_t<I, std::tuple<A...>>>> && ...);
+    static_assert(!is_sized_v<Last>, "for_each_matrix: the body is missing: pass sized<Routine>(extents...) for each routine, then "
+                                     "[=](const auto& k) { ... }");
+    static_assert(is_sized_v<Last> || all_sized, "for_each_matrix: pass sized<Routine>(extents...) for each routine, then the body");
+    if constexpr (is_sized_v<Last> || !all_sized) return TierRun{};  // reported above
+    else return for_each_sized<T, List>(q, owner, batch, n, std::get<sizeof...(I)>(all), std::get<I>(all)...);
+}
+
+template <class R, class T, class List> constexpr bool sized_by_n_alone() {
+    static_assert(sized_with_every_extent<R, 1, extents_fewest<R, T, List>(), any_extents>::value,
+                  "for_each_matrix<Routine, T>(q, batch, n, body) sizes the workspace at n alone, and this routine's buffer_size "
+                  "takes more extents: use for_each_matrix<T>(q, batch, n, sized<Routine>(extents...), body)");
+    return true;
 }
 }  // namespace detail
 
@@ -578,9 +842,15 @@ TierRun for_each_in(sycl::queue& q, int batch, int n, const Body& body, tier::li
 /// The whole launch frame: with_tier's choice of tier (the first of List that admits n on q's
 /// device; each tier is its own kernel), the workspace sized at `buffer_size(n)` and owned for the
 /// launch, and the kernel, whose every work-item calls `body(k)` with its Frame k, dead slots
-/// included. The body captures by value and calls only `k.run(...)`, `k.store_info(...)` and
-/// device code: `[=](const auto& k) { k.store_info(info, k.run(A(k.b))); }`. Errors the kernel
-/// raises are rethrown here (wait_and_throw).
+/// included. Only for routines whose buffer_size takes n alone; any other is a compile error that
+/// points to the sized<> form. Errors the kernel raises are rethrown here (wait_and_throw).
+///
+/// The body: `[=](const auto& k) { k.store_info(info, k.run(a[k.b])); }`. Capture by value [=],
+/// never [&] (a reference to a host local is not valid on the device; a [&] body is not detected
+/// at compile time): views and pointers, not owners or containers (a static_assert refuses a body
+/// that is not device-copyable). Dead slots: every item calls every routine; never branch on
+/// `k.live` or on a per-matrix value around `k.run` on a packed tier, and write per-matrix results
+/// only through `k.store_info` or under `if (k.live)` (Frame).
 /// @tparam Routine a routine tag from device::routine
 /// @tparam T the scalar type
 /// @tparam List the tiers to try, in order (default: the routine's tiers_t)
@@ -590,44 +860,95 @@ TierRun for_each_in(sycl::queue& q, int batch, int n, const Body& body, tier::li
 /// @param n the order the tier must admit, and the extent the workspace is sized at
 /// @param body the per-item kernel body
 /// @return the tier that ran
-/// @throws batchlas::invalid_argument `"<name>: no device tier admits n=<n>"` when no tier does
+/// @throws batchlas::invalid_argument `"<name>: no device tier admits n=<n> ..."` when no tier does
+/// @throws batchlas::unsupported when T needs fp64 and the device lacks it
 /// @throws batchlas::device_error when the global workspace cannot be allocated
 template <class Routine, class T, class List = tiers_t<Routine, T>, class Body>
     requires detail::RoutineTag<Routine>
 TierRun for_each_matrix(sycl::queue& q, int batch, int n, const Body& body) {
-    return detail::for_each_in<T>(q, batch, n, body, List{}, sized<Routine>(n));
+    static_assert(detail::sized_by_n_alone<Routine, T, List>());
+    GlobalWorkspace owner;
+    TierRun r = detail::for_each_in<T>(q, owner, batch, n, body, List{}, sized<Routine>(n));
+    r.event.wait_and_throw();
+    return r;
+}
+/// @brief Host: for_each_matrix with a caller-owned GlobalWorkspace, which it grows on demand
+/// and reuses; returns without waiting.
+/// @ingroup api_device_launch
+///
+/// The launch depends on the workspace's last recorded launch and is recorded on it, so reuse is
+/// safe on any queue. Lifetime: keep the operands alive until `TierRun::event` completes (the
+/// workspace's destructor and reserve wait for it); kernel errors reach the queue's async handler
+/// or `event.wait_and_throw()`.
+/// @tparam Routine a routine tag from device::routine
+/// @tparam T the scalar type
+/// @tparam List the tiers to try, in order (default: the routine's tiers_t)
+/// @tparam Body a callable taking `const Frame<launch_set<Tier, T, Routine>>&`
+/// @param q the queue to run on
+/// @param ws the global workspace to grow and reuse
+/// @param batch the number of matrices
+/// @param n the order the tier must admit, and the extent the workspace is sized at
+/// @param body the per-item kernel body, [=] as for the blocking form
+/// @return the tier that ran, with the kernel's event
+/// @throws batchlas::invalid_argument when no tier admits n
+/// @throws batchlas::unsupported when T needs fp64 and the device lacks it
+/// @throws batchlas::device_error when the global workspace cannot be allocated
+template <class Routine, class T, class List = tiers_t<Routine, T>, class Body>
+    requires detail::RoutineTag<Routine>
+TierRun for_each_matrix(sycl::queue& q, GlobalWorkspace& ws, int batch, int n, const Body& body) {
+    static_assert(detail::sized_by_n_alone<Routine, T, List>());
+    return detail::for_each_in<T>(q, ws, batch, n, body, List{}, sized<Routine>(n));
 }
 /// @brief Host: for_each_matrix with one or more routines in one kernel, each sized at its own
-/// extents: `for_each_matrix<T>(q, batch, n, sized<routine::sytrf<L>>(n),
+/// full extent list: `for_each_matrix<T>(q, batch, n, sized<routine::sytrf<L>>(n),
 /// sized<routine::sytrs<L>>(n, nrhs), body)`.
 /// @ingroup api_device_launch
 ///
-/// The tier is the first of List (default: the first routine's tiers_t) that every routine offers
-/// on one executor and geometry, that admits n for each, and whose combined workspace fits. In the
-/// body, name the routine: `k.run(routine::sytrf<L>{}, A, P)`.
+/// The tiers tried are those that every routine lists in its tiers_t, in the order they all list
+/// them (List, when given, is filtered the same way and sets the order); the first that runs every
+/// routine on one executor and geometry, admits n for each and fits the combined workspace runs.
+/// The result does not depend on the order of the sized<> arguments. In the body, name the
+/// routine: `k.run(routine::sytrf<L>{}, A, P)`. The body is [=] as for the single-routine form,
+/// and the same dead-slot rules hold.
 /// @tparam T the scalar type
-/// @tparam List the tiers to try, in order, or void for the first routine's tiers_t
+/// @tparam List the tiers to try, in order, or void for the tiers every routine lists
 /// @tparam A the sized routines, then the body
 /// @param q the queue to run on
 /// @param batch the number of matrices
 /// @param n the order the tier must admit
 /// @param args `sized<Routine>(extents...)` per routine, then the body
 /// @return the tier that ran
-/// @throws batchlas::invalid_argument `"<name>: no device tier admits n=<n>"` (the first routine's
-///         name) when no tier does
+/// @throws batchlas::invalid_argument `"<names>: no device tier admits n=<n> ..."` (every routine
+///         named) when no tier does
+/// @throws batchlas::unsupported when T needs fp64 and the device lacks it
 /// @throws batchlas::device_error when the global workspace cannot be allocated
 template <class T, class List = void, class... A>
     requires(sizeof...(A) >= 2)
 TierRun for_each_matrix(sycl::queue& q, int batch, int n, const A&... args) {
-    const auto all = std::forward_as_tuple(args...);
-    return [&]<std::size_t... I>(std::index_sequence<I...>) {
-        const auto& body = std::get<sizeof...(I)>(all);
-        static_assert((detail::is_sized_v<std::remove_cvref_t<std::tuple_element_t<I, std::tuple<A...>>>> && ...),
-                      "for_each_matrix: pass sized<Routine>(extents...) for each routine, then the body");
-        using R0 = typename std::remove_cvref_t<std::tuple_element_t<0, std::tuple<A...>>>::routine;
-        using L = std::conditional_t<std::is_void_v<List>, tiers_t<R0, T>, List>;
-        return detail::for_each_in<T>(q, batch, n, body, L{}, std::get<I>(all)...);
-    }(std::make_index_sequence<sizeof...(A) - 1>{});
+    GlobalWorkspace owner;
+    TierRun r = detail::for_each_split<T, List>(q, owner, batch, n, std::forward_as_tuple(args...), std::make_index_sequence<sizeof...(A) - 1>{});
+    r.event.wait_and_throw();
+    return r;
+}
+/// @brief Host: the sized<> form of for_each_matrix with a caller-owned GlobalWorkspace, grown on
+/// demand and reused; returns without waiting (lifetime as in the single-routine overload).
+/// @ingroup api_device_launch
+/// @tparam T the scalar type
+/// @tparam List the tiers to try, in order, or void for the tiers every routine lists
+/// @tparam A the sized routines, then the body
+/// @param q the queue to run on
+/// @param ws the global workspace to grow and reuse
+/// @param batch the number of matrices
+/// @param n the order the tier must admit
+/// @param args `sized<Routine>(extents...)` per routine, then the body
+/// @return the tier that ran, with the kernel's event
+/// @throws batchlas::invalid_argument when no tier admits n
+/// @throws batchlas::unsupported when T needs fp64 and the device lacks it
+/// @throws batchlas::device_error when the global workspace cannot be allocated
+template <class T, class List = void, class... A>
+    requires(sizeof...(A) >= 2)
+TierRun for_each_matrix(sycl::queue& q, GlobalWorkspace& ws, int batch, int n, const A&... args) {
+    return detail::for_each_split<T, List>(q, ws, batch, n, std::forward_as_tuple(args...), std::make_index_sequence<sizeof...(A) - 1>{});
 }
 
 }  // namespace batchlas::device

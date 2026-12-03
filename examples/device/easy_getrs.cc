@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // getrs_any_n.cc in the short spelling: A X = B for a batch of n x n matrices, any n, by getrf
 // then getrs in one kernel. for_each_matrix (frame.hh) takes each routine with the extents its
-// workspace is sized at (sized<Routine>(n)), picks the first tier both run on with one executor,
+// workspace is sized at (sized<Routine>(extents...)), picks the first tier both run on with one executor,
 // and sizes one shared workspace for the larger of the two; in the body, k.run names the routine
 // by its tag. UsmBatchMat and UsmBatchVec own the batches; their views give item b. Exit 0 when
 // every residual max |A X - B| / (n max|A| max|X|) is small and every info is 0, else 1.
@@ -36,8 +36,8 @@ int run(sycl::queue& q, int n, int nrhs, int batch) {
 
     // [easy-getrs] begin
     int* const inf = info.data();
-    device::for_each_matrix<T>(q, batch, n, sized<getrf>(n), sized<getrs<Transpose::NoTrans>>(n), [=](const auto& k) {
-        const int r = k.run(getrf{}, a[k.b], p[k.b]);  // device::getrf<Tier>(k.ex, a[k.b], p[k.b], k.ws, k.live)
+    device::for_each_matrix<T>(q, batch, n, sized<getrf>(n), sized<getrs<Transpose::NoTrans>>(n, nrhs), [=](const auto& k) {  // [=], never [&]
+        const int r = k.run(getrf{}, a[k.b], p[k.b]);  // every item calls both routines: no branch on r or k.live around k.run
         k.run(getrs<Transpose::NoTrans>{}, a[k.b], p[k.b], x[k.b]);
         k.store_info(inf, r);
     });

@@ -14,12 +14,15 @@
 namespace batchlas::device {
 
 template <Transpose TA, Transpose TB> struct frame_probe<routine::spmm<TA, TB>> : frame_probe_base {
+    static constexpr char operands[] = "SXMSM";
     template <class Tier, class... A> static auto call(A&&... a) -> decltype(device::spmm<TA, TB, Tier>(static_cast<A&&>(a)...));
 };
 template <> struct frame_probe<routine::iluk_factorize> : frame_probe_base {
+    static constexpr char operands[] = "XXXX";
     template <class Tier, class... A> static auto call(A&&... a) -> decltype(device::iluk_factorize<Tier>(static_cast<A&&>(a)...));
 };
 template <> struct frame_probe<routine::iluk_apply> : frame_probe_base {
+    static constexpr char operands[] = "XVV";
     template <class Tier, class... A> static auto call(A&&... a) -> decltype(device::iluk_apply<Tier>(static_cast<A&&>(a)...));
 };
 

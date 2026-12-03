@@ -9,21 +9,29 @@
 // and complex data with nonzero imaginary parts, and non-default modes (potrf Upper, getrs Trans).
 // Axes: a routine that takes live (potrf), a chain through launch_set (getrf + getrs), a deduced
 // options type between ws and live on a packed tier (syev Cta<8>), routines without live (sytrf +
-// sytrs), routines whose workspaces differ at m x n (geqrf + orgqr), host ownership, tier choice.
-// Probes: per tag, the form the probe picks is the routine's signature's and routine_call compiles
-// in it (static_asserts); EveryRoutineCallHasAProbe reads lapack_run.hh / sparse_run.hh, so a new
-// tag fails here until it has a probe and a picks<> line.
+// sytrs), routines whose workspaces differ at m x n (geqrf + orgqr, gesvd 40x33 and 33x40),
+// sized<> taking every extent, tiers every routine lists in either argument order, a caller-owned
+// GlobalWorkspace grown and reused, the error messages when no tier runs.
+// Probes: per tag, the form the probe picks is the routine's signature's, its operand shapes fit
+// the probe's table, and routine_call compiles in it (static_asserts); EveryRoutineCallHasAProbe
+// reads lapack_run.hh / sparse_run.hh, so a new tag fails here until it has a probe and a picks<> line.
 // Red set (each break made once, 2026-12-03, AdaptiveCpp Metal, Apple M5 Max): store_info without
 // `live &&` fails PotrfUpper (both types), SyevPacked and ReportsTheTier; frame_form trying (ws)
 // before (ws, live), the syev probe without its options type, the potrf probe deleted, or naming
 // lauum, each fails to compile (picks<> and the packed-tier static_assert); frame_call passing true
-// for live fails PotrfUpper (both types), or SyevPacked in the options form;
-// launch_set::buffer_size(sized...) sizing the first routine only fails GeqrfOrgqr (both types).
+// for live fails PotrfUpper (both types) and MixedRoutines, or SyevPacked in the options form;
+// launch_set::buffer_size(sized...) sizing the first routine only fails GeqrfOrgqr (both types);
+// size_on at the first extent alone (the square-size bug) fails GeqrfOrgqr (both) and Gesvd; the
+// extent-count check, the tier intersection or the shape table switched off each fails to compile
+// (extents_pass, Common, operands_fit); no fp64 message fails ReportsTheTier; reserve that never
+// grows fails CallerOwnedWorkspace. The device-copyable check is pinned by misuse builds instead
+// (a body capturing a std::vector compiles without it).
 #include <tests/device_core_common.hh>
 
 #include <batchlas/device/frame_lapack.hh>
 #include <batchlas/device/frame_sparse.hh>
 
+#include <algorithm>
 #include <complex>
 #include <cstdio>
 #include <cstring>
@@ -79,6 +87,7 @@ template <class R, class Tier, int Form, class... A> constexpr bool picks_on() {
     using Ex = C<typename L::executor>;
     using O = dv::detail::options_for<R, F>;
     if constexpr (!dv::frame_probe<R>::known || dv::detail::frame_form<R, Tier, F, typename L::executor, A...>() != Form) return false;
+    else if constexpr (!requires { dv::frame_probe<R>::operands; } || !dv::detail::operands_fit<R, A...>()) return false;  // the shape table
     else if constexpr (Form == 1) return std::is_same_v<decltype(L::run(std::declval<Ex>(), std::declval<A>()..., std::declval<W>(), true)), int>;
     else if constexpr (Form == 2)
         return std::is_same_v<decltype(L::run(std::declval<Ex>(), std::declval<A>()..., std::declval<W>(), std::declval<O>(), true)), int>;
@@ -91,7 +100,7 @@ template <class R, class O, int Form, class... A> constexpr bool picks_given() {
     using L = dv::launch<R, typename front<dv::tiers_t<R, F>>::type, F>;
     using Tier = typename L::tier_type;
     using Ex = typename L::executor;
-    if constexpr (dv::detail::frame_form_given<R, Tier, Ex, O, A...>() != Form) return false;
+    if constexpr (dv::detail::frame_form_given<R, Tier, Ex, O, A...>() != Form || !dv::detail::operands_fit<R, A...>()) return false;
     else if constexpr (Form == 1)
         return std::is_same_v<decltype(L::run(std::declval<C<Ex>>(), std::declval<A>()..., std::declval<W>(), std::declval<C<O>>(), true)), int>;
     else return std::is_same_v<decltype(L::run(std::declval<C<Ex>>(), std::declval<A>()..., std::declval<W>(), std::declval<C<O>>())), int>;
@@ -139,6 +148,9 @@ struct unprobed_tag {
     static constexpr const char* name = "unprobed";
 };
 static_assert(!dv::frame_probe<unprobed_tag>::known);
+// The shape table refuses operands out of order or missing before the routine is instantiated.
+static_assert(!dv::detail::operands_fit<rt::getrf, C<P>, C<M>>() && !dv::detail::operands_fit<rt::getrf, C<M>>() &&
+              dv::detail::operands_fit<rt::gebrd, C<M>, C<V>, C<V>, C<V>, C<V>>() && dv::detail::operands_fit<rt::bdsqr, C<V>, C<V>, C<V>>());
 
 // The tag names after `struct <kind><routine::` in a header (the routine_call and frame_probe
 // specializations), and after `picks<rt::` / `picks_on<rt::` here.
@@ -545,16 +557,172 @@ TEST(EasyFrameHost, ForEachMatrixReportsTheTierAndThrowsWhenNoneAdmitsN) {
     const auto body = [=](const auto& k) { k.store_info(info, 0); };
     using R = rt::potrf<Uplo::Lower>;
     const auto ran = dv::for_each_matrix<R, float, dv::tier::list<Reg<8>, Reg<16>>>(d.q(), 3, 12, body);
+    EXPECT_EQ(std::string(ran.tier), "Reg<16>");  // Reg<8> does not admit 12; the list's next tier does
     EXPECT_EQ(std::string(ran.kind), "Reg");
-    EXPECT_EQ(ran.bound, 16);  // Reg<8> does not admit 12; the list's next tier does
+    EXPECT_EQ(ran.bound, 16);
     EXPECT_EQ(ran.per_group, 2);
     EXPECT_EQ(d.down(info, 4), (std::vector<int>{0, 0, 0, -7}));
     try {
         dv::for_each_matrix<R, float, dv::tier::list<Reg<8>>>(d.q(), 3, 12, body);
         ADD_FAILURE() << "no throw";
     } catch (const batchlas::invalid_argument& e) {
-        EXPECT_EQ(std::string(e.what()), "potrf: no device tier admits n=12");
+        EXPECT_EQ(std::string(e.what()).rfind("potrf: no device tier admits n=12 on this device; device::explain_tier", 0), 0u) << e.what();
     }
+    try {  // every routine of a multi-routine call is named
+        dv::for_each_matrix<float, dv::tier::list<Reg<8>>>(d.q(), 3, 12, dv::sized<R>(12), dv::sized<rt::getrf>(12), body);
+        ADD_FAILURE() << "no throw";
+    } catch (const batchlas::invalid_argument& e) {
+        EXPECT_EQ(std::string(e.what()).rfind("potrf+getrf: no device tier admits n=12", 0), 0u) << e.what();
+    }
+    if (d.q().get_device().has(sycl::aspect::fp64)) return;
+    try {  // no fp64: the message names fp64, not n
+        dv::for_each_matrix<R, double>(d.q(), 3, 8, body);
+        ADD_FAILURE() << "no throw";
+    } catch (const batchlas::unsupported& e) {
+        EXPECT_EQ(std::string(e.what()).rfind("potrf: a double or complex<double> scalar needs fp64", 0), 0u) << e.what();
+    }
+}
+
+// sized<> takes a routine's full extent list; the short form compiles only for routines sized by
+// n alone (the static_assert in detail::sized_by_n_alone).
+using NoTiers = dv::tier::list<>;
+static_assert(dv::detail::extents_fewest<rt::geqrf, F, NoTiers>() == 2 &&
+              dv::detail::extents_fewest<rt::gesvd<SvdVectors::All, SvdVectors::All>, F, NoTiers>() == 2);
+static_assert(dv::detail::extents_fewest<rt::sytrs<Uplo::Lower>, F, NoTiers>() == 2);  // not the default nrhs = 1
+static_assert(dv::detail::extents_fewest<rt::getrs<Transpose::NoTrans>, F, NoTiers>() == 1 &&
+              dv::detail::extents_most<rt::getrs<Transpose::NoTrans>, F, NoTiers>() == 2);  // nrhs does not enter getrs' workspace
+static_assert(dv::detail::extents_fewest<rt::potrf<Uplo::Lower>, F, NoTiers>() == 1);
+template <class R, int Given> constexpr bool extents_pass =
+    dv::detail::sized_with_every_extent<R, Given, dv::detail::extents_fewest<R, F, NoTiers>(), dv::detail::extents_most<R, F, NoTiers>()>::value;
+static_assert(!extents_pass<rt::geqrf, 1> && extents_pass<rt::geqrf, 2> && !extents_pass<rt::geqrf, 3> && !extents_pass<rt::sytrs<Uplo::Lower>, 1> &&
+              extents_pass<rt::getrs<Transpose::NoTrans>, 1> && extents_pass<rt::getrs<Transpose::NoTrans>, 2>);
+
+// ---- gesvd at m x n through sized<> vs the hand-written frame at buffer_size(m, n) ---------------
+template <bool Easy> std::vector<float> gesvd_run(Dev& d, const std::vector<float>& ha, int m, int n, int batch) {
+    using R = rt::gesvd<SvdVectors::All, SvdVectors::All>;
+    using Tier = typename front<dv::tiers_t<R, float>>::type;
+    using G = dv::launch<R, Tier, float>;
+    const int lda = m + 3, ldu = m + 2, ldv = n + 1, kk = std::min(m, n);
+    const long sa = long(lda) * n, su = long(ldu) * m, sv = long(ldv) * n;
+    float* a = d.up(ha);
+    float* u = d.alloc<float>(std::size_t(su) * batch, -9.f);
+    float* v = d.alloc<float>(std::size_t(sv) * batch, -9.f);
+    float* s = d.alloc<float>(std::size_t(kk) * batch, -9.f);
+    int* info = d.alloc<int>(batch, -7);
+    const auto sz = G::buffer_size(m, n);
+    if constexpr (!Easy) {
+        std::byte* gws = sz.global_bytes ? d.alloc<std::byte>(sz.global_bytes * batch, std::byte{0}) : nullptr;
+        d.q().submit([&](sycl::handler& h) {
+             auto slm = dv::local_workspace<G>(h, sz);
+             h.parallel_for(G::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(G::sg_size) {
+                 const auto ex = G::exec(it);
+                 const auto sl = G::slot(it, batch);
+                 const int r = G::run(ex, dv::mat(a + sl.b * sa, m, n, lda), dv::vec(s + sl.b * kk, kk), dv::mat(u + sl.b * su, m, m, ldu),
+                                      dv::mat(v + sl.b * sv, n, n, ldv), G::workspace(it, slm, gws, sz));
+                 if (sl.live && ex.leader()) info[sl.b] = r;
+             });
+         }).wait_and_throw();
+    } else {
+        const auto ran = dv::for_each_matrix<float, dv::tier::list<Tier>>(d.q(), batch, std::max(m, n), dv::sized<R>(m, n), [=](const auto& k) {
+            k.store_info(info, k.run(dv::mat(a + k.b * sa, m, n, lda), dv::vec(s + k.b * kk, kk), dv::mat(u + k.b * su, m, m, ldu),
+                                     dv::mat(v + k.b * sv, n, n, ldv)));
+        });
+        EXPECT_EQ(ran.workspace, sz);
+        EXPECT_NE(ran.workspace, G::buffer_size(std::max(m, n))) << "the square size is not the m x n size";
+    }
+    auto out = d.down(u, std::size_t(su) * batch);
+    for (const float x : d.down(v, std::size_t(sv) * batch)) out.push_back(x);
+    for (const float x : d.down(s, std::size_t(kk) * batch)) out.push_back(x);
+    for (const int i : d.down(info, batch)) out.push_back(float(i));
+    return out;
+}
+
+TEST(EasyFrameSized, GesvdRectangularMatchesTheHandWrittenFrame) {
+    Dev d;
+    if (!d.ctx) GTEST_SKIP() << "no SYCL device";
+    for (auto [m, n] : {std::pair{40, 33}, std::pair{33, 40}}) {
+        const int batch = 6, lda = m + 3;
+        std::vector<float> ha(std::size_t(lda) * n * batch, -99.f);
+        for (int b = 0; b < batch; ++b)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < m; ++i)
+                    ha[(std::size_t(b) * n + j) * lda + i] = float(int((i * 11 + j * 5 + b * 7) % 19) - 9) / 9.f + (i == j ? 2.f : 0.f);
+        const auto hand = gesvd_run<false>(d, ha, m, n, batch);
+        EXPECT_EQ(std::vector<float>(hand.end() - batch, hand.end()), std::vector<float>(batch, 0.f)) << m << "x" << n << ": info";
+        EXPECT_TRUE(same_bits(hand, gesvd_run<true>(d, ha, m, n, batch))) << m << "x" << n;
+    }
+}
+
+// ---- the tiers every routine lists, whatever the argument order ----------------------------------
+// The tiers tried are those both routines list, so the choice is the same in either order: potrf
+// and syev share only Blocked<32>, which both orders now run (before, potrf first asked syev about
+// Reg<8> and failed to compile inside syev.hh; syev first ran on Blocked<32>).
+template <class... R> using Common = typename dv::detail::multi_tiers<F, void, R...>::type;
+using Potrf = rt::potrf<Uplo::Lower>;
+using Syev = rt::syev<JobType::EigenVectors, Uplo::Lower>;
+static_assert(std::is_same_v<Common<Potrf, Syev>, Common<Syev, Potrf>> && std::is_same_v<Common<Potrf, Syev>, dv::tier::list<Blocked<32>>>);
+static_assert(std::is_same_v<Common<rt::getrf, Potrf>, Common<Potrf, rt::getrf>> && !dv::detail::tiers_empty_v<Common<rt::getrf, Potrf>>);
+
+TEST(EasyFrameSized, MixedRoutinesPickTheSameTierInEitherOrder) {
+    Dev d;
+    if (!d.ctx) GTEST_SKIP() << "no SYCL device";
+    const int n = 5, batch = 9, ld = n;
+    const auto host = spd<float>(n, ld, batch);
+    auto run = [&](bool getrf_first) {
+        float* a = d.up(host);
+        float* c = d.up(host);
+        int* p = d.alloc<int>(std::size_t(n) * batch, -1);
+        const long st = long(ld) * n;
+        const auto body = [=](const auto& k) {
+            k.run(rt::getrf{}, dv::mat(a + k.b * st, n, n, ld), dv::vec(p + k.b * n, n));
+            k.run(Potrf{}, dv::mat(c + k.b * st, n, n, ld));
+        };
+        const auto ran = getrf_first ? dv::for_each_matrix<float>(d.q(), batch, n, dv::sized<rt::getrf>(n), dv::sized<Potrf>(n), body)
+                                     : dv::for_each_matrix<float>(d.q(), batch, n, dv::sized<Potrf>(n), dv::sized<rt::getrf>(n), body);
+        auto out = d.down(a, host.size());
+        for (const float x : d.down(c, host.size())) out.push_back(x);
+        return std::pair{std::string(ran.tier), out};
+    };
+    const auto [t1, o1] = run(true);
+    const auto [t2, o2] = run(false);
+    EXPECT_EQ(t1, t2);
+    EXPECT_TRUE(same_bits(o1, o2)) << t1 << " vs " << t2;
+}
+
+// ---- a caller-owned GlobalWorkspace: grown on demand, reused, the launch not waited for ----------
+TEST(EasyFrameHost, CallerOwnedWorkspaceGrowsReusesAndMatchesTheBlockingForm) {
+    Dev d;
+    if (!d.ctx) GTEST_SKIP() << "no SYCL device";
+    dv::GlobalWorkspace ws;
+    EXPECT_EQ(ws.get(), nullptr);
+    ws.reserve(d.q(), dv::WorkspaceSize{0, 64, 16}, 4);
+    std::byte* const p = ws.get();
+    ws.reserve(d.q(), dv::WorkspaceSize{0, 32, 16}, 4);  // smaller: kept
+    EXPECT_EQ(ws.get(), p);
+    EXPECT_EQ(ws.bytes(), 256u);
+    for (auto [m, n] : {std::pair{40, 40}, std::pair{75, 40}, std::pair{40, 30}}) {
+        const int batch = 5, lda = m + 1;
+        std::vector<float> ha(std::size_t(lda) * n * batch, -99.f);
+        for (int b = 0; b < batch; ++b)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < m; ++i) ha[(std::size_t(b) * n + j) * lda + i] = val<float>(std::uint64_t(b) * 7919 + j * 101 + i) + (i == j ? 2.f : 0.f);
+        auto once = [&](bool reuse) {
+            float* a = d.up(ha);
+            float* tau = d.alloc<float>(std::size_t(n) * batch, -9.f);
+            const long sa = long(lda) * n;
+            const auto body = [=](const auto& k) { k.run(dv::mat(a + k.b * sa, m, n, lda), dv::vec(tau + k.b * n, n)); };
+            if (reuse) {
+                const auto ran = dv::for_each_matrix<float>(d.q(), ws, batch, n, dv::sized<rt::geqrf>(m, n), body);  // event is mutable
+                EXPECT_GE(ws.bytes(), ran.workspace.global_bytes * batch);
+                ran.event.wait_and_throw();
+            } else dv::for_each_matrix<float>(d.q(), batch, n, dv::sized<rt::geqrf>(m, n), body);
+            auto out = d.down(a, ha.size());
+            for (const float x : d.down(tau, std::size_t(n) * batch)) out.push_back(x);
+            return out;
+        };
+        EXPECT_TRUE(same_bits(once(false), once(true))) << m << "x" << n;
+    }
+    EXPECT_GT(ws.bytes(), 256u);  // grown for 75 x 40
 }
 
 }  // namespace

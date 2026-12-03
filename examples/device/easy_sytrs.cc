@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 using namespace batchlas;
@@ -42,9 +43,12 @@ template <class T> int run(sycl::queue& q, const char* type, int n, int nrhs, in
 
     // [easy-sytrs] begin
     int* const inf = info.data();
-    const auto ran = device::for_each_matrix<T>(q, batch, n, device::sized<Sytrf>(n), device::sized<Sytrs>(n, nrhs), [=](const auto& k) {
-        int r = k.run(Sytrf{}, a[k.b], p[k.b]);  // device::sytrf<Uplo::Lower, Tier>(k.ex, a[k.b], p[k.b], k.ws)
-        if (r == 0) r = k.run(Sytrs{}, a[k.b], p[k.b], x[k.b]);  // r is uniform over the executor
+    const auto ran = device::for_each_matrix<T>(q, batch, n, device::sized<Sytrf>(n), device::sized<Sytrs>(n, nrhs), [=](const auto& k) {  // [=], never [&]
+        // Branching on r around k.run is safe only on a tier without dead slots, one executor per
+        // work-group: the frame picks such tiers here because neither routine takes live.
+        static_assert(!std::remove_cvref_t<decltype(k)>::packed);
+        int r = k.run(Sytrf{}, a[k.b], p[k.b]);
+        if (r == 0) r = k.run(Sytrs{}, a[k.b], p[k.b], x[k.b]);
         k.store_info(inf, r);
     });
     // [easy-sytrs] end

@@ -1,12 +1,13 @@
 # In-kernel BLAS and LAPACK: the device API {#guide_device_api}
 
-> **Status:** current · checked 2026-11-22 against `include/batchlas/device/` for 1.0.0
+> **Status:** current · checked 2026-12-03 against `include/batchlas/device/` for 1.0.0
 
 `batchlas::device` is BLAS levels 1 to 3, the LAPACK routines BatchLAS ships and sparse products,
 callable from inside your own SYCL kernel on one matrix per executor (a work-item, a sub-group or
-part of one, or a work-group). This guide covers the launch frame, the conventions every routine
-follows, executors, tiers, workspace, info values, the scalar types, what the device must provide,
-and per family what exists, with the compiled examples. The members are in @ref api_device; every
+part of one, or a work-group). This guide covers the launch frame and its short spelling, the
+conventions every routine follows, executors, tiers, workspace, info values and their diagnostics,
+the scalar types, what the device must provide, and per family what exists, with the compiled
+examples. The members are in @ref api_device; every
 signature, by group and header, with its brief, is on @ref design_device_la_api. The design
 rationale is @ref design_device_la.
 
@@ -47,6 +48,17 @@ and building those views (`Matrix`, `Queue`) needs the built library.
   headers built on it.
 - `<batchlas/device/sparse.hh>`: CSR operands, `spmm` and ILU(k). Neither umbrella includes it;
   `<batchlas/device/sparse_run.hh>` adds `launch<Routine, Tier, T>::run` for them.
+- The [short spelling](#device-guide-short-spelling): `<batchlas/device/frame_lapack.hh>` is
+  `for_each_matrix`, `Frame` and the rest of `<batchlas/device/frame.hh>` with every LAPACK
+  routine (it includes `lapack.hh`); `<batchlas/device/frame_sparse.hh>` is the same for the
+  sparse routines (it includes `sparse_run.hh`). `frame.hh` alone includes no routine.
+- Batch operands: `<batchlas/device/batch.hh>` (`BatchMat`, `BatchVec`),
+  `<batchlas/device/usm_batch.hh>` (their USM owners; includes `batch.hh`) and
+  `<batchlas/device/sparse_batch.hh>` (`BatchCsr`; includes `sparse.hh`).
+- `<batchlas/device/diagnose.hh>`: host-side [diagnostics](#device-guide-diagnostics) of tiers
+  and `info`. `<batchlas/device/level3/launch.hh>`: `l3::launch`, the in-group level 3 as a launch
+  type (includes `level3/group.hh`).
+- Neither umbrella includes any header of the three items above.
 - `<batchlas/device/detail/...>` and `batchlas::device::detail` are private.
 
 ### Macros a kernel uses {#device-guide-macros}
@@ -96,8 +108,152 @@ includes; the sparse routines' are in `<batchlas/device/sparse_run.hh>`.
 
 The routine tag names the routine and its modes: `device::routine::<op><modes...>`, e.g.
 `routine::potrf<Uplo::Lower>`, `routine::ormqr<Side::Left, Transpose::ConjTrans>`,
-`routine::syev<JobType::EigenVectors, Uplo::Lower>`. The in-group level 3 has no routine tag and
-builds its frame by hand ([Level 3](#device-guide-family-blas3)).
+`routine::syev<JobType::EigenVectors, Uplo::Lower>`. The in-group level 3 has no routine tag; its
+launch type is `l3::launch<Cfg>` ([Level 3](#device-guide-family-blas3)).
+
+## The short spelling {#device-guide-short-spelling}
+
+`device::for_each_matrix` (`<batchlas/device/frame_lapack.hh>`) is the whole launch frame as one
+host call: it picks the tier for `n`, owns the workspace, launches the kernel and waits for it.
+Your lambda is the kernel body, called on every work-item with its frame `k`. This is
+`examples/device/easy_potrf.cc`, the quick start's Cholesky (the whole program is under
+[Worked examples](#device-guide-example-easy-potrf)):
+
+\snippet{trimleft} device/easy_potrf.cc easy-potrf
+
+`a` is the view of a `UsmBatchMat` ([Batch operands and USM owners](#device-guide-batch-operands)),
+so `a[k.b]` is this executor's matrix. `k.run(...)` calls the routine with `k.ex` in front and
+`k.ws` and `k.live` behind; `k.store_info` stores the `info` from a live slot's leader. `ran` is a
+`TierRun`: the chosen tier's `kind` and `bound`, its `wg_size`, `sg_size` and `per_group`, and one
+matrix's `workspace`.
+
+Several routines in one kernel name each routine with the extents its workspace is sized at,
+`sized<Routine>(extents...)`, and name it again in each call (`examples/device/easy_getrs.cc`):
+
+\snippet{trimleft} device/easy_getrs.cc easy-getrs
+
+The tier is then the first of the first routine's list on which every routine runs with one
+executor and launch geometry, that admits `n` for each, and on which their shared workspace fits.
+The routines share one workspace of the larger size (`max_size`), since each carves its slices from
+offset 0.
+
+### What replaces what {#device-guide-short-spelling-map}
+
+| Hand-written frame ([quick start](#device-guide-quick-start)) | Short spelling (`frame.hh` unless noted) |
+| --- | --- |
+| `with_tier<R, T>(device, n, [&]<class Tier>(Tier) { ... })` | `for_each_matrix<R, T, List>(q, batch, n, body)`: with_tier's choice over `List` (default `tiers_t<R, T>`) on `q`'s device; returns the `TierRun` |
+| `using Potrf = launch<R, Tier, T>`, one per routine | `launch_set<Tier, T, R...>`: one launch for every routine of the kernel (`for_each_matrix` builds it) |
+| `Potrf::buffer_size(n)`, the larger of several | `sized<R>(extents...)` per routine; `launch_set<...>::buffer_size(...)`; `max_size(sizes...)` (`workspace.hh`) |
+| `sycl::malloc_device` of `global_bytes * batch`, then `sycl::free` | `GlobalWorkspace(q, sz, batch)`, which frees in its destructor; `get()` is the pointer |
+| `local_workspace<Potrf>(h, sz)` | the same, or the member `Potrf::local_workspace(h, sz)` (`launch.hh`) |
+| `exec(it)`, `slot(it, batch)`, `workspace(it, slm, gws, sz)` | `const auto k = frame<L>(it, batch, slm, gws, sz)`: `k.ex`, `k.b`, `k.live`, `k.ws`, `k.it` |
+| `Potrf::run(ex, A, ws, s.live)` | `k.run(A)`; with several routines `k.run(R{}, A, ...)` |
+| `if (s.live && ex.leader()) info_out[s.b] = info` | `k.store_info(info_out, info)`, or `store_info(ex, s, info_out, info)` (`launch.hh`) |
+| `device::mat(a + s.b * stride, n, n, ld)` | `a[k.b]` on a `BatchMat` (`batch.hh`) |
+| `q.submit(...).wait_and_throw()` | done inside `for_each_matrix` |
+| reading `info_out` back and testing it | `check_info<R>(infos)` (`diagnose.hh`) |
+
+### Rules of the short spelling {#device-guide-short-spelling-rules}
+
+- **Headers.** `frame.hh` holds `for_each_matrix`, `Frame`, `frame`, `launch_set`, `sized`,
+  `options`, `GlobalWorkspace` and `TierRun`, and includes no routine. `k.run` needs the routine's
+  `frame_probe`: include `<batchlas/device/frame_lapack.hh>` for a LAPACK routine and
+  `<batchlas/device/frame_sparse.hh>` for `spmm` and ILU(k). Without it, `k.run` stops at the
+  static_assert that begins `Frame::run: no frame_probe for this routine tag; include ...` and
+  names the two headers.
+- **What `k.run` adds.** Pass the operands in the routine's order (C3) without `ex`, `ws` and
+  `live`. At compile time `k.run` makes the first call the routine takes of
+  `(ex, ops..., ws, live)`, `(ex, ops..., ws, default options, live)` and `(ex, ops..., ws)`. A
+  last argument `device::options(o)` puts `o` after `ws`: `(ex, ops..., ws, o, live)`, else
+  `(ex, ops..., ws, o)`. Options a routine takes before `ws` (`iluk_factorize`) are an ordinary
+  operand. When the kernel runs several routines the routine tag comes first:
+  `k.run(routine::getrf{}, A, P)`. `k.run` returns the routine's `info`.
+- **Dead slots still call.** `for_each_matrix` runs the body on every work-item, dead slots
+  included, and `k.run` passes `k.live`, so a dead slot reaches every collective and touches
+  nothing (C9). Never write `if (k.live) k.run(...)`: an item that skips a routine deadlocks its
+  barriers and shuffles ([Executors](#device-guide-executors)). On a packed tier
+  (`per_group > 1`) a call that cannot pass `live` does not compile: the static_assert says the
+  call must pass live. `k.store_info` writes only on a live slot.
+- **Branches around `k.run`.** The executors of a packed tier share their work-group's
+  collectives, so a branch around a call must go the same way on the whole work-group; an `info`
+  is uniform over one executor only. `easy_sytrs.cc` skips `sytrs` when `sytrf` fails because both
+  run one matrix per work-group.
+- **Square batches: `batch_square_mat`.** Its `a[b]` is `device::mat(p, n, n, ld)`, one extent
+  for rows and columns as the hand-written spelling has, so a routine's `rows() == cols()` check
+  folds away at compile time. `batch_mat(p, n, n, ld)` carries two run-time extents, and the check
+  stays. A `UsmBatchMat` owner made by `UsmBatchMat<T>::square(...)` has the square view.
+- **Capture views, not owners.** The body captures by value (`[=]`) and takes the frame as
+  `const auto& k`. Capture `view()` and `data()` of a `UsmBatchMat` or `UsmBatchVec` and the
+  pointer `GlobalWorkspace::get()`; the owners are host objects and cannot be copied.
+- **One blocking launch.** `for_each_matrix` allocates the global workspace, launches, waits with
+  `wait_and_throw` (a kernel's error is rethrown there) and frees the workspace. When no tier
+  admits `n` it throws `batchlas::invalid_argument` with with_tier's message,
+  `"<name>: no device tier admits n=<n>"`.
+
+### The middle layer: frame, launch_set and GlobalWorkspace {#device-guide-middle-layer}
+
+Write the submit yourself, still without the long frame, when the kernel
+
+- reuses one workspace across launches (`for_each_matrix` allocates and frees one per call);
+- is submitted without a wait, with your own events and dependencies;
+- needs its own command-group state, such as a `local_accessor` of your own beside the routine's.
+
+`frame<L>(it, batch, slm, gws, sz)` builds the `Frame` from the launch `L` (a `launch` or a
+`launch_set`), `L::local_workspace(h, sz)` allocates the local slices, and a `GlobalWorkspace`
+owns the global ones. This is getrf then getrs (`Transpose::Trans`) through a `launch_set`, from
+`tests/device_easy_frame_tests.cc` (`dv` is `batchlas::device`, `rt` is `device::routine`,
+`d.q()` the test's queue):
+
+\dontinclude device_easy_frame_tests.cc
+\skip using Lu = dv::launch_set
+\until wait_and_throw
+
+`launch_set<Tier, T, Routines...>` refuses, at compile time, routines that run on different
+executors, work-group or sub-group sizes or `per_group` on that tier; `Tier` may be a `tier::upto`,
+which the first routine resolves. `buffer_size(sized<R>(...)...)` must name every routine of the
+set.
+
+### Batch operands and USM owners {#device-guide-batch-operands}
+
+A batch descriptor is a pointer, the item extents and the distance between items; `A[b]` (or
+`A[s]` with a `MatrixSlot`) is item b as the operand `device::mat` or `device::vec` builds, its
+offset formed in 64 bits. Descriptors are trivially copyable: capture them by value. A dead slot's
+`A[b]` points past the batch and is never read through.
+
+| Descriptor | Made by | `A[b]` |
+| --- | --- | --- |
+| `BatchMat<T>` (`batch.hh`) | `batch_mat(p, m, n, ld[, stride])` | `device::mat(p + b * stride, m, n, ld)` |
+| `BatchMat<T, true>` | `batch_square_mat(p, n, ld[, stride])`, or `square()` of an m == n batch | `device::mat(p + b * stride, n, n, ld)` |
+| `BatchVec<T>` | `batch_vec(p, n[, stride])` | `device::vec(p + b * stride, n)` |
+| `BatchVec<T, Dyn>` | `batch_vec(p, n, stride, inc)` | `device::vec(p + b * stride, n, inc)` |
+| `BatchCsr<T>` (`sparse_batch.hh`) | `batch_csr(val, col, ro, nz_stride, ro_stride, m, n)` | the `CsrItem<T>` of item b, as `spmm` and ILU(k) take it |
+
+- The default stride is `ld * n` for a matrix and `n` for a vector. The third argument of
+  `batch_vec` is the distance between items, not `device::vec`'s `inc`.
+- `elements(batch)` is the size of the allocation and `index(i, j, b)` (`index(i, b)` for a
+  vector) the position of an element in it. A `T` batch converts to its `const T` batch.
+- `UsmBatchMat<T>(q, batch, m, n[, ld])`, `UsmBatchMat<T>::square(q, batch, n[, ld])` and
+  `UsmBatchVec<T>(q, batch, n)` (`usm_batch.hh`) own a batch in device USM: they allocate
+  (uninitialised) memory packed at the default stride, `upload` from a pointer or a span of exactly
+  `size()` elements, `download()` into a `std::vector`, both waiting for the copy, and free it in
+  the destructor. They are movable, not copyable; `view()` is the descriptor and `data()` the
+  pointer a kernel captures. A bad extent or `ld`, or an upload of the wrong size, throws
+  `batchlas::invalid_argument`; a failed allocation, `batchlas::device_error`.
+- All three headers are header-only, like the rest of the device API.
+
+### The cost of the short spelling {#device-guide-short-spelling-cost}
+
+`frame()` returns the values `exec`, `slot` and `workspace` return, `k.run` calls through the same
+`routine_call` as `launch::run`, and `BatchMat::operator[]` builds the `device::mat` of the
+hand-written spelling; everything inside the kernel is inline and resolved at compile time.
+`tests/device_easy_frame_tests.cc` compares every spelling bit for bit with the hand-written frame
+on the same input: potrf on `Reg<16>` (with a dead slot), `Cta<64>` and `Blocked<32>`; getrf and
+getrs through `launch_set`; syev on the packed `Cta<8>` with default and given options; sytrf and
+sytrs; geqrf and orgqr. `tests/device_easy_batch_tests.cc` does the same for `BatchMat`, `BatchVec`
+and `BatchCsr` items.
+
+<!-- COST-EVIDENCE -->
+Run time against the hand-written frame is not recorded on this page yet.
 
 ## Conventions {#device-guide-conventions}
 
@@ -185,7 +341,10 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
 - Reg tiers need none. A Blocked tier's global slice holds what its level 3 cannot keep in local
   memory (ormqr's V, T and the larfb work arrays; stedc's two n x n blocks).
 - The in-group level 3 has no routine tag: its stage is the first `l3::smem_bytes<Cfg>()` bytes of
-  `ws.local`, and it needs no global part.
+  `ws.local`, and it needs no global part. `l3::launch<Cfg>::buffer_size()` is that size and its
+  `local_workspace(h)` allocates it.
+- `max_size(sizes...)` is the workspace of several routines called one after another on one
+  matrix: each carves from offset 0, so they share the member-wise maximum.
 
 ## Info values and errors {#device-guide-info-and-errors}
 
@@ -198,7 +357,10 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
     rule it follows:
     - Cholesky (@ref api_device_lapack_chol), `syev`, `sytrd`, `steqr` and `sygst` count from
       the executor, `ex` being argument 1: -2 is `A` (not square, or `n` above the tier's bound)
-      and the next numbers are the next operands and the workspace.
+      and the next numbers are the next operands and the workspace. For `syev` and `sytrd` -2
+      also covers `n < 1`. `steqr` has no `A`: its -2 is `d` (`n < 1`, or `n` above the
+      `tier::Cta` bound). So `n = 0` gives -2 from `syev`, `sytrd` and `steqr`, and 0 from
+      `potrf` and `sygst`.
     - QR, `gebrd`, `ormbr`, `gesvd`, `sy2sb` and `sb2st` count from the first matrix, `A` being
       argument 1 (`geqrf`: -2 a short `tau`, -3 a null workspace).
     - `sytrf`, `sytrs` and `sysv` return LAPACK's own argument numbers (-1 the executor width,
@@ -210,6 +372,80 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
   `ex.leader()`, as the quick start does.
 - Host-side errors throw `batchlas::` types whose message opens with the routine's name (`with_tier`
   above); see [What gets thrown](../cpp-api.md#what-gets-thrown).
+- On the host, `describe_info` puts an `info` into words and `check_info` scans a batch of them
+  ([Diagnostics](#device-guide-diagnostics)).
+
+## Diagnostics {#device-guide-diagnostics}
+
+`<batchlas/device/diagnose.hh>` is host code only; nothing in it runs in or changes a kernel.
+
+- `tier_name<Tier>()` is the tier's spelling (`"Reg<8>"`, `"Blocked<32>"`; the algorithm only when
+  it is not `alg::Default`, Reg's `Exact` only when true) and `tier_kind<Tier>()` its kind
+  (`"Reg"`, `"Cta"`, `"Blocked"`, `"upto"`). Both are constexpr strings in static storage.
+- `explain_tier<Routine, T, List>(device_or_limits, n[, extents...])` runs with_tier's selection
+  for `n`, in with_tier's order and with its predicate, without instantiating a kernel. It returns a
+  `TierChoice`: the chosen tier (`ok`, `tier`, `executor`, `wg_size`, `sg_size`, `per_group`), the
+  chosen tier's `workspace` at `extents` (else at `n`), and per listed tier a `TierCheck` with its
+  status and the `TierReject` reasons. When no tier admits `n`, `ok` is false and `error` holds
+  with_tier's message; nothing is thrown. It explains one routine: `for_each_matrix` with several
+  routines also needs them on one executor, with their shared workspace in local memory.
+- A `TierChoice` prints with `operator<<` or `to_string`. On an Apple M5 Max through AdaptiveCpp's
+  Metal backend (2026-12-03), this program printed the explanation below it:
+
+```cpp
+using Potrf = device::routine::potrf<Uplo::Lower>;
+std::cout << device::explain_tier<Potrf, float>(q.get_device(), 100);
+std::cout << device::explain_tier<Potrf, double>(q.get_device(), 100);
+```
+
+
+```text
+potrf<float> at n=100: Blocked<32> on WorkGroup<256, 32>
+  device: 32768 B local memory less 8 B per item, sub-group sizes {32}, max work-group 1024, no fp64
+  Reg<8>       rejected: n=100 is above the tier's bound 8
+  Reg<16>      rejected: n=100 is above the tier's bound 16
+  Reg<32>      rejected: n=100 is above the tier's bound 32
+  Cta<64>      rejected: n=100 is above the tier's bound 64
+  Cta<128>     rejected: needs 40544 B of local memory (1 x 40544 B), the device allows 30720 B at a work-group of 256
+  Blocked<32>  chosen: WorkGroup<256, 32>, wg 256, sg 32, 1 matrix per work-group; workspace per matrix 6448 B local, 0 B global
+potrf<double> at n=100: no tier (potrf: no device tier admits n=100)
+  device: 32768 B local memory less 8 B per item, sub-group sizes {32}, max work-group 1024, no fp64
+  Reg<8>       rejected: n=100 is above the tier's bound 8; needs fp64, which the device lacks
+  Reg<16>      rejected: n=100 is above the tier's bound 16; needs fp64, which the device lacks
+  Reg<32>      rejected: n=100 is above the tier's bound 32; needs fp64, which the device lacks
+  Cta<64>      rejected: n=100 is above the tier's bound 64; needs fp64, which the device lacks
+  Cta<128>     rejected: needs fp64, which the device lacks; needs 80976 B of local memory (1 x 80976 B), the device allows 30720 B at a work-group of 256
+  Blocked<32>  rejected: needs fp64, which the device lacks
+```
+
+- `describe_info<Routine, Tier>(info)` (or `describe_info(name, info, kind)`) is the meaning of one
+  `info` by the routine's contract: the positive value with k filled in, refined by the tier kind
+  where it differs (syev, steqr), or the negative value's argument under the routine family's
+  numbering rule ([Info values and errors](#device-guide-info-and-errors)). A value the routine
+  never returns gets a message saying so. From the same program, `describe_info<Potrf>(3)`,
+  `describe_info<Potrf>(-2)`, `describe_info<routine::sytrs<Uplo::Lower>>(-7)` and
+  `describe_info<routine::syev<JobType::EigenVectors, Uplo::Lower>, tier::Cta<16>>(1)`:
+
+```text
+potrf: the leading minor of order 3 is not positive definite: a pivot <= 0 or NaN (info 3)
+potrf: argument 2 (A) is invalid: not square, or n above the tier's bound (arguments counted from the executor: ex is 1)
+sytrs: argument 7 (B) is invalid: B does not have n rows (LAPACK's ?SYTRF/?SYTRS/?SYSV argument numbers, not positions in this call)
+syev: the QL/QR iteration did not converge within the sweep cap (tier::Cta reports 1) (info 1)
+```
+
+- `check_info<Routine>(infos)` scans a batch's infos after you copy them back (a span, or a
+  pointer and a count) and returns an `InfoCheck`: `ok`, `failures`, the `first` failing matrix and
+  its `info`, the first negative one, and `message()`, the first negative info's description if
+  any, else the first failure's, with its matrix. For potrf's infos `{0, 0, 4, 0, 2, 0}` the same
+  program printed:
+
+```text
+potrf: the leading minor of order 4 is not positive definite: a pivot <= 0 or NaN (info 4) [matrix 2; 2 of 6 matrices failed]
+```
+
+- `check_info_or_throw<Routine>(infos)` throws
+  `batchlas::invalid_argument` when an info is negative and `batchlas::convergence_error` when one
+  is positive.
 
 ## Scalar types {#device-guide-scalar-types}
 
@@ -220,17 +456,17 @@ Scalars are `float`, `double`, `std::complex<float>`, `std::complex<double>` and
 | Routine | Scalar types | `info > 0` |
 | --- | --- | --- |
 | potrf | all four; `Reg<32>` not complex<double>, whose Blocked tier is `Blocked<16>` | the leading minor of order k is not positive definite |
-| potrs, posv, potri, trtri, lauum | all four (posv complex<double>: `Blocked<16>`) | posv as potrf |
+| potrs, posv, potri, trtri, lauum | all four (posv complex<double>: `Blocked<16>`) | posv as potrf; potri: the factor's diagonal entry k is exactly zero; trtri (`Diag::NonUnit` only): the diagonal entry k is exactly zero |
 | getrf, getrs, gesv, getri, inv | all four; getrf `Reg<32>` not complex<double> | getrf, gesv, getri, inv: `U(k, k)` is exactly zero |
 | sytrf, sytrs, sysv | all four | `D(k, k)` is exactly zero |
-| geqrf, orgqr, ormqr, larft, larfb, ortho | all four (ormqr, larfb: complex `Trans` does not compile, use `ConjTrans`) | |
+| geqrf, orgqr, ormqr, larft, larfb, ortho | all four (ormqr, larfb: complex `Trans` does not compile, use `ConjTrans`) | ortho, Cholesky algorithms: potrf's k when a pass's Gram matrix is not positive definite (A as the previous pass left it) |
 | syev, sytrd, sygst, sy2sb, sb2st | all four | syev: the tridiagonal solver did not converge |
 | steqr | real `d`, `e`; `z` real or complex on `Blocked<1>` | Cta: 1 when a block did not converge; Blocked: the number of `e(j) != 0` left |
 | stedc, stebz, stein | real only | stedc: a secular root did not converge |
 | gebrd | all four on `Blocked`; `Cta<N>` real only | |
-| gesvd | all four | bdsqr did not converge |
-| bdsqr, bdsdc | real only | did not converge |
-| spmm, iluk_factorize, iluk_apply | all four | |
+| gesvd | all four | 1: bdsqr did not converge, or a singular value is NaN |
+| bdsqr, bdsdc | real only | did not converge; bdsqr: 1, also when a singular value is NaN |
+| spmm, iluk_factorize, iluk_apply | all four | iluk_factorize: row k's pivot is unusable (zero, and no shift is set) |
 
 ## Device requirements {#device-guide-device-requirements}
 
@@ -265,9 +501,15 @@ Each family links its reference group, where every member has its contract. Tier
 
 @ref api_device_launch. `launch`, `with_tier`, `tier::Reg` / `Cta` / `Blocked` / `upto` / `list`,
 `tier_info`, `tiers_t`, `resolve_tier_t`, `DeviceLimits`, `local_mem_bytes` (`tier.hh`);
-`local_workspace<Launch>`, `LocalWorkspace`, `buffer_size<Routine, Tier, T>`, `MatrixSlot` / `matrix_slot`
-(`launch.hh`); `WorkspaceSize`, `Workspace`, `Plan`, `carve_local`, `carve_global`,
-`sub_workspace`, `global_slice` (`workspace.hh`).
+`local_workspace<Launch>` and the member `launch::local_workspace`, `LocalWorkspace`,
+`buffer_size<Routine, Tier, T>`, `MatrixSlot` / `matrix_slot`, `store_info` (`launch.hh`);
+`WorkspaceSize`, `max_size`, `Workspace`, `Plan`, `carve_local`, `carve_global`,
+`sub_workspace`, `global_slice` (`workspace.hh`). The [short spelling](#device-guide-short-spelling):
+`for_each_matrix`, `TierRun`, `Frame`, `frame`, `launch_set`, `sized` / `sized_routine`,
+`options` / `options_arg`, `GlobalWorkspace`, `frame_probe` / `frame_probe_base` (`frame.hh`; the
+probes are in `frame_lapack.hh` and `frame_sparse.hh`). [Diagnostics](#device-guide-diagnostics):
+`tier_name`, `tier_kind`, `explain_tier`, `TierChoice`, `TierCheck`, `TierReject`,
+`describe_info`, `check_info`, `check_info_or_throw`, `InfoCheck` (`diagnose.hh`).
 
 ### Executors {#device-guide-family-exec}
 
@@ -283,7 +525,9 @@ Each family links its reference group, where every member has its contract. Tier
 `LaneVec`, `mat_strided`, `mat_local` (`operand.hh`); `row` / `col` / `window`, `op_view<TR>`,
 `conj_view`, `herm_view`, `sym_view`, `PackedTri`, `slice` (`view.hh`); `vec(VectorView)`,
 `vec_unit`, `mat(KernelMatrixView)`, `item(view, b)`, `item(view, b, m, n)`, `ItemMat`, `ItemVec`
-(`interop.hh`).
+(`interop.hh`); `BatchMat`, `BatchVec`, `batch_mat`, `batch_square_mat`, `batch_vec`
+(`batch.hh`); the owners `UsmBatchMat`, `UsmBatchVec` and their base `UsmBatchBase`
+(`usm_batch.hh`). See [Batch operands and USM owners](#device-guide-batch-operands).
 
 ### Scalars and arithmetic {#device-guide-family-arith}
 
@@ -315,6 +559,25 @@ preset instead of a tier; it fixes the executor (`WorkGroup<Cfg::threads>`) and 
 `examples/device/gemm_group.cc`:
 
 \snippet{trimleft} device/gemm_group.cc device-guide-gemm
+
+`l3::launch<Cfg, SG = 32>` (`<batchlas/device/level3/launch.hh>`, which includes
+`level3/group.hh`) is that frame as a launch type, one matrix per work-group of `Cfg::threads`
+items, with `device::launch`'s members: `executor`, `wg_size`, `sg_size`, `per_group` (1),
+`buffer_size()` (the stage, no global part), `nd_range(batch)`, `local_workspace(h)`, `exec(it)`,
+`team(it)`, `slot(it, batch)`, `workspace(it, slm)` (and `workspace(it, slm, gws, sz)`), and
+`gemm`, `symm`, `hemm`, `syrk`, `herk`, `syr2k`, `her2k`, `trmm_out` and `trsm` with `Cfg`
+supplied. `l3::cfg::Default<T>` is `RegTiled<T, 32, 32, 8, 2, 2>`, 256 items, the configuration
+the library's Blocked tiers run their level 3 on; its stage is 2,208 bytes for `float` and 8,832
+for `complex<double>`. On the host, `l3::can_launch<Cfg, SG>(device_or_limits)` says whether the
+device runs the launch and `l3::require_launch<Cfg, SG>(device_or_limits, name)` throws
+`batchlas::unsupported` naming the first check that fails (fp64, work-group size, sub-group size,
+the stage in local memory), the checks with_tier makes for a tier. The frame of
+`examples/device/easy_gemm.cc`:
+
+\snippet{trimleft} device/easy_gemm.cc device-guide-easy-gemm
+
+`tests/device_easy_l3_launch_tests.cc` compares each member call bit for bit with its free
+function in the hand-written frame.
 
 ### Cholesky {#device-guide-family-chol}
 
@@ -404,7 +667,9 @@ bidiagonal reduction) and `labrd` (the panel of the blocked one), are low-level 
 
 ### Sparse {#device-guide-family-sparse}
 
-@ref api_device_sparse (`<batchlas/device/sparse.hh>`).
+@ref api_device_sparse (`<batchlas/device/sparse.hh>`). `BatchCsr` and `batch_csr`
+(`<batchlas/device/sparse_batch.hh>`) describe a batch of CSR items; `frame_sparse.hh` lets
+`k.run` call the sparse routines.
 
 | Routine | Tiers |
 | --- | --- |
@@ -475,6 +740,32 @@ No tier: the `l3::cfg` preset fixes the executor and the local stage.
 ### CSR times dense: spmm_csr.cc {#device-guide-example-spmm}
 
 \include device/spmm_csr.cc
+
+### Cholesky, short spelling: easy_potrf.cc {#device-guide-example-easy-potrf}
+
+potrf_any_n.cc through `for_each_matrix`, `UsmBatchMat` and `check_info`; batch 253 leaves dead
+slots in the packed `Reg<8>` launch.
+
+\include device/easy_potrf.cc
+
+### LU solve, short spelling: easy_getrs.cc {#device-guide-example-easy-getrs}
+
+getrs_any_n.cc with two `sized` routines in one `for_each_matrix` kernel.
+
+\include device/easy_getrs.cc
+
+### LDL^T solve, short spelling: easy_sytrs.cc {#device-guide-example-easy-sytrs}
+
+sytrf_sytrs.cc: the two routines are sized at different extents, and neither takes `live`, so
+`k.run` passes the workspace alone.
+
+\include device/easy_sytrs.cc
+
+### In-group gemm through l3::launch: easy_gemm.cc {#device-guide-example-easy-gemm}
+
+gemm_group.cc on `l3::cfg::Default<float>`, with `require_launch` checking the device first.
+
+\include device/easy_gemm.cc
 
 ## Not provided as device routines {#device-guide-not-provided}
 

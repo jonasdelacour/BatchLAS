@@ -34,6 +34,7 @@ template <class T> T poison() {
     if constexpr (is_cplx<T>) return T(q, q);
     else return T(q);
 }
+template <class V> concept has_inc = requires(V v) { v.inc; };
 template <class T> T cj(T v) {
     if constexpr (is_cplx<T>) return std::conj(v);
     else return v;
@@ -54,6 +55,13 @@ TEST(DeviceEasyBatchHost, DescriptorsAreTheHandWrittenOperands) {
     static_assert(std::is_same_v<decltype(std::declval<dv::BatchCsr<const float>>()[0]), dv::CsrItem<const float>>);
     static_assert(sizeof(M::stride) == 8 && sizeof(dv::BatchVec<int>::stride) == 8 && sizeof(dv::BatchCsr<float>::nz_stride) == 8,
                   "item offsets are formed in 64 bits");
+    // The kernel argument of a contiguous batch is pointer, n and stride: no unused inc.
+    struct UnitArgs { int* p; int n; std::ptrdiff_t stride; };
+    struct DynArgs { float* p; int n; std::ptrdiff_t stride; int inc; };
+    static_assert(sizeof(dv::BatchVec<int>) == sizeof(UnitArgs) && sizeof(dv::BatchVec<float, dv::Dyn>) == sizeof(DynArgs));
+    static_assert(!has_inc<dv::BatchVec<int>> && has_inc<dv::BatchVec<float, dv::Dyn>>);
+    static_assert(std::is_convertible_v<dv::BatchVec<int>, dv::BatchVec<const int>> &&
+                  std::is_convertible_v<dv::BatchVec<float, dv::Dyn>, dv::BatchVec<const float, dv::Dyn>>);
     static_assert(!std::is_convertible_v<dv::BatchMat<const float>, dv::BatchMat<float>>);
     static_assert(std::is_convertible_v<dv::BatchMat<float, true>, dv::BatchMat<const float, true>>);
 
@@ -402,6 +410,43 @@ TEST(DeviceEasyBatchOwners, UploadDownloadMoveAndRefusals) {
     EXPECT_THROW(C.upload(std::vector<float>(h.size() - 1)), batchlas::invalid_argument);
     static_assert(!std::is_copy_constructible_v<dv::UsmBatchMat<float>> && !std::is_copy_assignable_v<dv::UsmBatchVec<int>>);
     static_assert(std::is_nothrow_move_constructible_v<dv::UsmBatchMat<float>>);
+}
+
+// upload and download order after work already submitted to an out-of-order queue: a slow
+// kernel writes X (download must see its result) and then reads X into Y while X is
+// re-uploaded (the kernel must read the old contents). AdaptiveCpp Metal ran these in order
+// even without the waits (2026-12-03), so this guard can only fail on a backend that overlaps.
+TEST(DeviceEasyBatchOwners, UploadAndDownloadOrderAfterQueuedKernels) {
+    Dev d;
+    if (!d.ctx) GTEST_SKIP() << "no SYCL device visible";
+    sycl::queue q(d.q().get_context(), d.q().get_device());
+    ASSERT_FALSE(q.is_in_order());
+    constexpr int batch = 64, n = 256, spin = 200000;
+    dv::UsmBatchVec<float> X(q, batch, n), Y(q, batch, n);
+    X.upload(std::vector<float>(X.size(), 0.0f));
+    Y.upload(std::vector<float>(Y.size(), 0.0f));
+    const auto x = X.view();
+    const auto y = Y.view();
+    auto slow = [](int i) {
+        float acc = 0;
+        for (int k = 0; k < spin + i % 2; ++k) acc = acc * 0.999999f + 1e-7f;
+        return acc < -1.0f ? 1.0f : 0.0f;  // never true; keeps the loop
+    };
+    q.parallel_for(sycl::range<1>(batch * n), [=](sycl::item<1> it) {
+        const int i = int(it.get_linear_id());
+        x[i / n](i % n) = 1.0f + slow(i);
+    });
+    const auto got = X.download();
+    EXPECT_EQ(std::count(got.begin(), got.end(), 1.0f), std::ptrdiff_t(got.size())) << "download read before the kernel's writes";
+    q.parallel_for(sycl::range<1>(batch * n), [=](sycl::item<1> it) {
+        const int i = int(it.get_linear_id());
+        y[i / n](i % n) = x[i / n](i % n) + slow(i);
+    });
+    X.upload(std::vector<float>(X.size(), 7.0f));
+    const auto ys = Y.download();
+    EXPECT_EQ(std::count(ys.begin(), ys.end(), 1.0f), std::ptrdiff_t(ys.size())) << "upload overwrote X under a kernel still reading it";
+    const auto xs = X.download();
+    EXPECT_EQ(std::count(xs.begin(), xs.end(), 7.0f), std::ptrdiff_t(xs.size()));
 }
 
 }  // namespace

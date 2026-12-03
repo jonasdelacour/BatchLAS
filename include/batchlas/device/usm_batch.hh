@@ -14,7 +14,9 @@
  *     // kernel: const int r = Potrf::run(ex, a[s], ws, s.live); ... inf[s.b] = r;
  *     std::vector<float> l = A.download();
  *
- * Header-only: SYCL alone, no BatchLAS library. upload and download wait for their copy.
+ * Header-only: SYCL alone, no BatchLAS library. upload, download and the destructor first wait
+ * for all work submitted to the owner's queue (`queue::wait()`), so on an out-of-order queue too
+ * they order after every kernel that reads or writes the batch; then they wait for their copy.
  */
 
 #include <cstddef>
@@ -59,17 +61,20 @@ public:
         }
         return *this;
     }
-    /// @brief Frees the memory (`sycl::free` on the owning queue).
+    /// @brief Waits for the owning queue's work, then frees the memory (`sycl::free`).
     ~UsmBatchBase() { release(); }
 
     /// @brief The first element in device memory (nullptr when size() is 0).
     T* data() const { return p_; }
     /// @brief The elements held: every item, padding included.
     std::size_t size() const { return size_; }
-    /// @brief Copies size() elements from host memory at src and waits.
+    /// @brief Waits for the queue's work (a kernel may still read the old contents), copies size()
+    /// elements from host memory at src and waits for the copy.
     /// @param src size() readable elements
     void upload(const T* src) {
-        if (size_) q_.copy(src, p_, size_).wait();
+        if (!size_) return;
+        q_.wait();
+        q_.copy(src, p_, size_).wait();
     }
     /// @brief Copies src, exactly size() elements (a std::vector converts), and waits.
     /// @param src the host elements, in the layout `view().index(...)` addresses
@@ -80,11 +85,14 @@ public:
                                              std::to_string(size_));
         upload(src.data());
     }
-    /// @brief The size() elements, copied to the host; waits for the copy.
+    /// @brief Waits for the queue's work (a kernel may still write the batch), then copies the
+    /// size() elements to the host and waits for the copy.
     /// @return the host copy, in the layout `view().index(...)` addresses
     std::vector<T> download() const {
         std::vector<T> h(size_);
-        if (size_) q_.copy(p_, h.data(), size_).wait();
+        if (!size_) return h;
+        q_.wait();
+        q_.copy(p_, h.data(), size_).wait();
         return h;
     }
 
@@ -102,7 +110,13 @@ protected:
 
 private:
     void release() noexcept {
-        if (p_) sycl::free(p_, q_);
+        if (p_) {
+            try {
+                q_.wait();
+            } catch (...) {  // a failed wait must not leak the block from a destructor
+            }
+            sycl::free(p_, q_);
+        }
         p_ = nullptr;
     }
     mutable sycl::queue q_;
@@ -159,6 +173,8 @@ public:
     static UsmBatchMat<T, true> square(const sycl::queue& q, int batch, int n, int ld) { return {q, batch, n, n, ld}; }
 
     /// @brief Allocates `batch` m x n matrices with ld = max(1, m).
+    ///
+    /// m == n still gives a general view(); square routines want `UsmBatchMat<T>::square`.
     /// @param q the queue whose device and context own the memory
     /// @param batch the number of matrices
     /// @param m the rows
@@ -167,6 +183,8 @@ public:
     /// @throws batchlas::device_error when the allocation fails
     UsmBatchMat(const sycl::queue& q, int batch, int m, int n) : UsmBatchMat(q, batch, m, n, m > 1 ? m : 1) {}
     /// @brief Allocates `batch` m x n matrices with leading dimension ld.
+    ///
+    /// m == n still gives a general view(); square routines want `UsmBatchMat<T>::square`.
     /// @param q the queue whose device and context own the memory
     /// @param batch the number of matrices
     /// @param m the rows

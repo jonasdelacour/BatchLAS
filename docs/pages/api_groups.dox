@@ -121,6 +121,10 @@ says which rule its routines follow, and each routine lists its values under "Re
   through the LAPACK headers built on it (`potrf.hh`, `getrf.hh`, `sytrd.hh` and others).
 - `#include <batchlas/device/sparse.hh>`: CSR operands, spmm and ILU(k). Neither umbrella
   includes it.
+- `#include <batchlas/device/frame_lapack.hh>` (or `frame_sparse.hh`): the short launch frame,
+  `for_each_matrix` and `Frame`, for the LAPACK (or sparse) routines; `batch.hh`, `usm_batch.hh`
+  and `sparse_batch.hh`: batch descriptors and their USM owners; `diagnose.hh`: host diagnostics;
+  `level3/launch.hh`: `l3::launch`. Neither umbrella includes them.
 
 @par What it contains
 - @ref api_device_launch &ndash; turning a routine and a tier into a kernel launch.
@@ -177,7 +181,10 @@ workspace). On the host, `with_tier` visits the first tier the device admits for
 workspace slices, so the host sizes exactly what the kernel carves, and `run` calls the routine in
 that tier. Include `<batchlas/device.hh>` (`tier.hh`, `launch.hh`, `workspace.hh`); `run` needs
 `<batchlas/device/lapack.hh>` (`lapack_run.hh`) for a LAPACK routine and
-`<batchlas/device/sparse_run.hh>` for a sparse one. Guide: @ref guide_device_api.
+`<batchlas/device/sparse_run.hh>` for a sparse one. `for_each_matrix`, `Frame`, `launch_set` and
+`GlobalWorkspace` (`frame.hh`, through `frame_lapack.hh` or `frame_sparse.hh`) shorten the launch
+frame; `explain_tier`, `describe_info` and `check_info` (`diagnose.hh`) explain a tier choice and
+an `info` on the host. Guide: @ref guide_device_api.
 */
 
 /**
@@ -202,7 +209,9 @@ Operands are thin int32 views whose extents, strides, memory space and layout ar
 extent costs one int, an `Ext<N>` extent is free. Views (`op_view`, `herm_view`, `sym_view`,
 rows, columns and slices) compute an index and copy nothing. Interop re-types a host
 batchlas::KernelMatrixView or batchlas::VectorView for one batch item. Include `<batchlas/device.hh>` (`core.hh`, `operand.hh`,
-`view.hh`, `interop.hh`). Guide: @ref guide_device_api.
+`view.hh`, `interop.hh`). `BatchMat` and `BatchVec` (`batch.hh`) describe a batch in one
+allocation, item b being `A[b]`; `UsmBatchMat` and `UsmBatchVec` (`usm_batch.hh`) own one in device
+USM. Guide: @ref guide_device_api.
 */
 
 /**
@@ -251,7 +260,9 @@ The register tier keeps whole operands in registers. The in-group forms take ope
 memory, stage tiles in the local memory at the start of the workspace, take the host's run-time
 modes as template parameters and are tuned through an `l3::` configuration. Include
 `<batchlas/device.hh>` for the register tier (`level3.hh`) and
-`<batchlas/device/level3/group.hh>` for the in-group forms. Guide: @ref guide_device_api.
+`<batchlas/device/level3/group.hh>` for the in-group forms; `l3::launch<Cfg>`
+(`<batchlas/device/level3/launch.hh>`) is their kernel launch, `l3::cfg::Default<T>` the default
+configuration. Guide: @ref guide_device_api.
 */
 
 /**
@@ -370,8 +381,9 @@ operations on the same executor without a barrier. Include `<batchlas/device.hh>
 `iluk_apply`.
 
 Each operation runs one batch item on one executor for any extent; the host sparse routes launch
-the same bodies. Include `<batchlas/device/sparse.hh>`, which neither umbrella includes. Guide:
-@ref guide_device_api.
+the same bodies. Include `<batchlas/device/sparse.hh>`, which neither umbrella includes.
+`BatchCsr` (`sparse_batch.hh`) describes a batch of CSR items; `frame_sparse.hh` lets
+`Frame::run` call the sparse routines. Guide: @ref guide_device_api.
 */
 
 /**
