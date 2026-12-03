@@ -191,7 +191,8 @@ set(TEST_TARGETS
 )
 
 # Extra translation units of one test binary, <binary>=<source>: the former device-BLAS suites
-# folded into device_lapack_<r> (decision D10 of the #250 cleanup), each in its own namespace.
+# folded into device_lapack_<r> (decision D10 of the #250 cleanup), each in its own namespace, and
+# the global-names probe, which must own :: and so cannot share a TU with `using namespace batchlas`.
 set(BATCHLAS_TEST_SUITE_SOURCES
     device_core_lapack_aux_tests=device_core_elementwise-glue_suite.cc
     device_lapack_getrf_tests=device_lapack_getrf_suite.cc
@@ -201,6 +202,7 @@ set(BATCHLAS_TEST_SUITE_SOURCES
     device_lapack_stedc_tests=device_lapack_stedc_suite.cc
     device_lapack_sygst_tests=device_lapack_sygst-sygvd-syfn_suite.cc
     device_lapack_sytrf_tests=device_lapack_sytrf-sytrs_suite.cc
+    util_device_queue_tests=util_global-names_suite.cc
 )
 
 set(BATCHLAS_SMOKE_TEST_TARGETS

@@ -135,8 +135,8 @@ jobs:
         # build here can see it: in-tree code all says `using namespace
         # batchlas;` or lives inside the namespace, so global and batchlas
         # spellings are indistinguishable from within the project. A text scan
-        # is the only cheap oracle, and the sanctioned
-        # `#ifndef BATCHLAS_NO_GLOBAL_NAMES` shim is allowed explicitly.
+        # is the only cheap oracle, and the sanctioned opt-in
+        # `#if defined(BATCHLAS_GLOBAL_NAMES) && ...` shim is allowed explicitly.
         run: python3 .github/ci/check_no_global_names.py
 
   comment-density:

@@ -472,7 +472,10 @@ BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::G
         rk[i] = r;
     });
     ex.barrier(Mem::Global);
-    for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY { W(rk[i]) = drp[i]; });
+    for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
+        if constexpr (std::is_pointer_v<WV>) W[rk[i]] = drp[i];
+        else W(rk[i]) = drp[i];
+    });
     if constexpr (V) {
         for (int j = 0; j < n; ++j) {
             const int dst = rk[j];

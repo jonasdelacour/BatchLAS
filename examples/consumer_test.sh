@@ -164,7 +164,11 @@ configure_consumer() {
         "$@" ${BATCHLAS_CONSUMER_EXTRA_CMAKE_ARGS:-}
 }
 
-if ! configure_consumer "${consumer_build}" >"${log_dir}/configure.log" 2>&1; then
+# A discarded [[nodiscard]] Event is an error here (clang: -Wunused-value, GCC: -Wunused-result):
+# the shipped example is what consumers copy, so it must build warning-free on that count.
+if ! configure_consumer "${consumer_build}" \
+        "-DCMAKE_CXX_FLAGS=-Werror=unused-value -Werror=unused-result" \
+        >"${log_dir}/configure.log" 2>&1; then
     tail -n 40 "${log_dir}/configure.log" >&2
     fail "consumer configure failed (full log: ${log_dir}/configure.log)"
 fi
@@ -319,21 +323,19 @@ fi
 
 # ---------------------------------------------------------------------------
 # Phase 5: the namespace probe. Build the same example a third time with
-# BATCHLAS_NO_GLOBAL_NAMES defined, which switches off the compatibility shims
-# at the bottom of the util headers.
+# BATCHLAS_GLOBAL_NAMES defined, which switches ON the opt-in compatibility
+# shims at the bottom of the util headers.
 #
 # Phases 2 and 4 prove BatchLAS claims only `batchlas` in the consumer's INCLUDE
 # root. This proves the same thing one level down, in the consumer's C++ GLOBAL
-# NAMESPACE: with the shims off, Queue, Device, Event, Span, UnifiedVector,
-# BumpAllocator, Vendor, Policy, DeviceType, ReferenceWrapper and friends must
-# not exist at global scope at all.
+# NAMESPACE: by default (Phase 3) Queue, Device, Event, Span, UnifiedVector,
+# BumpAllocator, Vendor, Policy, DeviceType and friends do not exist at global
+# scope at all, and tests/util_global-names_suite.cc proves a consumer's own
+# ::Device compiles next to them.
 #
-# It is a separate phase rather than a flag on Phase 3 because both spellings
-# have to keep working for one release: Phase 3 builds main.cc with the shim ON
-# (what existing consumer code does), this builds the identical file with it OFF
-# (what a consumer with its own ::Queue does). main.cc is fully qualified, so it
-# is expected to compile both ways -- if it ever compiles only with the shim,
-# that means an unqualified spelling crept back in.
+# This phase keeps the opt-in honest: code written against the 1.0 default
+# defines BATCHLAS_GLOBAL_NAMES, and the identical main.cc must still build with
+# the shims on (the using-declarations must name live batchlas entities).
 #
 # The static guard on our own side is .github/ci/check_no_global_names.py, which
 # needs no build. This is the end-to-end half it cannot do.
@@ -342,7 +344,7 @@ ns_build="${work_dir}/build-nsprobe"
 ns_log="${log_dir}/nsprobe.log"
 ns_rc=0
 if configure_consumer "${ns_build}" \
-        -DCMAKE_CXX_FLAGS=-DBATCHLAS_NO_GLOBAL_NAMES >"${ns_log}" 2>&1; then
+        -DCMAKE_CXX_FLAGS=-DBATCHLAS_GLOBAL_NAMES >"${ns_log}" 2>&1; then
     "${cmake_bin}" --build "${ns_build}" --parallel >>"${ns_log}" 2>&1
     ns_rc=$?
 else
@@ -350,11 +352,11 @@ else
 fi
 
 if [[ ${ns_rc} -eq 0 ]]; then
-    say "namespace probe: CLEAN -- the example builds with the global-name shims"
-    say "                 switched off, so nothing it uses needs BatchLAS to squat ::"
+    say "namespace probe: CLEAN -- the example also builds with the opt-in"
+    say "                 BATCHLAS_GLOBAL_NAMES shims switched on"
 else
     tail -n 40 "${ns_log}" >&2
-    fail "REGRESSION: the consumer example no longer builds with BATCHLAS_NO_GLOBAL_NAMES defined; something in the installed headers or in main.cc depends on a name BatchLAS exports into the global namespace (full log: ${ns_log})"
+    fail "REGRESSION: the consumer example no longer builds with BATCHLAS_GLOBAL_NAMES defined; a shim names an entity that is not in namespace batchlas, or collides with another (full log: ${ns_log})"
 fi
 
 # The same example without CMake: one compiler line from batchlas.pc, run with the install

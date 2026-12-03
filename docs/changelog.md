@@ -24,6 +24,30 @@ short hexadecimal ids are commits of the 1.0 release branch.
   (included by `<batchlas/device/lapack.hh>`), the sparse ones in
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
+- `Queue::enqueue(const Event&)`: `q.enqueue(batchlas::event_from_sycl(ev))` and a `const Event`
+  compile; `enqueue(Event&)` stays.
+- `SyevOptions::info`: the option-struct `syev` reports per-item convergence status like the
+  positional `info` span, so reading it no longer needs a hard-coded `Backend`.
+
+### Changed {#changelog-unreleased-changed}
+
+- **The global-scope names are opt-in.** The headers no longer re-export `Device`, `DeviceType`,
+  `DeviceProperty`, `Event`, `EventImpl`, `Queue`, `QueueImpl`, `Policy`, `Vendor`,
+  `str_to_vendor`, `Span`, `is_std_array`, `UnifiedVector`, `BumpAllocator` and
+  `workspace_bytes` at global scope by default; they collided with consumers that own a `::Device`.
+  Migration: spell the names `batchlas::Queue` (or add `using namespace batchlas;`, or
+  `using batchlas::Queue;`, in your own source), or define `BATCHLAS_GLOBAL_NAMES` before the
+  first BatchLAS include to get the 1.0 behaviour back. `BATCHLAS_NO_GLOBAL_NAMES` is still
+  accepted, and wins when both are defined.
+
+### Fixed {#changelog-unreleased-fixed}
+
+- The `*_buffer_size` queries no longer reject a view whose data pointer is null: they read only
+  shapes, so a caller can size a workspace before allocating the operands.
+- Device `syev` in `tier::Blocked<NB>` accepts `W` as a bare `Real*`, as documented; it did not
+  compile.
+- The installed consumer example (`examples/consumer/main.cc`) no longer discards an `Event`, so it
+  builds without the `[[nodiscard]]` warning.
 
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 
