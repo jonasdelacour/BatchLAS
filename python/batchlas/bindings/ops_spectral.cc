@@ -546,9 +546,9 @@ void init_spectral_ops(py::module_& module) {
             UnifiedVector<int32_t> info;
             if (return_info) info.resize(static_cast<std::size_t>(a_copy.batch_size()));
 
-            // The positional spelling rather than the SyevOptions one, because
-            // that is where `info` lives -- the arena lease is identical either
-            // way (run_backend_with_workspace calls queue.workspace() too).
+            // The positional spelling, which takes `info` like SyevOptions::info;
+            // the arena lease is identical either way (run_backend_with_workspace
+            // calls queue.workspace() too).
             run_backend_with_workspace<scalar_type>(
                 queue,
                 [&](auto backend_tag) {

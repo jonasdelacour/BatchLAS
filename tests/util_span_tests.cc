@@ -4,6 +4,8 @@
 #include <vector>
 #include <array>
 
+using namespace batchlas;
+
 TEST(SyclSpanTest, DefaultConstruction) {
     Span<int> span;
     EXPECT_EQ(span.size(), 0);
