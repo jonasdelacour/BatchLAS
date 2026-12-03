@@ -30,6 +30,7 @@ tested by hand, or untested.
 | Second GPU box | same toolchain | RTX PRO 6000, `sm_120` | Built and tested; `sm_120` tables measured here |
 | AdaptiveCpp generic | AdaptiveCpp 25.10.0, LLVM 20, SSCP, CUDA 13.2 | RTX PRO 6000, `sm_120` | Experimental: built and tested; ledger `tests/known-failures-acpp.txt` |
 | AdaptiveCpp multipass CUDA | AdaptiveCpp `develop` (25.10.0+), `BATCHLAS_ACPP_TARGETS=cuda:sm_89`, CUDA 12.8 | RTX 4090, `sm_89` | Experimental: built and tested; ledger `tests/known-failures-acpp-cuda.txt` ([multipass CUDA](../design/sycl-implementations.md#sycl-impl-cuda-aot)) |
+| AdaptiveCpp multipass CUDA, LLVM 21 | AdaptiveCpp `develop` (25.10.0+) on LLVM 21, `cuda:sm_89`, CUDA 12.9 | RTX 4090, `sm_89` | Vendor-free install, `examples/consumer` (CMake and pkg-config, `-std=c++23`) and the header-only device examples built and run; test suite not run |
 | Apple GPU | AdaptiveCpp + local patches, Homebrew `llvm@21`, macOS 27 | M5 Max, Metal | float and complex<float> on the GPU ([below](#macos-apple-gpu-through-adaptivecpp-metal)) |
 | CPU only | oneAPI `icpx` 2025.x | none | Builds; no NVIDIA support |
 | AMD / ROCm | — | — | Unsupported (code paths only): no build or CI job compiles them, nothing runs them |
@@ -252,8 +253,9 @@ Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](
 
 - **The install is AOT-pinned to the GPU it was built for.** On another generation it fails with
   `No kernel named ... was found`; rebuild with `-DBATCHLAS_NVIDIA_ARCH=sm_XX`.
-- **`cmake --install --strip` drops the debug symbols.** A `Release` install is otherwise several
-  hundred MB, most of it the embedded device images' symbols.
+- **`cmake --install --strip` strips the installed libraries** (a `RelWithDebInfo` install loses its
+  debug info). A `Release` one carries none, so little changes: the vendor-free acpp `cuda:sm_89`
+  install is 420 MB stripped (about as much host code as embedded device images).
 - **`cmake --install` never removes files.** A leftover `blas/`, `util/` or `internal/` in
   `<prefix>/include` shadows current headers; under a shared prefix those names may belong to
   another package.
