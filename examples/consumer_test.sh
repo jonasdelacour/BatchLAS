@@ -370,9 +370,10 @@ if command -v "${pkg_config}" >/dev/null 2>&1; then
     PKG_CONFIG_PATH="$(dirname "${pc_file}")"
     export PKG_CONFIG_PATH
     pc_flags="$("${pkg_config}" --cflags --libs batchlas)" || fail "pkg-config cannot read ${pc_file}"
-    echo "${compiler} ${example_dir}/main.cc ${pc_flags} -o ${pc_exe}" >"${pc_log}"
+    # The .pc names no -std (acpp refuses two); the consumer picks C++20 or later.
+    echo "${compiler} -std=c++20 ${example_dir}/main.cc ${pc_flags} -o ${pc_exe}" >"${pc_log}"
     # shellcheck disable=SC2086 # pc_flags is a flag list
-    "${compiler}" "${example_dir}/main.cc" ${pc_flags} -o "${pc_exe}" >>"${pc_log}" 2>&1 || {
+    "${compiler}" -std=c++20 "${example_dir}/main.cc" ${pc_flags} -o "${pc_exe}" >>"${pc_log}" 2>&1 || {
         tail -n 40 "${pc_log}" >&2
         fail "pkg-config consumer build failed (full log: ${pc_log})"
     }

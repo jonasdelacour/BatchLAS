@@ -6,10 +6,11 @@
 #      static_assert sees BATCHLAS_HEADER_ONLY (batchlas/config.hh took the fallback);
 #   2. the same TU with the build's generated include dir added must FAIL that static_assert,
 #      so phase 1 cannot pass on a generated config it found somewhere (skipped without one);
-#   3. every examples/device/*.cc builds the same way, runs, and exits 0.
+#   3. every examples/device/*.cc builds the same way, runs, and exits 0 (--no-run: builds only,
+#      for a machine without the device).
 #
-#   examples/device_header_only_test.sh --compiler PATH [--build-include DIR] [--work-dir DIR] \
-#       [--keep] -- <SYCL flags...>
+#   examples/device_header_only_test.sh --compiler PATH [--std c++20] [--build-include DIR] \
+#       [--work-dir DIR] [--no-run] [--keep] -- <SYCL flags...>
 #
 # Exit codes: 0 pass, 1 fail, 77 skip (CTest SKIP_RETURN_CODE).
 
@@ -22,16 +23,20 @@ compiler=""
 build_include=""
 work_dir=""
 keep=0
+run=1
+std="c++20"
 flags=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --compiler)      compiler="$2"; shift 2 ;;
+        --std)           std="$2"; shift 2 ;;
+        --no-run)        run=0; shift ;;
         --build-include) build_include="$2"; shift 2 ;;
         --work-dir)      work_dir="$2"; shift 2 ;;
         --keep)          keep=1; shift ;;
         --)              shift; flags=("$@"); break ;;
-        -h|--help)       sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help)       sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "device_header_only_test: unknown argument '$1'" >&2; exit 1 ;;
     esac
 done
@@ -59,7 +64,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cxx=("${compiler}" -std=c++20 -O2 -I "${source_dir}/include" "${flags[@]}")
+cxx=("${compiler}" "-std=${std}" -O2 -I "${source_dir}/include" "${flags[@]}")
 say "compiler : ${cxx[*]}"
 
 # Phase 1: every public device header, header-only.
@@ -99,6 +104,11 @@ for src in "${source_dir}"/examples/device/*.cc; do
         tail -n 40 "${work_dir}/${name}.build.log" >&2
         fail "${name} does not build header-only (log: ${work_dir}/${name}.build.log)"
     }
+    if [[ ${run} -eq 0 ]]; then
+        ran=$((ran + 1))
+        say "phase 3: ${name} built header-only (--no-run)"
+        continue
+    fi
     "${exe}" >"${work_dir}/${name}.run.log" 2>&1
     rc=$?
     if [[ ${rc} -ne 0 ]]; then

@@ -72,7 +72,10 @@ set(BATCHLAS_ACPP_CUDA_PATH "" CACHE PATH
     "CUDA toolkit for --acpp-targets=cuda:sm_XX (--acpp-cuda-path); empty: acpp's configured default")
 string(REGEX MATCH "cuda:(sm_[0-9]+a?)" _acpp_cuda_target "${BATCHLAS_ACPP_TARGETS}")
 set(BATCHLAS_ACPP_CUDA_AOT_ARCH "${CMAKE_MATCH_1}")
+# _acpp_cuda_flags: every BatchLAS TU. _acpp_cuda_consumer_flags: BatchLAS_SYCL_COMPILE_OPTIONS and
+# batchlas.pc, which must not pin BATCHLAS_ACPP_CUDA_PATH (the consumer's acpp picks its toolkit).
 set(_acpp_cuda_flags "")
+set(_acpp_cuda_consumer_flags "")
 if(BATCHLAS_ACPP_CUDA_AOT_ARCH)
     set(_acpp_aot_cuda "${BATCHLAS_ACPP_CUDA_PATH}")
     if(_acpp_aot_cuda)
@@ -107,6 +110,9 @@ if(BATCHLAS_ACPP_CUDA_AOT_ARCH)
         set(_hpc_math "${CMAKE_MATCH_1}/math_libs/${CMAKE_MATCH_2}/targets/x86_64-linux/include")
         if(EXISTS "${_hpc_math}/curand_mtgp32_kernel.h")
             list(APPEND _acpp_cuda_flags "-isystem${_hpc_math}")
+            if(NOT BATCHLAS_ACPP_CUDA_PATH)
+                list(APPEND _acpp_cuda_consumer_flags "-isystem${_hpc_math}")
+            endif()
         endif()
     endif()
     if(_acpp_aot_cuda AND EXISTS "${_acpp_aot_cuda}/version.json")
@@ -119,8 +125,15 @@ if(BATCHLAS_ACPP_CUDA_AOT_ARCH)
             endif()
             if(CMAKE_MATCH_1 EQUAL 12 AND CMAKE_MATCH_2 GREATER 8)
                 list(APPEND _acpp_cuda_flags "-Wno-unknown-cuda-version")
+                list(APPEND _acpp_cuda_consumer_flags "-Wno-unknown-cuda-version")
             endif()
         endif()
+    endif()
+    # acpp after 25.10.0 warns once per TU that cuda: is a legacy flow; 25.10.0 knows no such flag.
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" --help OUTPUT_VARIABLE _acpp_help
+        ERROR_QUIET TIMEOUT 60)
+    if(_acpp_help MATCHES "--acpp-no-warn-legacy-flows")
+        list(APPEND _acpp_cuda_flags "--acpp-no-warn-legacy-flows")
     endif()
     set(BATCHLAS_ACPP_AOT_CUDA_ROOT "${_acpp_aot_cuda}")   # checked by BatchLASDependencies.cmake
     message(STATUS "AdaptiveCpp multipass CUDA ${BATCHLAS_ACPP_CUDA_AOT_ARCH}: toolkit "
@@ -297,7 +310,9 @@ set(BATCHLAS_SYCL_TARGETS_NO_CPU "")
 set(BATCHLAS_SYCL_TARGETS_NO_CPU_STRING "")
 set(BATCHLAS_SYCL_BACKEND_OPTION "")
 set(BATCHLAS_SYCL_BACKEND_OPTION_STRING "")
-set(BATCHLAS_SYCL_CONSUMER_OPTIONS "--acpp-targets=${BATCHLAS_ACPP_TARGETS}" ${_acpp_cuda_flags})
+set(BATCHLAS_SYCL_CONSUMER_OPTIONS "--acpp-targets=${BATCHLAS_ACPP_TARGETS}" ${_acpp_cuda_consumer_flags})
+# BatchLAS's own builds of consumer-style TUs (device_header_only_tests) add the toolkit pin back.
+set(BATCHLAS_SYCL_OWN_BUILD_OPTIONS "--acpp-targets=${BATCHLAS_ACPP_TARGETS}" ${_acpp_cuda_flags})
 message(STATUS "Using AdaptiveCpp targets: ${BATCHLAS_ACPP_TARGETS}")
 
 # Literal target names, not a foreach: check_exported_package.py lints only calls it can name.
