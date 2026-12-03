@@ -69,7 +69,9 @@ make check                           # optional: build and run an outside consum
 `make` wraps the CMake presets (`make help`; the [building guide](../docs/guide/build.md) has the
 plain `cmake` route). It prints the compiler and SYCL targets it found: the line must name your GPU
 (`nvidia_gpu_sm_89`); `spir64_x86_64` alone means a CPU-only build. Consume the install **with the
-same compiler**, from CMake:
+same compiler** (`g++` compiles against it and then fails to link; a translation unit that writes no
+kernels may use `clang++` 20 or 21, see [examples/consumer/](../examples/consumer/README.md)), from
+CMake:
 
 ```cmake
 find_package(BatchLAS CONFIG REQUIRED)

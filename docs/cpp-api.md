@@ -67,10 +67,11 @@ Every option and preset: @ref guide_build.
 
 **Configure the whole consuming project with the compiler BatchLAS was built with.** GCC and
 clang < 16 compile the headers, then fail at link with undefined references to
-`batchlas::Matrix<...>` constructors (they mangle C++20 requires-clauses differently). The package
-warns for those, prints one status line for another clang >= 16 (host calls link; kernels of your
-own still need the build's compiler), and `-DBATCHLAS_REQUIRE_MATCHING_COMPILER=ON` makes any
-mismatch an error.
+`batchlas::Matrix<...>` constructors (they mangle C++20 requires-clauses differently). A
+translation unit that writes no kernels may use another clang >= 16 instead (`clang++` 20 and 21
+were checked; @ref consumer_example). The package warns for GCC and clang < 16, prints one status
+line for another clang >= 16 (host calls link; kernels of your own still need the build's
+compiler), and `-DBATCHLAS_REQUIRE_MATCHING_COMPILER=ON` makes any mismatch an error.
 
 The package sets no C++ standard: pick C++20 or later yourself, with `CMAKE_CXX_STANDARD` or a
 `-std` flag (never both: AdaptiveCpp rejects two `-std` flags). A `CMAKE_CXX_STANDARD` below 20 is
@@ -219,6 +220,12 @@ Queue sibling(ctx, /*in_order=*/true);                   // ctx's SYCL context a
   ([Synchronisation and threading](#synchronisation-and-threading)).
 - In-order is the default and is what makes an arena-backed workspace free; on an out-of-order
   queue pass your own workspace spans.
+- **The first call costs about half a second, once per process.** Which call pays depends on the
+  build and the route. On an RTX 4090 at batch 128, a DPC++ build's first cuBLAS `gemm` took
+  570 ms and later ones 0.3 ms. A vendor-free AdaptiveCpp build's first blocked `potrf` took
+  620 ms, and its first `Queue` 70 ms. Every other op's first call cost at most 25 ms more than its
+  later calls, and a second `Queue` cost nothing. Make one representative call before you time
+  anything or enter a latency-bound loop.
 
 ## What the operations compute
 
