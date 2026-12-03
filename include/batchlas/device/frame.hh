@@ -55,6 +55,27 @@
 
 namespace batchlas::device {
 
+/// @brief The workspace that serves every one of several calls made in sequence on one matrix:
+/// the member-wise maximum of their sizes (host and device).
+/// @ingroup api_device_launch
+///
+/// Each routine carves its slices from offset 0 of the matrix's workspace, so routines called one
+/// after another share one workspace of `max_size(sizes...)`:
+/// `max_size(Sytrf::buffer_size(n), Sytrs::buffer_size(n, nrhs))`.
+/// @tparam S WorkspaceSize, once per further size
+/// @param first a call's workspace
+/// @param rest the other calls' workspaces
+/// @return the largest local_bytes, global_bytes and align of all of them
+template <class... S>
+    requires(std::is_same_v<S, WorkspaceSize> && ...)
+constexpr WorkspaceSize max_size(const WorkspaceSize& first, const S&... rest) {
+    WorkspaceSize m = first;
+    ((m = {rest.local_bytes > m.local_bytes ? rest.local_bytes : m.local_bytes,
+           rest.global_bytes > m.global_bytes ? rest.global_bytes : m.global_bytes, rest.align > m.align ? rest.align : m.align}),
+     ...);
+    return m;
+}
+
 /// @brief Host: owns a batch's global workspace in device USM, at least `sz.global_bytes * batch`
 /// bytes, and can be reused across launches.
 /// @ingroup api_device_launch

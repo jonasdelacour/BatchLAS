@@ -150,7 +150,7 @@ offset 0.
 | --- | --- |
 | `with_tier<R, T>(device, n, [&]<class Tier>(Tier) { ... })` | `for_each_matrix<R, T, List>(q, batch, n, body)`: with_tier's choice over `List` (default `tiers_t<R, T>`) on `q`'s device; returns the `TierRun` |
 | `using Potrf = launch<R, Tier, T>`, one per routine | `launch_set<Tier, T, R...>`: one launch for every routine of the kernel (`for_each_matrix` builds it) |
-| `Potrf::buffer_size(n)`, the larger of several | `sized<R>(extents...)` per routine; `launch_set<...>::buffer_size(...)`; `max_size(sizes...)` (`workspace.hh`) |
+| `Potrf::buffer_size(n)`, the larger of several | `sized<R>(extents...)` per routine; `launch_set<...>::buffer_size(...)`; `max_size(sizes...)` (`frame.hh`) |
 | `sycl::malloc_device` of `global_bytes * batch`, then `sycl::free` | `GlobalWorkspace`: `reserve(q, sz, batch)` grows it, its destructor frees it; `get()` is the pointer |
 | `local_workspace<Potrf>(h, sz)` | the same, or the member `Potrf::local_workspace(h, sz)` (`launch.hh`) |
 | `exec(it)`, `slot(it, batch)`, `workspace(it, slm, gws, sz)` | `const auto k = frame<L>(it, batch, slm, gws, sz)`: `k.ex`, `k.b`, `k.live`, `k.ws`, `k.it` |
@@ -405,7 +405,7 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
 - The in-group level 3 has no routine tag: its stage is the first `l3::smem_bytes<Cfg>()` bytes of
   `ws.local`, and it needs no global part. `l3::launch<Cfg>::buffer_size()` is that size and its
   `local_workspace(h)` allocates it.
-- `max_size(sizes...)` is the workspace of several routines called one after another on one
+- `max_size(sizes...)` (`frame.hh`) is the workspace of several routines called one after another on one
   matrix: each carves from offset 0, so they share the member-wise maximum.
 
 ## Info values and errors {#device-guide-info-and-errors}
@@ -566,9 +566,9 @@ Each family links its reference group, where every member has its contract. Tier
 `tier_info`, `tiers_t`, `resolve_tier_t`, `DeviceLimits`, `local_mem_bytes` (`tier.hh`);
 `local_workspace<Launch>` and the member `launch::local_workspace`, `LocalWorkspace`,
 `buffer_size<Routine, Tier, T>`, `MatrixSlot` / `matrix_slot`, `store_info` (`launch.hh`);
-`WorkspaceSize`, `max_size`, `Workspace`, `Plan`, `carve_local`, `carve_global`,
+`WorkspaceSize`, `Workspace`, `Plan`, `carve_local`, `carve_global`,
 `sub_workspace`, `global_slice` (`workspace.hh`). The [short spelling](#device-guide-short-spelling):
-`for_each_matrix`, `TierRun`, `Frame`, `frame`, `launch_set`, `sized` / `sized_routine`,
+`for_each_matrix`, `TierRun`, `Frame`, `frame`, `launch_set`, `sized` / `sized_routine`, `max_size`,
 `options` / `options_arg`, `GlobalWorkspace`, `frame_probe` / `frame_probe_base` (`frame.hh`; the
 probes are in `frame_lapack.hh` and `frame_sparse.hh`). [Diagnostics](#device-guide-diagnostics):
 `tier_name`, `tier_kind`, `explain_tier`, `TierChoice`, `TierCheck`, `TierReject`,
