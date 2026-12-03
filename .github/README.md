@@ -74,6 +74,7 @@ kernels may use `clang++` 20 or 21, see [examples/consumer/](../examples/consume
 CMake:
 
 ```cmake
+set(CMAKE_CXX_STANDARD 20)   # or newer; the install does not choose one for you
 find_package(BatchLAS CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE BatchLAS::batchlas)
 ```
@@ -82,7 +83,7 @@ or from anything else through pkg-config:
 
 ```bash
 export PKG_CONFIG_PATH="$HOME/inst/lib/pkgconfig"
-$(pkg-config --variable=cxx batchlas) main.cc $(pkg-config --cflags --libs batchlas) -o my_app
+$(pkg-config --variable=cxx batchlas) -std=c++20 main.cc $(pkg-config --cflags --libs batchlas) -o my_app
 LD_LIBRARY_PATH=/opt/dpcpp-cuda/lib ./my_app   # DPC++ finds its device adapters there; acpp needs nothing
 ```
 

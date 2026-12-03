@@ -28,8 +28,8 @@
 //      output, or you read whatever was in the buffer beforehand. A fresh
 //      Matrix is uninitialised, so that is a silent wrong answer, not a crash.
 //
-// See README.md next to this file for the build recipe; the compiler choice and
-// LD_LIBRARY_PATH are load-bearing too.
+// See README.md next to this file for the build recipe; the compiler choice is load-bearing,
+// and so is LD_LIBRARY_PATH under DPC++ (AdaptiveCpp needs none).
 
 // <batchlas.hh> is the umbrella header; individual headers are reachable as
 // <batchlas/...>. Both spellings work.

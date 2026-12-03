@@ -223,8 +223,8 @@ Queue sibling(ctx, /*in_order=*/true);                   // ctx's SYCL context a
 - **The first call costs about half a second, once per process.** Which call pays depends on the
   build and the route. On an RTX 4090 at batch 128, a DPC++ build's first cuBLAS `gemm` took
   570 ms and later ones 0.3 ms. A vendor-free AdaptiveCpp build's first blocked `potrf` took
-  620 ms, and its first `Queue` 70 ms. Every other op's first call cost at most 25 ms more than its
-  later calls, and a second `Queue` cost nothing. Make one representative call before you time
+  620 ms, and its first `Queue` 70 ms; a second `Queue` cost nothing. Only `gemm` and `potrf` were
+  measured, so treat any op's first call as possibly slow. Make one representative call before you time
   anything or enter a latency-bound loop.
 
 ## What the operations compute

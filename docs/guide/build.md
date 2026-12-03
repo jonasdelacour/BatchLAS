@@ -255,7 +255,7 @@ Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](
   `No kernel named ... was found`; rebuild with `-DBATCHLAS_NVIDIA_ARCH=sm_XX`.
 - **`cmake --install --strip` strips the installed libraries** (a `RelWithDebInfo` install loses its
   debug info). A `Release` one carries none, so little changes: the vendor-free acpp `cuda:sm_89`
-  install is 420 MB stripped (about as much host code as embedded device images).
+  install is 376-420 MB stripped (monolithic or per-component) (about as much host code as embedded device images).
 - **`cmake --install` never removes files.** A leftover `blas/`, `util/` or `internal/` in
   `<prefix>/include` shadows current headers; under a shared prefix those names may belong to
   another package.
