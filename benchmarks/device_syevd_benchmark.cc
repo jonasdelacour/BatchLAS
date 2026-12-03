@@ -15,6 +15,7 @@
 #include <benchmarks/bench_utils.hh>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <memory>
 
@@ -80,10 +81,10 @@ BATCHLAS_DEVICE_INLINE void stages(const dv::WorkGroup<256, 32>& ex, const dv::l
     }
 }
 
-template <int Arm, class T> void launch_stages(sycl::queue sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch, T* d0, T* e0) {
+template <int Arm, class T> sycl::event launch_stages(sycl::queue sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch, T* d0, T* e0) {
     using L = SyevL<T>;
     const auto sz = L::buffer_size(n);
-    sq.submit([&](sycl::handler& h) {
+    return sq.submit([&](sycl::handler& h) {
         auto slm = dv::local_workspace<L>(h, sz);
         h.parallel_for(L::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
             const auto ex = L::exec(it);
@@ -100,10 +101,10 @@ template <int Arm, class T> void launch_stages(sycl::queue sq, T* a, int ld, lon
     });
 }
 
-template <class T> void launch_syevd(sycl::queue sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch) {
+template <class T> sycl::event launch_syevd(sycl::queue sq, T* a, int ld, long stride, T* w, std::byte* gws, int n, int batch) {
     using L = SyevdL<T>;
     const auto sz = L::buffer_size(n);
-    sq.submit([&](sycl::handler& h) {
+    return sq.submit([&](sycl::handler& h) {
         auto slm = dv::local_workspace<L>(h, sz);
         h.parallel_for(L::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
             const auto ex = L::exec(it);
@@ -115,10 +116,10 @@ template <class T> void launch_syevd(sycl::queue sq, T* a, int ld, long stride, 
 }
 
 // P: the secular partition width (dv::detail::part_size is the public op's).
-template <int P, class T> void launch_stedc(sycl::queue sq, const T* d0, const T* e0, T* w, T* z, std::byte* gws, int n, int batch) {
+template <int P, class T> sycl::event launch_stedc(sycl::queue sq, const T* d0, const T* e0, T* w, T* z, std::byte* gws, int n, int batch) {
     using L = StedcL<T>;
     const auto sz = L::buffer_size(n);
-    sq.submit([&](sycl::handler& h) {
+    return sq.submit([&](sycl::handler& h) {
         auto slm = dv::local_workspace<L>(h, sz);
         h.parallel_for(L::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
             const auto ex = L::exec(it);
@@ -132,10 +133,10 @@ template <int P, class T> void launch_stedc(sycl::queue sq, const T* d0, const T
 }
 
 // The tridiagonal is copied into (dw, ew) first: steqr overwrites d and e.
-template <class T> void launch_steqr(sycl::queue sq, const T* d0, const T* e0, T* dw, T* ew, T* z, std::byte* gws, int n, int batch) {
+template <class T> sycl::event launch_steqr(sycl::queue sq, const T* d0, const T* e0, T* dw, T* ew, T* z, std::byte* gws, int n, int batch) {
     using L = SteqrL<T>;
     const auto sz = L::buffer_size(n);
-    sq.submit([&](sycl::handler& h) {
+    return sq.submit([&](sycl::handler& h) {
         auto slm = dv::local_workspace<L>(h, sz);
         h.parallel_for(L::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
             const auto ex = L::exec(it);
@@ -194,20 +195,44 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
         sycl::free(a1, sq);
     }
 
-    state.SetKernel(q, bench::pristine(A), [=](Queue&, auto&& Am) {
-        T* a = Am.data_ptr();
-        switch (arm) {
-            case 0: launch_stages<0, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
-            case 1: launch_stages<1, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
-            case 2: launch_stages<2, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
-            case 3: launch_stedc<dv::detail::part_size, T>(sq, d0, e0, w, z, gws, n, batch); break;
-            case 4: launch_steqr<T>(sq, d0, e0, dw, ew, z, gws, n, batch); break;
-            case 5: launch_syevd<T>(sq, a, ld, stride, w, gws, n, batch); break;
-            case 6: launch_stedc<8, T>(sq, d0, e0, w, z, gws, n, batch); break;
-            default: launch_stedc<16, T>(sq, d0, e0, w, z, gws, n, batch); break;
-        }
-        (void)guard;
+    // Raw submissions bypass the Queue's event chain, so each run times its own launch: the
+    // pristine copy first (untimed), then the kernel's profiling interval, or the host wait.
+    T* a0 = sycl::malloc_device<T>(std::size_t(stride) * ub, sq);
+    T* a = sycl::malloc_device<T>(std::size_t(stride) * ub, sq);
+    sq.copy(A.data_ptr(), a0, std::size_t(stride) * ub).wait();
+    std::shared_ptr<void> guard_a(nullptr, [a0, a, sqc = sq](void*) mutable {
+        sycl::free(a0, sqc);
+        sycl::free(a, sqc);
     });
+    auto once = [=]() mutable -> double {
+        (void)guard;
+        (void)guard_a;
+        (void)q;  // the Queue outlives the runs
+        sq.copy(a0, a, std::size_t(stride) * ub).wait();
+        const auto t0 = std::chrono::steady_clock::now();
+        sycl::event ev;
+        switch (arm) {
+            case 0: ev = launch_stages<0, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
+            case 1: ev = launch_stages<1, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
+            case 2: ev = launch_stages<2, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
+            case 3: ev = launch_stedc<dv::detail::part_size, T>(sq, d0, e0, w, z, gws, n, batch); break;
+            case 4: ev = launch_steqr<T>(sq, d0, e0, dw, ew, z, gws, n, batch); break;
+            case 5: ev = launch_syevd<T>(sq, a, ld, stride, w, gws, n, batch); break;
+            case 6: ev = launch_stedc<8, T>(sq, d0, e0, w, z, gws, n, batch); break;
+            default: ev = launch_stedc<16, T>(sq, d0, e0, w, z, gws, n, batch); break;
+        }
+        ev.wait_and_throw();
+        const double host_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        try {
+            const auto b = ev.template get_profiling_info<sycl::info::event_profiling::command_start>();
+            const auto e = ev.template get_profiling_info<sycl::info::event_profiling::command_end>();
+            if (e > b) return double(e - b) * 1e-6;
+        } catch (const sycl::exception&) {
+        }
+        return host_ms;
+    };
+    state.SetKernel(std::function<void()>([once]() mutable { (void)once(); }));
+    state.SetTimedKernelMs(std::function<double()>(once));
     state.SetMetric("Time (ms) / matrix", (1.0 / batch) * 1e3, minibench::Reciprocal);
 }
 
