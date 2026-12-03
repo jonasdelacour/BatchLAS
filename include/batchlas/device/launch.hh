@@ -57,6 +57,26 @@ struct alignas(16) local_slab {
 /// @ingroup api_device_launch
 using LocalWorkspace = sycl::local_accessor<detail::local_slab, 1>;
 
+template <class Launch> LocalWorkspace local_workspace(sycl::handler& h, const WorkspaceSize& sz);
+
+/// @brief Writes a matrix's `info` once, from its executor's leader, and never for a dead slot.
+/// @ingroup api_device_launch
+///
+/// The guarded store every frame ends with: `store_info(ex, s, info_out, info)` is
+/// `if (s.live && ex.leader()) info_out[s.b] = info;`, so a dead slot of a packed launch (whose
+/// `s.b` is past the batch) writes nothing.
+/// @tparam Ex the executor type
+/// @tparam Out a pointer or anything indexable by the matrix index
+/// @tparam V the value type
+/// @param ex this item's executor
+/// @param s this executor's matrix slot
+/// @param out the batch's info array
+/// @param info the value to store, uniform over the executor
+template <class Ex, class Out, class V>
+BATCHLAS_DEVICE_INLINE void store_info(const Ex& ex, const MatrixSlot& s, const Out& out, const V& info) {
+    if (s.live && ex.leader()) out[s.b] = info;
+}
+
 /// @brief The device function a routine tag names, called in one tier: what launch::run calls.
 /// @ingroup api_device_launch
 ///
@@ -75,7 +95,7 @@ template <class Routine> struct routine_call {
 /// @ingroup api_device_launch
 ///
 /// Everything comes from `tier_info<Routine, tier_type, T>`. Host: buffer_size and nd_range size
-/// and shape the launch, local_workspace (a free function) allocates its local buffer. Kernel:
+/// and shape the launch, local_workspace (a member, or the free function) allocates its local buffer. Kernel:
 /// exec, slot and workspace give the calling item its executor, matrix and slices, and run calls
 /// the routine in this tier. A tier with `per_group > 1` packs that many executors (and matrices)
 /// into one work-group.
@@ -83,6 +103,8 @@ template <class Routine> struct routine_call {
 /// @tparam Tier a concrete tier, or a tier::upto that resolve_tier_t resolves
 /// @tparam T the scalar type
 template <class Routine, class Tier, class T> struct launch {
+    using routine_type = Routine;  ///< The routine tag.
+    using scalar_type = T;  ///< The scalar type.
     using tier_type = resolve_tier_t<Routine, T, Tier>;  ///< The concrete tier (Tier with a tier::upto resolved).
     using info = tier_info<Routine, tier_type, T>;  ///< The tier_info of the concrete tier.
     using executor = typename info::executor;  ///< The executor type of one matrix.
@@ -139,6 +161,13 @@ template <class Routine, class Tier, class T> struct launch {
         return {sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::yes>(base + off),
                 global_slice(gws, sz, static_cast<int>(it.get_group_linear_id()) * per_group + team(it))};
     }
+    /// @brief Host: the local buffer of one work-group of this launch; the same as
+    /// `device::local_workspace<launch>(h, sz)`.
+    /// @param h the command group handler
+    /// @param sz the workspace of one matrix (buffer_size)
+    /// @return the local accessor to capture in the kernel
+    /// @throws batchlas::invalid_argument when `sz.align` exceeds 16 bytes
+    static LocalWorkspace local_workspace(sycl::handler& h, const WorkspaceSize& sz) { return device::local_workspace<launch>(h, sz); }
     /// @brief Calls the routine in this tier: its device function with the tag's modes and
     /// tier_type. With `using Potrf = launch<routine::potrf<Uplo::Lower>, Tier, T>`,
     /// `Potrf::run(ex, A, ws, s.live)` is `potrf<Uplo::Lower, Tier>(ex, A, ws, s.live)`.

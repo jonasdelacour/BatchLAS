@@ -40,6 +40,10 @@ set(TEST_TARGETS
     device_core_scalar_tests
     device_core_tier_tests
     device_core_view_tests
+    device_easy_batch_tests
+    device_easy_diagnose_tests
+    device_easy_frame_tests
+    device_easy_l3_launch_tests
     device_lapack_bdsqr-bdsdc_tests
     device_lapack_chol_tests
     device_lapack_gebrd_tests
@@ -318,6 +322,10 @@ set(BATCHLAS_TEST_LABELS_blas
     device_core_scalar_tests
     device_core_tier_tests
     device_core_view_tests
+    device_easy_batch_tests
+    device_easy_diagnose_tests
+    device_easy_frame_tests
+    device_easy_l3_launch_tests
     gemm_candidates_tests
     gemm_mask_tests
     gemm_tests
@@ -1013,7 +1021,8 @@ endif()
 # examples/device/: the device API guide's worked examples (docs/guide/device-api.md), each a
 # smoke ctest that exits 0 when its numbers check out. Label 'blas' with the device_lapack_* tests.
 if(BATCHLAS_TEST_TARGET_SET STREQUAL "all")
-    foreach(_example potrf_any_n getrs_any_n syev_any_n gemm_group geqrf_orgqr sytrf_sytrs gesvd_any_n spmm_csr)
+    foreach(_example potrf_any_n getrs_any_n syev_any_n gemm_group geqrf_orgqr sytrf_sytrs gesvd_any_n spmm_csr
+            easy_potrf easy_getrs easy_sytrs easy_gemm)
         add_executable(device_example_${_example} "${PROJECT_SOURCE_DIR}/examples/device/${_example}.cc")
         batchlas_configure_binary_target(device_example_${_example})
         batchlas_gpu_test_command(_example_cmd device_example_${_example})
