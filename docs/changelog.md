@@ -24,6 +24,11 @@ short hexadecimal ids are commits of the 1.0 release branch.
   (included by `<batchlas/device/lapack.hh>`), the sparse ones in
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
+- `device::workspace(local, global)` builds a routine's `Workspace` from memory a caller's own
+  kernel owns (its `local_accessor` arena and an optional global slice); a DPC++ debug build
+  asserts the 16-byte alignment. The device API guide's new
+  [Your own kernel and arena](guide/device-api.md#device-guide-own-kernel) section and
+  `examples/device/potrf_own_kernel.cc` show the recipe and how to choose a tier for a run-time n.
 
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 

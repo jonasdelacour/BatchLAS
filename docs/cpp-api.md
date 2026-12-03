@@ -63,8 +63,10 @@ Every option and preset: @ref guide_build.
 
 ### Building against BatchLAS
 
-**Configure the whole consuming project with the compiler BatchLAS was built with.** A mismatch
-compiles, then fails at link with undefined references to `batchlas::Matrix<...>` constructors.
+**Configure the whole consuming project with the compiler BatchLAS was built with.** Under `g++` it
+compiles, then fails at link with undefined references to `batchlas::Matrix<...>` constructors
+(GCC does not mangle `requires` clauses). A translation unit that writes no kernels may use
+`clang++` 20 or 21 instead (@ref consumer_example).
 The package warns when `CMAKE_CXX_COMPILER` differs from the recorded one;
 `-DBATCHLAS_REQUIRE_MATCHING_COMPILER=ON` makes that an error.
 
@@ -207,6 +209,12 @@ Queue sibling(ctx, /*in_order=*/true);                   // ctx's SYCL context a
   ([Synchronisation and threading](#synchronisation-and-threading)).
 - In-order is the default and is what makes an arena-backed workspace free; on an out-of-order
   queue pass your own workspace spans.
+- **The first call costs about half a second, once per process.** Which call pays depends on the
+  build and the route. On an RTX 4090 at batch 128, a DPC++ build's first cuBLAS `gemm` took
+  570 ms and later ones 0.3 ms. A vendor-free AdaptiveCpp build's first blocked `potrf` took
+  620 ms, and its first `Queue` 70 ms. Every other op's first call cost at most 25 ms more than its
+  later calls, and a second `Queue` cost nothing. Make one representative call before you time
+  anything or enter a latency-bound loop.
 
 ## What the operations compute
 
