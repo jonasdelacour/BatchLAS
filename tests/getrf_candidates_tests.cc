@@ -1086,7 +1086,7 @@ std::vector<int64_t> host_getf2_piv(const Lu<Scalar>& p, int b) {
 template <typename T>
 ::testing::AssertionResult honest_item(const PermLu<T>& pp, int b, bool live) {
     const Lu<T>& p = pp.lu;
-    const int64_t* ip = p.ip(b);
+    const int64_t* ip = p.piv.data() + std::size_t(b) * p.n;
     if (!live) {
         for (int k = 0; k < p.n; ++k)
             if (ip[k] != kPivPoison) return ::testing::AssertionFailure() << "masked item " << b << " slot " << k << " = " << ip[k];
