@@ -169,7 +169,8 @@ template <Transpose TR, class Scalar> struct tiers<routine::getrs<TR>, Scalar> {
 ///
 /// No argument is checked. A zero U(k, k) gives Inf / NaN, as LAPACK does (getrf's info reports
 /// it).
-/// - `tier::Blocked<NB>`: `ex` a WorkGroup<tier_info::wg_size, 32>; A n x n and B n x nrhs of
+/// - `tier::Blocked<NB, Alg>`: `ex` a WorkGroup<tier_info::wg_size, 32> (256, or W for
+///   `Alg = l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}); A n x n and B n x nrhs of
 ///   any size in global memory; `ws.local` >= buffer_size<routine::getrs<TR>, Tier, T>(n) bytes,
 ///   no global workspace.
 /// - `tier::upto<N>`: the first tier of `tiers_t<routine::getrs<TR>, T>` that admits N.

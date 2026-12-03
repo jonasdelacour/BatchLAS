@@ -8,6 +8,8 @@
 ///   - `l3::RegGeom<TM, TN, TK, TR, TC, UnrollK, Stages>`: the register-tiled tile geometry.
 ///   - `l3::cfg::RegTiled<T, TM, TN, TK, TR, TC, Stages, UnrollK, Ops>`: a geometry for scalar `T`
 ///     and an arithmetic policy; the `Cfg` every in-group operation takes.
+///   - `l3::cfg::ForWidth<T, W>`: the 32 x 32 x 8 preset with W in {32, 64, 128, 256} items, the
+///     `Alg` that sets a Blocked LAPACK tier's work-group size.
 ///   - `l3::smem_elems<Cfg>()`, `l3::smem_bytes<Cfg>()`: the local stage an operation takes at the
 ///     start of its workspace's local memory.
 ///
@@ -23,6 +25,15 @@
 #include <batchlas/device/arith.hh>
 #include <batchlas/device/core.hh>
 #include <batchlas/device/workspace.hh>
+
+namespace batchlas::device::detail {
+// (TR, TC) of the 32 x 32 x 8 tile with W items: 32 * 32 / (TR * TC) == W.
+template <int W> struct width_tile {
+    static_assert(W == 32 || W == 64 || W == 128 || W == 256, "l3::cfg::ForWidth: W is 32, 64, 128 or 256");
+    static constexpr int tc = W == 256 ? 2 : 4;
+    static constexpr int tr = 32 * 32 / (W * tc);
+};
+}  // namespace batchlas::device::detail
 
 namespace batchlas::device::l3 {
 
@@ -128,6 +139,19 @@ struct RegTiled : RegGeom<TM, TN, TK, TR, TC, UnrollK_, Stages_> {
     static_assert(Stages_ == 1 || Stages_ == 2, "l3::cfg::RegTiled: one or two local stages");
     static_assert(UnrollK_ >= 1, "l3::cfg::RegTiled: UnrollK >= 1");
 };
+
+/// @brief The 32 x 32 x 8 register-tiled configuration whose work-group has `W` items, W in
+/// {32, 64, 128, 256}: `RegTiled<Scalar, 32, 32, 8, TR, TC>` with (TR, TC) = (8, 4), (4, 4),
+/// (2, 4), (2, 2).
+///
+/// Name it as a Blocked tier's `Alg` (`tier::Blocked<NB, l3::cfg::ForWidth<T, W>>`) to run that
+/// tier on a `WorkGroup<W>`; `ForWidth<Scalar, 256>` is the default configuration itself. The
+/// local stage is the same for every W.
+/// @ingroup api_device_blas3
+/// @tparam Scalar the element type.
+/// @tparam W the work-group size, 32, 64, 128 or 256.
+template <class Scalar, int W>
+using ForWidth = RegTiled<Scalar, 32, 32, 8, ::batchlas::device::detail::width_tile<W>::tr, ::batchlas::device::detail::width_tile<W>::tc>;
 
 /// @brief `true` when `C` is a `RegTiled` configuration.
 /// @ingroup api_device_lowlevel

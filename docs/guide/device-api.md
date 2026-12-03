@@ -155,6 +155,16 @@ routine's tiers in the order `with_tier` tries them: by bound, smallest first, e
 that follows the tier it replaces (sygst's `Blocked<16>` after `Blocked<32>`). `ortho` and `ritz_values` have a `tier_info` but no tier list:
 name their tier yourself.
 
+**Work-group width.** A Blocked tier whose `Alg` is an `l3::cfg` preset runs on a
+`WorkGroup<Alg::threads>`. `l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}, is the 32 x 32 x 8
+preset with W items, so `tier::Blocked<32, l3::cfg::ForWidth<T, 64>>` runs `getrf` (or `syev`) on
+64-item work-groups. W = 256 is the default configuration itself, and `buffer_size` is the same at
+every W. The width is set this way for the LU family (`getrf`, `getrs`, `gesv`, `getri`, `inv`),
+the QR family (`geqrf`, `orgqr`, `ormqr`) and the `syev` chain (`sytrd`, `steqr`, `syev`).
+Name the tier in your own `List` (the default lists hold `Blocked<NB>` at 256). The other Blocked
+tiers have a fixed width ([limitations](#device-guide-known-limitations)). Reductions run in a
+different order at each W, so results at two widths differ by rounding.
+
 `with_tier<Routine, T, List = tiers_t<Routine, T>>(device_or_limits, n, f, name = Routine::name)`
 runs on the host. It calls `f(Tier{})` for the first tier of `List` that admits `n`, fits the
 device's local memory (`per_group` slices, less the launch scratch below) and maximum work-group
@@ -443,14 +453,16 @@ reads is 0.
 
 ### LU solve for any n: getrs_any_n.cc {#device-guide-example-getrs}
 
-`getrf` then `getrs` in one kernel, with off-diagonal pivots.
+`getrf` then `getrs` in one kernel, with off-diagonal pivots, on 256- and 64-item work-groups:
+the tier `Blocked<32, l3::cfg::ForWidth<T, kW>>` sets the width
+([work-group width](#device-guide-tiers)).
 
 \include device/getrs_any_n.cc
 
 ### Symmetric eigenproblem for any n: syev_any_n.cc {#device-guide-example-syev}
 
-`Cta<N>` runs one matrix per `SgpPartition<N>` (32 / N per work-group), `Blocked<32>` one per
-`WorkGroup<256>`.
+`Cta<N>` runs one matrix per `SgpPartition<N>` (32 / N per work-group),
+`Blocked<32, l3::cfg::ForWidth<T, kW>>` one per `WorkGroup<kW>`, here 256 and 64.
 
 \include device/syev_any_n.cc
 
@@ -489,6 +501,10 @@ Why each is missing: [migration status](../design/device-la.md#device-la-migrati
 ## Known limitations {#device-guide-known-limitations}
 
 - The tier-free routines do not check for 32-wide sub-groups ([requirements](#device-guide-device-requirements)).
+- These Blocked tiers run at a fixed work-group size of 256 that an `Alg` does not change
+  ([work-group width](#device-guide-tiers)): `potrf`, `potrs`, `posv`, `potri` (and its `trtri`,
+  `lauum`), `sytrf`, `sytrs`, `sysv`, `sygst`, `sy2sb`, `gebrd`, `gesvd`, `ormbr`, `stedc`, `stebz`,
+  `stein`, `bdsqr` and `bdsdc`. The sparse Blocked tiers run at 128.
 - Some headers deviate from the conventions (the `gebrd` Cta tier takes the `nd_item`;
   `iluk_factorize` takes its options before `ws`; `stebz` returns `m` through an `int&`): the
   [open debts](../design/device-la.md#device-la-open-debts) list them all.
