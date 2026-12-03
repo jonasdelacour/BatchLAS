@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+// Native batched GESV, the fused register-resident tier for order n <= 32, nrhs <= 4:
+// getrf_tiny.cc's elimination with the RHS carried in `D rB[NR]` alongside `D rA[N]`, so
+// forward substitution happens inside the elimination loop and back substitution follows
+// it in the same kernel. One launch, one read of A, no ipiv round trip.
+// evidence: docs/perf/lu.md#the-fused-gesv-tier
+//
+// EVERY INVARIANT OF getrf_tiny.cc STILL HOLDS and two extend to the RHS:
+//   1. The lane that wins column j's argmax is, after the relabel, the lane whose rowid
+//      IS j, so `act = (rowid > j)` is false for it: it writes neither rA[k] nor rB[k]
+//      while it is the source of every shuffle in that iteration.
+//   2. B is permuted by the SAME lazy relabel as A, at zero cost, so no laswp is needed.
+// The solution vector is NOT permuted -- x_i is the i-th unknown -- so the store writes
+// rX at row `rowid`, exactly as the factor store does.
+//
+// The kernel side only, included by the generated shards (gesv_tiny_shard.cc.in); the dispatch,
+// gesv_tiny.cc, sees the declaration in gesv_tiny.hh and none of this.
+
+#include <batchlas/backend_config.h>
+#include <src/ops/gesv/kernels/gesv_tiny.hh>
+#include <src/kernels/common/launch.hh>
+
+#include <src/ops/getrf/getrf_native.hh>
+#include <src/sycl/device_scalar.hh>
+#include <batchlas/device/lapack/getrf.hh>
+#include <src/kernels/common/tiny_device.hh>
+
+#include <src/queue.hh>
+#include <src/util/resident_capacity.hh>
+#include <batchlas/device/detail/kernel_attrs.hh>
+
+#include <batchlas/device/sg_partition.hh>
+#include <batchlas/device/lapack/gesv.hh>
+#include <batchlas/device/launch.hh>
+
+#include <complex>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace batchlas {
+
+// At namespace scope: a kernel name must not name an internal-linkage entity.
+template <typename Scalar, int N, int NR, int MinBlocks, bool Masked>
+class GesvTinyKernel;
+
+namespace ops::gesv {
+
+// A launch ABORT, not a slowdown, so it is encoded to fail at COMPILE time. NOW PROBED: worst
+// is cdouble N=16 NR=4 at 182 registers, frame 0, spill 0; every gesv tiny kernel is clean. The
+// 224 below is the HEADROOM a new instantiation may use before re-probing, not a measurement.
+// evidence: docs/perf/lu.md#lu-p2-the-register-bound-is-assumed-not-probed
+constexpr int kWorstRegsPerThread = 224;   // per SUB-PARTITION: 32 x 224 = 7,168 of 16,384
+// Probe: scripts/register_probe.sh out.log '' batchlas_extensions_gesv (a cta probe has no tiny kernel).
+static_assert(resident::sm89_fits(kWorstRegsPerThread, resident::kTinyWgSize),
+              "re-run scripts/register_probe.sh before raising the tiny work-group size");
+
+// A FUNCTOR so the launch bound can be spelled (refused on a lambda); see getrf_tiny.cc,
+// whose column bucket NC and local-memory pivot row this body shares. The published row
+// carries the pivot row of B after that of A, so forward substitution rides the same
+// barrier. evidence: docs/perf/lu.md#the-local-memory-broadcast
+// Masked: the batch mask folds into `live`, a template so the unmasked instance is the kernel as
+// it was (the runtime fold measured 1.4-2.3% on float n = 32 and complex<float> n = 16, batch 8192).
+template <typename D, int N, int NC, int NR, int Mpw, int MinBlocks, bool Slm, bool Masked>
+struct GesvTinyBody {
+    using R = device::real_t<D>;
+    using R4 = tiny_native::tiny_r4<R>;
+    static constexpr int kW = tiny_native::tiny_r4_width<D>();
+    static constexpr int kNCV = (NC + kW - 1) / kW;
+    static constexpr int kNRV = (NR + kW - 1) / kW;
+    static constexpr int kRowV = kNCV + kNRV;   // vectors per published row
+    D* ap;
+    D* bp;
+    int n;
+    int nrhs;
+    int batch;
+    std::ptrdiff_t ldap, ldbp, strap, strbp;
+    int* piv_ptr;
+    int32_t* info_ptr;
+    const std::uint8_t* mask;          // the batch mask, null when unmasked
+    sycl::local_accessor<R4, 1> slm;   // 2 parities x Mpw rows; one element when !Slm
+
+    // --- 6. back substitution, U x = y, on the relabelled rows: `row_lane` at lane i names the
+    // lane holding row i. A singular U is reported through `info` and LAPACK leaves X undefined;
+    // zero is chosen over the inf a bare divide would write, on a BRANCH, not a select, which
+    // would pay the divide on every step. evidence: docs/perf/lu.md#the-rhs-pad-column-cost
+    // A member, as posv_tiny.cc's load_rhs: an always_inline free op right after the elimination
+    // loop is spliced into that loop's exit block, which clang places ahead of the loop body.
+    template <class Px>
+    BATCHLAS_DEVICE_INLINE void back_substitute(const Px& px, const D (&rA)[NC], D (&rB)[NR], D (&rX)[NR], int rowid,
+                                             int row_lane) const {
+        using Ar = device::arith_t<device::arith::Fma, D>;
+BATCHLAS_UNROLL_FULL
+        for (int i = NC - 1; i >= 0; --i) {
+            if (i >= n) continue;
+            const auto il = static_cast<uint32_t>(px.bcast(row_lane, static_cast<uint32_t>(i)));
+            const auto sr = device::SafeRecip<D>::make(px.bcast(rA[i], il));
+BATCHLAS_UNROLL_FULL
+            for (int k = 0; k < NR; ++k) {
+                if (k >= nrhs) continue;   // kernel-uniform
+                const D xi = sr.apply(px.bcast(rB[k], il), Ar::zero());
+                // Lane `il` writes rX, never rB: it is this step's shuffle source and a
+                // self-update would race every read above it.
+                rX[k] = device::select(rowid == i, xi, rX[k]);
+                const D upd = Ar::sub(rB[k], Ar::mul(rA[i], xi));
+                rB[k] = device::select(rowid < i, upd, rB[k]);
+            }
+        }
+    }
+
+    BATCHLAS_REQD_SG_SIZE(32) BATCHLAS_LAUNCH_BOUNDS(resident::kTinyWgSize, MinBlocks)
+    void operator()(sycl::nd_item<1> it) const {
+        using Ar = device::arith_t<device::arith::Fma, D>;
+        constexpr int kMpw = Mpw;
+        const auto sg = it.get_sub_group();
+        const auto part = make_partition<N>(sg);
+        const auto px = device::wrap(part);
+        const int wg_id = static_cast<int>(it.get_group_linear_id());
+        const int lane = static_cast<int>(part.get_local_linear_id());
+        const int pidx = tiny_native::tiny_partition_id(sg, part);
+        const device::MatrixSlot ms = device::matrix_slot(wg_id, kMpw, pidx, batch);
+        const int prob_id = ms.b;
+
+        // CLAMP, DO NOT RETURN: tiny_device.hh's third invariant -- an
+        // early-exited lane still sits in the shuffle mask. A masked-off item is dead the
+        // same way (I2): it solves an identity pad and stores nothing.
+        bool live = ms.live;
+        if constexpr (Masked) live = live && mask[prob_id] != 0;
+        const int b = live ? prob_id : 0;
+        const D* const srcA = ap + static_cast<std::ptrdiff_t>(b) * strap;
+        const D* const srcB = bp + static_cast<std::ptrdiff_t>(b) * strbp;
+
+        D rA[NC];  // top level, never a parameter: tiny_device.hh invariant 1
+BATCHLAS_UNROLL_FULL
+        for (int c = 0; c < NC; ++c) {
+            rA[c] = tiny_native::tiny_load_pad_identity<D>(srcA, lane, c, n, ldap, live);
+        }
+
+        // The pad columns of the RHS are ZERO and never touched: every RHS loop below
+        // stops at nrhs, so no column nobody asked for can manufacture a NaN.
+        D rB[NR];
+        D rX[NR];
+BATCHLAS_UNROLL_FULL
+        for (int k = 0; k < NR; ++k) {
+            // A BRANCH, not a `?:` over a 16-byte aggregate: LLVM will not build
+            // a `select` of one, SROA then declines to promote the array and it
+            // leaves the register file. tiny_device.hh records the same rule.
+            D v = D{};
+            if (live && (lane < n) && (k < nrhs)) {
+                v = srcB[static_cast<std::ptrdiff_t>(lane) +
+                         static_cast<std::ptrdiff_t>(k) * ldbp];
+            }
+            rB[k] = v;
+            rX[k] = D{};
+        }
+
+        int rowid = lane;      // WHICH matrix row this lane currently owns
+        int my_piv = lane;     // lane j accumulates ipiv[j]
+        int row_lane = lane;   // lane j records WHICH lane ends up holding row j
+        int32_t linfo = 0;     // partition-uniform: from the broadcast pivot
+
+        // Full unroll needs the TU's raised -pragma-unroll-threshold; see getrf_tiny.cc.
+BATCHLAS_UNROLL_FULL
+        for (int j = 0; j < NC; ++j) {
+            // `continue`, NOT `break`: a break makes the trip count
+            // data-dependent, the unroll is declined and rA/rB leave the register
+            // file with zero spill and green tests.
+            // evidence: docs/perf/lu.md#the-register-probe-and-the-unroll-that-decides-it
+            if (j >= n) continue;
+
+            // --- 1. argmax over live rows, exactly getrf_tiny's: the `mag == mag`
+            // map is load-bearing, an unmapped NaN leaves lanes disagreeing.
+            const R mag = device::abs1<D>(rA[j]);
+            const bool cand = (rowid >= j) && (rowid < n);
+            const device::ArgMax<R> best = device::argmax_allreduce(
+                px, device::ArgMax<R>{device::detail::pivot_key(cand ? rowid : (rowid + N), lane), (cand && (mag == mag)) ? mag : R(-1)},
+                device::alg::TieLowest{}, device::None{}, 0, R(-1));
+            const int p = device::detail::pivot_key_order(best.index);
+            const uint32_t pl = device::detail::pivot_key_lane(best.index);
+
+            // THE INVERSE PERMUTATION, FOR FREE. The winner sets rowid = j below
+            // and no later step touches a rowid < j, so lane `pl` holds row j for
+            // the rest of the kernel. Back substitution needs exactly that map and
+            // would otherwise cost an N-step search with no other purpose.
+            if (lane == j) { my_piv = p; row_lane = static_cast<int>(pl); }
+
+            if (rowid == p) rowid = j;  // --- 2. lazy swap; no row moves lanes
+            else if (rowid == j) rowid = p;
+
+            // --- 3. publish the pivot row of [A | B], double-buffered by parity.
+            R4* sp = nullptr;
+            if constexpr (Slm) {
+                sp = &slm[((j & 1) * kMpw + pidx) * kRowV];
+                if (lane == static_cast<int>(pl)) {
+BATCHLAS_UNROLL_FULL
+                    for (int v = 0; v < kNCV; ++v) {
+                        if (v < j / kW) continue;
+                        sp[v] = BATCHLAS_TINY_R4_PACK(D, R, NC, rA, v);
+                    }
+BATCHLAS_UNROLL_FULL
+                    for (int v = 0; v < kNRV; ++v) {
+                        if (v * kW >= nrhs) continue;
+                        sp[kNCV + v] = BATCHLAS_TINY_R4_PACK(D, R, NR, rB, v);
+                    }
+                }
+                sycl::group_barrier(sg);
+            }
+
+            D piv;   // --- 4. ?GETF2: scale by the reciprocal, or divide (the sfmin arm)
+            if constexpr (Slm) {
+                piv = tiny_native::tiny_r4_get<D, R>(sp[j / kW], j % kW);
+            } else {
+                piv = px.bcast(rA[j], pl);
+            }
+            const auto sr = device::SafeRecip<D>::make(piv);
+            if (sr.zero && linfo == 0) linfo = static_cast<int32_t>(j + 1);   // EXACT zero, no epsilon
+            const bool act = (rowid > j);   // NEW rowid: the pivot row is excluded
+            if (act) rA[j] = sr.apply(rA[j], rA[j]);
+
+            // --- 5. rank-1 update and, THE FUSION, forward substitution: the same
+            // update applied to the RHS with the multiplier step 4 just produced, so
+            // L y = P b costs no launch, no reload and no barrier of its own.
+            if constexpr (Slm) {
+BATCHLAS_UNROLL_FULL
+                for (int v = 0; v < kNCV; ++v) {
+                    if (v < j / kW || v * kW >= n) continue;
+                    const R4 x = sp[v];
+BATCHLAS_UNROLL_FULL
+                    for (int e = 0; e < kW; ++e) {
+                        const int k = v * kW + e;
+                        if (k <= j || k >= NC || k >= n) continue;
+                        const D u = tiny_native::tiny_r4_get<D, R>(x, e);
+                        if (act) rA[k] = Ar::sub(rA[k], Ar::mul(rA[j], u));
+                    }
+                }
+BATCHLAS_UNROLL_FULL
+                for (int v = 0; v < kNRV; ++v) {
+                    if (v * kW >= nrhs) continue;
+                    const R4 x = sp[kNCV + v];
+BATCHLAS_UNROLL_FULL
+                    for (int e = 0; e < kW; ++e) {
+                        const int k = v * kW + e;
+                        if (k >= NR || k >= nrhs) continue;
+                        const D ub = tiny_native::tiny_r4_get<D, R>(x, e);
+                        if (act) rB[k] = Ar::sub(rB[k], Ar::mul(rA[j], ub));
+                    }
+                }
+            } else {
+                device::detail::ger_frag_bcast(px, rA[j], rA, pl, j + 1, n, act);
+                device::detail::ger_frag_bcast(px, rA[j], rB, pl, 0, nrhs, act);   // nrhs: kernel-uniform
+            }
+        }
+
+        back_substitute(px, rA, rB, rX, rowid, row_lane);   // --- 6.
+
+        if (live && lane < n) {  // not `rowid < n`: equivalent, loop-invariant
+            D* const dstA = ap + static_cast<std::ptrdiff_t>(b) * strap;
+            D* const dstB = bp + static_cast<std::ptrdiff_t>(b) * strbp;
+BATCHLAS_UNROLL_FULL
+            for (int k = 0; k < NC; ++k) {
+                if (k >= n) continue;
+                dstA[static_cast<std::ptrdiff_t>(rowid) +
+                     static_cast<std::ptrdiff_t>(k) * ldap] = rA[k];
+            }
+BATCHLAS_UNROLL_FULL
+            for (int k = 0; k < NR; ++k) {
+                if (k >= nrhs) continue;
+                dstB[static_cast<std::ptrdiff_t>(rowid) +
+                     static_cast<std::ptrdiff_t>(k) * ldbp] = rX[k];
+            }
+            // 1-BASED and GLOBAL, as LAPACK defines ipiv.
+            piv_ptr[static_cast<std::ptrdiff_t>(b) * n + lane] = my_piv + 1;
+        }
+        if (live && part.leader()) info_ptr[b] = linfo;
+    }
+};
+
+// The local-memory row is for the 32-bit types at N >= 16, where it was measured. A vendor-free
+// build keeps the sub-group broadcast: its opencl:cpu image of the float row kernels at N = 32 solves
+// wrongly (residual 2.0, odd items unwritten); the broadcast arm is right there at every NC and NR.
+// evidence: docs/design/vendor-independence.md#the-host-native-gate
+template <typename Scalar, int N>
+constexpr bool gesv_tiny_slm() {
+    return !BATCHLAS_HAS_HOST_NATIVE &&
+           (std::is_same_v<Scalar, float> || std::is_same_v<Scalar, std::complex<float>>) && N >= 16;
+}
+
+template <typename Scalar, int N, int NC, int NR, int MinBlocks, bool Masked>
+Event gesv_tiny_launch_b(Queue& ctx,
+                         Scalar* a_ptr, int lda, int stride_a,
+                         Scalar* b_ptr, int ldb, int stride_b,
+                         int n, int nrhs, int batch,
+                         int* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
+    // Re-typed HERE: std::complex's Annex-G operator* costs an isnan branch and a libcall.
+    using DM = sycl_device::DevMap<Scalar>;
+    using D = typename DM::type;
+    static_assert(sizeof(D) == sizeof(Scalar), "device scalar must be layout-compatible");
+    static_assert(tiny_native::tiny_n_is_legal(N), "the tiny ladder is {8, 16, 32}");
+    static_assert(NR == 1 || NR == 2 || NR == kGesvTinyMaxRhs, "the RHS ladder is {1, 2, 4}");
+    static_assert(NC <= N && NC % 2 == 0, "the column bucket is even and within the lanes");
+
+    constexpr int kMpw = resident::pack_matrices_per_wg(
+        /*bytes_per_matrix=*/1u, N, /*wg_slm_budget_bytes=*/~std::size_t(0),
+        resident::kTinyWgSize, resident::kTinyWgSize, /*max_pack=*/resident::kTinyWgSize / N);
+    static_assert(kMpw * N == resident::kTinyWgSize, "the tiny launch must fill its work-group exactly");
+    constexpr bool kSlm = gesv_tiny_slm<Scalar, N>();
+    using Body = GesvTinyBody<D, N, NC, NR, kMpw, MinBlocks, kSlm, Masked>;
+
+    const int num_wg = (batch + kMpw - 1) / kMpw;
+    const std::size_t slm_elems = kSlm ? std::size_t(2 * kMpw * Body::kRowV) : 1;
+
+    ctx->submit([&](sycl::handler& h) {
+        const Body body{
+            reinterpret_cast<D*>(a_ptr), reinterpret_cast<D*>(b_ptr), n, nrhs, batch,
+            static_cast<std::ptrdiff_t>(lda), static_cast<std::ptrdiff_t>(ldb),
+            static_cast<std::ptrdiff_t>(stride_a), static_cast<std::ptrdiff_t>(stride_b),
+            piv_ptr, info_ptr, mask,
+            sycl::local_accessor<typename Body::R4, 1>(sycl::range<1>(slm_elems), h)};
+        batchlas::impl::parallel_for<GesvTinyKernel<Scalar, N, NC * 8 + NR, MinBlocks, Masked>>(h,
+            sycl::nd_range<1>(sycl::range<1>(static_cast<std::size_t>(num_wg) *
+                                             static_cast<std::size_t>(resident::kTinyWgSize)),
+                              sycl::range<1>(static_cast<std::size_t>(resident::kTinyWgSize))),
+            body);
+    });
+    return ctx.get_event();
+}
+
+// The column bucket, coarser than getrf's: every NC here is paid three times (NR).
+template <typename Scalar, int N>
+constexpr bool gesv_nc_legal(int nc) {
+    if constexpr (!gesv_tiny_slm<Scalar, N>()) return nc == N;
+    return N == 16 ? (nc == 12 || nc == 16) : (nc == 20 || nc == 24 || nc == 28 || nc == 32);
+}
+inline int gesv_nc_of(int n, int N) {
+    if (N == 16) return n <= 12 ? 12 : 16;
+    if (N == 32) return n <= 20 ? 20 : tiny_native::tiny_col_bucket(n, 4);
+    return N;
+}
+
+// The launch bound per (type, N, NC, NR), each the argmin of a batch-32768 sweep over
+// {8, 12, 16}; float is flat within 2% except NR = 1 at NC >= 28.
+// evidence: docs/perf/lu.md#the-column-bucket
+template <typename Scalar, int N, int NC, int NR>
+constexpr int gesv_tiny_min_blocks() {
+    if constexpr (std::is_same_v<Scalar, float>) {
+        if constexpr (N == 32) return (NR == 1 && NC >= 28) ? 12 : 16;
+        return N == 16 ? 16 : 1;
+    } else if constexpr (std::is_same_v<Scalar, std::complex<float>>) {
+        if constexpr (N == 16) return (NC == 16 && NR == 4) ? 12 : 16;
+        if constexpr (N == 32) {
+            if constexpr (NC == 20) return NR == 1 ? 16 : 12;
+            if constexpr (NC == 24) return 12;
+            if constexpr (NC == 28) return NR == 2 ? 12 : 8;
+            return 8;
+        }
+        return 1;
+    } else {
+        return 1;
+    }
+}
+
+template <typename Scalar, int N, int NC, int NR>
+Event gesv_tiny_launch_nc(Queue& ctx, Scalar* a_ptr, int lda, int stride_a, Scalar* b_ptr, int ldb,
+                          int stride_b, int n, int nrhs, int batch, int* piv_ptr,
+                          int32_t* info_ptr, const std::uint8_t* mask) {
+    constexpr int kMinBlocks = gesv_tiny_min_blocks<Scalar, N, NC, NR>();
+    if (mask != nullptr)
+        return gesv_tiny_launch_b<Scalar, N, NC, NR, kMinBlocks, true>(ctx, a_ptr, lda, stride_a, b_ptr, ldb, stride_b,
+                                                                       n, nrhs, batch, piv_ptr, info_ptr, mask);
+    return gesv_tiny_launch_b<Scalar, N, NC, NR, kMinBlocks, false>(ctx, a_ptr, lda, stride_a, b_ptr, ldb, stride_b, n,
+                                                                    nrhs, batch, piv_ptr, info_ptr, mask);
+}
+
+template <typename T, int N, int NR>
+Event gesv_tiny_launch(Queue& ctx,
+                       T* a_ptr, int lda, int stride_a,
+                       T* b_ptr, int ldb, int stride_b,
+                       int n, int nrhs, int batch,
+                       int* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
+    switch (gesv_nc_of(n, N)) {
+#define BATCHLAS_GESV_TINY_NC(NCC)                                                           \
+        case NCC:                                                                            \
+            if constexpr (NCC <= N && gesv_nc_legal<T, N>(NCC)) {                            \
+                return gesv_tiny_launch_nc<T, N, NCC, NR>(ctx, a_ptr, lda, stride_a, b_ptr,  \
+                                                          ldb, stride_b, n, nrhs, batch,     \
+                                                          piv_ptr, info_ptr, mask);          \
+            }                                                                                \
+            break;
+        BATCHLAS_GESV_TINY_NC(8) BATCHLAS_GESV_TINY_NC(12) BATCHLAS_GESV_TINY_NC(16)
+        BATCHLAS_GESV_TINY_NC(20) BATCHLAS_GESV_TINY_NC(24) BATCHLAS_GESV_TINY_NC(28)
+        BATCHLAS_GESV_TINY_NC(32)
+#undef BATCHLAS_GESV_TINY_NC
+        default:
+            break;
+    }
+    return gesv_tiny_launch_nc<T, N, N, NR>(ctx, a_ptr, lda, stride_a, b_ptr, ldb, stride_b,
+                                            n, nrhs, batch, piv_ptr, info_ptr, mask);
+}
+
+}  // namespace ops::gesv
+}  // namespace batchlas
+
+// One <T, N, NR> row of the shards: what gesv_tiny.cc's BATCHLAS_GESV_TINY_ARM names. A row
+// above the type's ceiling would be a kernel nothing launches.
+#define BATCHLAS_GESV_TINY_ROW(T, NN, RR)                                                       \
+    static_assert(tiny_cap<T>() >= (NN), "gesv_tiny: a shard row above the type's ceiling"); \
+    template Event gesv_tiny_launch<T, NN, RR>(Queue&, T*, int, int, T*, int, int, int, int, int, \
+                                               int*, int32_t*, const std::uint8_t*);

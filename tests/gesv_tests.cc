@@ -200,7 +200,7 @@ TYPED_TEST_SUITE(GesvTest, GesvTestTypes);
 
 // G1. The residual over the whole order ladder including the padded buckets (9, 17,
 // 24) and every instantiated nrhs, on items 0 AND batch-1.
-// ARMED BREAK (R9): in gesv_tiny.cc step 6 change `tiny_select(rowid < i, upd, rB[k])`
+// ARMED BREAK (R9): in gesv_tiny_kernel.hh step 6 change `tiny_select(rowid < i, upd, rB[k])`
 // to `rowid < i - 1`. EXPECTED RED at every n >= 2, residual of order 1 rather than
 // n*eps, with G2 still GREEN -- which is the point of having both.
 // ARMED BREAK (R9): skip the store of B's pivot row into the local row (step 3).
@@ -229,7 +229,7 @@ TYPED_TEST(GesvTest, TinySolveResidualMatchesHostReference) {
 
 // G2. THE CONTRACT gesv_native.hh states: gesv leaves behind exactly what getrf
 // would, bit-for-bit, because both run the same recurrence in the same order.
-// ARMED BREAK (R9): in gesv_tiny.cc step 5 drop the `if (act)` guard so the pivot
+// ARMED BREAK (R9): in gesv_tiny_kernel.hh step 5 drop the `if (act)` guard so the pivot
 // lane updates its own RHS. EXPECTED: G1 RED, THIS test GREEN -- the pair is what
 // pins down which half broke.
 TYPED_TEST(GesvTest, TinyFactorAndPivotsAreBitIdenticalToGetrf) {
@@ -263,7 +263,7 @@ TYPED_TEST(GesvTest, TinyFactorAndPivotsAreBitIdenticalToGetrf) {
 
 // G3. `info` on an exactly singular U, and the rule that X stays FINITE: LAPACK
 // leaves X undefined when info > 0, and this tier writes zeros rather than infinities.
-// ARMED BREAK (R9): in gesv_tiny.cc step 6 replace `tiny_select(zero, D{}, ...)` with
+// ARMED BREAK (R9): in gesv_tiny_kernel.hh step 6 replace `tiny_select(zero, D{}, ...)` with
 // the bare division. EXPECTED: finiteness RED, info GREEN.
 TYPED_TEST(GesvTest, TinyInfoReportsExactSingularityAndLeavesXFinite) {
     using T = typename TestFixture::T;
@@ -284,7 +284,7 @@ TYPED_TEST(GesvTest, TinyInfoReportsExactSingularityAndLeavesXFinite) {
 
 // G4. The ld pad, the stride pad and the nrhs pad: `ld = n + 5` with a stride that is
 // not ld*cols means an off-by-one in either store lands in a poisoned cell.
-// ARMED BREAK (R9): in gesv_tiny.cc's store change the RHS loop's `if (k >= nrhs)` to
+// ARMED BREAK (R9): in gesv_tiny_kernel.hh's store change the RHS loop's `if (k >= nrhs)` to
 // `if (k >= NR)`. EXPECTED RED at nrhs = 3 (it runs in the NR = 4 instantiation) and
 // GREEN at 1 and 4, which is why the nrhs = 3 row must be present.
 TYPED_TEST(GesvTest, TinyWritesNothingOutsideItsOwnExtents) {

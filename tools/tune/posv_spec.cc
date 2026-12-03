@@ -98,6 +98,9 @@ public:
             "include/batchlas/device/detail/sg_partition/sg_partition.hh",
             // family: tiny
             "src/ops/posv/kernels/posv_tiny.cc",
+            "src/ops/posv/kernels/posv_tiny.hh",
+            "src/ops/posv/kernels/posv_tiny_kernel.hh",
+            "src/ops/posv/kernels/posv_tiny_shard.cc.in",
             "src/ops/posv/posv_native.hh",
             // family: cta
             "src/ops/getrs/kernels/getrs_fused.cc",

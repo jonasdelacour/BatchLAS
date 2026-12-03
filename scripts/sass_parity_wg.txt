@@ -5,7 +5,7 @@
 
 # src/ops/potrf/kernels/potrf_tiny.cc potrf_tiny_launch: per_wg * N == kTinyWgSize
 64  ^batchlas::PotrfTinyKernel<
-# src/ops/posv/kernels/posv_tiny.cc posv_tiny_launch_b: sycl::range<1>(kTinyWg)
+# src/ops/posv/kernels/posv_tiny_kernel.hh posv_tiny_launch_b: sycl::range<1>(kTinyWg)
 64  ^batchlas::PosvTinyKernel<
 # src/ops/syev/sytrd/latrd_lower_panel.cc: sycl::range<1>(wg), wg = the WG template argument
 \1  ::LatrdLowerPanelKernel(?:Legacy|Grid)?<[^,]+, (\d+), (?:true|false)>$
@@ -48,7 +48,7 @@
 # 256 on every CUDA device (MAX_WORK_GROUP_SIZE 1024). LuLaswpKernel is a sycl::range launch: no row.
 256 ::LuLaswp(?:Right)?GatherKernel<
 
-# src/ops/gesv/kernels/gesv_tiny.cc gesv_tiny_launch_b: sycl::range<1>(kTinyWg)
+# src/ops/gesv/kernels/gesv_tiny_kernel.hh gesv_tiny_launch_b: sycl::range<1>(kTinyWg)
 64  ^batchlas::GesvTinyKernel<
 # src/ops/getrs/kernels/getrs_native.cc getrs_perm_gather_launch: wg = min(max_wg, 256), 256 on CUDA
 256  ::GetrsPermGatherKernel<

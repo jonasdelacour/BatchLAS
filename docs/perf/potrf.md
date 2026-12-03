@@ -474,7 +474,7 @@ shuffle transpose costs \f$N(N-1)/2\f$ shuffles (496 at \f$N = 32\f$), so it goe
 
 ## The fused posv tier {#the-fused-posv-tier}
 
-`src/ops/posv/kernels/posv_tiny.cc`: one launch for \f$AX = B\f$, Hermitian positive-definite \f$A\f$, `n <= 32` (16 for
+`src/ops/posv/kernels/posv_tiny_kernel.hh`: one launch for \f$AX = B\f$, Hermitian positive-definite \f$A\f$, `n <= 32` (16 for
 cdouble), `nrhs <= 4`. It runs `potrf_tiny`'s recurrence, then both solves with `L` in registers; zero barriers apart from
 the sub-group ones above. `can_run` drops it at `nrhs > 4`; those rows run `cta`.
 
@@ -487,7 +487,7 @@ Measure a flip against the arm it replaces: against a vendor-pinned composition 
 
 ### posv tiny-tier register bound: assumed, then measured {#the-posv-tiny-tier-is-not-register-resident-for-cdouble}
 
-`posv_tiny.cc` declares `kWorstRegsPerThread = 255`, the ISA ceiling. Two instantiations on the default Auto path are
+`posv_tiny_kernel.hh` declares `kWorstRegsPerThread = 255`, the ISA ceiling. Two instantiations on the default Auto path are
 not register-resident: `PosvTinyKernel<complex<double>, 16, 4>` (255 registers, 96 B frame, 184 B spill) and
 `<complex<float>, 32, 4>` (149, 256 B frame); NR = 1 for cdouble is clean at 246. It is not a launch abort, only spill
 traffic. Owed: why NR = 4 costs so much more, and whether the spill matters end to end (never timed at these shapes).

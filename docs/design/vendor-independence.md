@@ -106,7 +106,7 @@ covers its `can_run` and the alpha == 0 mask refusal in `trsm.cc`. getrf, getri,
 are the same case: their gates read `(B != NETLIB || kHostNative) && natives_run_on(d)`, which keeps
 ROCm's native routes. Their pivot format is safe on that host because a vendor-free NETLIB has no
 LAPACKE: native getrf writes every pivot, so all of them are 1-based int32 packed. gesv's tiny
-tier keeps its sub-group broadcast in a vendor-free build (`gesv_tiny_slm` in `gesv_tiny.cc`): the
+tier keeps its sub-group broadcast in a vendor-free build (`gesv_tiny_slm` in `gesv_tiny_kernel.hh`): the
 opencl:cpu image of its local-memory pivot row solves float N = 32 wrongly (residual 2.0, odd items
 never written), while the broadcast arm is right at every column bucket and RHS width. The
 `GesvTest` n = 31, 32 float rows on opencl:cpu fail without it. geqrf, orgqr and ormqr are the

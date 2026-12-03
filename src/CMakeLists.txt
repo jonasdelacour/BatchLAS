@@ -85,8 +85,6 @@ set_target_properties(
 if(NOT BATCHLAS_SYCL_IMPL_ACPP)
     set_source_files_properties(
         ${CMAKE_CURRENT_SOURCE_DIR}/ops/getrf/kernels/getrf_tiny.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/ops/gesv/kernels/gesv_tiny.cc
-        ${CMAKE_CURRENT_SOURCE_DIR}/ops/posv/kernels/posv_tiny.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/ops/trsm/kernels/trsm_sg_left.cc
         # complex<float> 8x8 tile MACs of the triangular kernels (herk/her2k, complex syrk/syr2k)
         ${CMAKE_CURRENT_SOURCE_DIR}/ops/syrk/syrk.cc
@@ -94,6 +92,9 @@ if(NOT BATCHLAS_SYCL_IMPL_ACPP)
         ${CMAKE_CURRENT_SOURCE_DIR}/ops/herk/herk.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/ops/her2k/her2k.cc
         PROPERTIES COMPILE_OPTIONS "-mllvm;-pragma-unroll-threshold=262144")
+    # posv and gesv: every TU but the dispatch is a generated tiny-kernel shard (src/ops/CMakeLists.txt).
+    target_compile_options(batchlas_extensions_posv_obj PRIVATE "SHELL:-mllvm -pragma-unroll-threshold=262144")
+    target_compile_options(batchlas_extensions_gesv_obj PRIVATE "SHELL:-mllvm -pragma-unroll-threshold=262144")
     # The register-tiled gemm body calls its stage lambdas through gemm-components_v2.hh's kloop, so
     # SemaSYCL force-inlines the whole body at stage 1; the tuned kernel kept it inlinehint (it called
     # a local lambda directly). Off for the reg shards keeps their SASS. evidence: potri_cta.cc

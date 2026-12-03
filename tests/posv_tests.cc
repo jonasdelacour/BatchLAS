@@ -231,7 +231,7 @@ TYPED_TEST_SUITE(PosvTest, PosvTestTypes);
 // P1. The residual, both triangles, the whole order ladder including the padded
 // buckets, every instantiated nrhs, items 0 AND batch-1.
 //
-// ARMED BREAK (R9): in posv_tiny.cc step 3, bound the transpose-read loop by
+// ARMED BREAK (R9): in posv_tiny_kernel.hh step 3, bound the transpose-read loop by
 // `c >= i - 1` instead of `c >= i`, dropping the last column of the backward
 // update. EXPECTED: RED at every n >= 2 with a residual of order 1, and P2 (the
 // factor comparison) GREEN -- which localises the break to the solve.
@@ -259,9 +259,9 @@ TYPED_TEST(PosvTest, TinySolveResidualMatchesHostReference) {
 }
 
 // P2. The factor posv leaves behind must be bit-for-bit what potrf leaves behind:
-// posv_tiny.cc's step 1 is a verbatim copy of potrf_tiny.cc's recurrence, so any
+// posv_tiny_kernel.hh's step 1 is a verbatim copy of potrf_tiny.cc's recurrence, so any
 // difference means one of them reordered the arithmetic.
-// ARMED BREAK (R9): in posv_tiny.cc step 1 change `rinv = R(1) / dkk` to
+// ARMED BREAK (R9): in posv_tiny_kernel.hh step 1 change `rinv = R(1) / dkk` to
 // `sycl::rsqrt(akk)`. EXPECTED: RED here (the factors differ in the last bits) while
 // P1 stays GREEN, because rsqrt.approx is still accurate enough for the residual
 // bound -- which is exactly why the bit-exact comparison has to exist.

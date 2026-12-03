@@ -134,7 +134,7 @@ re-run to confirm.
 Open, performance only. `intel::max_work_group_size(1, 1, N)` in the macro
 (`include/batchlas/device/detail/kernel_attrs.hh:18-19`) lowers to no `.maxntid` on NVPTX with the `/opt/dpcpp-cuda`
 DPC++, and `.minnctapersm` alone is dropped, so register counts are uncapped. Still affected:
-`getrf_tiny.cc:89`, `gesv_tiny.cc:99`, `posv_tiny.cc:94`. Every gemm functor that uses the macro
+`getrf_tiny.cc:89`, `gesv_tiny_kernel.hh:113`, `posv_tiny_kernel.hh:96`. Every gemm functor that uses the macro
 also declares `reqd_work_group_size` (`.reqntid`;
 [gemm.md](../perf/gemm.md#gemm-wp-q-the-launch-bound-was-ignored)). The intel/llvm build on the
 2x4090 box behaves the other way round; the configure probe `BATCHLAS_NVPTX_REQD_WG_OK`

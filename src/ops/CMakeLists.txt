@@ -188,11 +188,74 @@ set(EXTENSIONS_LATRD_SOURCES
 # Both are clusters of their own: every device helper they use (tiny_device.hh, lu_cabs1,
 # potrf/getrf device headers) is an inline template, and neither calls a SYCL_EXTERNAL.
 # evidence: docs/developer/agent-guide.md section 7 (Build Performance)
+#
+# Within each library the kernels are generated shard TUs, as gemm's: posv_tiny.cc and
+# gesv_tiny.cc only dispatch, and each shard "name|<type>:<N>:<NR> ..." instantiates those
+# <T, N, NR> rows of <op>_tiny_kernel.hh. One TU was the long pole of a cold build (acpp: posv
+# 530 s, gesv 396 s); shards compile in parallel and are separate device modules at link.
+# Every row is in exactly one shard: a missing or repeated row fails here, and a row above
+# tiny_cap fails the ROW macro's static_assert.
+set(BATCHLAS_POSV_TINY_SHARDS
+    "s8_16|float:8:1 float:8:2 float:8:4 float:16:1 float:16:2 float:16:4"
+    "s32_1|float:32:1" "s32_2|float:32:2" "s32_4|float:32:4"
+    "d|double:8:1 double:8:2 double:8:4 double:16:1 double:16:2 double:16:4"
+    "d32|double:32:1 double:32:2 double:32:4"
+    "c8_16|cfloat:8:1 cfloat:8:2 cfloat:8:4 cfloat:16:1 cfloat:16:2 cfloat:16:4"
+    "c32_1|cfloat:32:1" "c32_2|cfloat:32:2" "c32_4|cfloat:32:4"
+    "z|cdouble:8:1 cdouble:8:2 cdouble:8:4 cdouble:16:1 cdouble:16:2 cdouble:16:4"
+)
+set(BATCHLAS_GESV_TINY_SHARDS ${BATCHLAS_POSV_TINY_SHARDS})
+
+function(batchlas_tiny_shards op out_var)
+    string(TOUPPER "${op}" _op_uc)
+    set(_seen "")
+    set(_sources "")
+    foreach(_shard IN LISTS ARGN)
+        string(REPLACE "|" ";" _parts "${_shard}")
+        list(GET _parts 0 _name)
+        list(GET _parts 1 _rows)
+        string(REPLACE " " ";" _rows "${_rows}")
+        set(BATCHLAS_TINY_SHARD_LINES "")
+        foreach(_row IN LISTS _rows)
+            if(NOT _row MATCHES "^(float|double|cfloat|cdouble):(8|16|32):(1|2|4)$" OR _row IN_LIST _seen)
+                message(FATAL_ERROR "BATCHLAS_${_op_uc}_TINY_SHARDS: bad or repeated row '${_row}' in shard ${_name}")
+            endif()
+            list(APPEND _seen "${_row}")
+            set(_t "${CMAKE_MATCH_1}")
+            if(_t STREQUAL "cfloat")
+                set(_t "std::complex<float>")
+            elseif(_t STREQUAL "cdouble")
+                set(_t "std::complex<double>")
+            endif()
+            string(APPEND BATCHLAS_TINY_SHARD_LINES
+                   "BATCHLAS_${_op_uc}_TINY_ROW(${_t}, ${CMAKE_MATCH_2}, ${CMAKE_MATCH_3})\n")
+        endforeach()
+        set(_out "${PROJECT_BINARY_DIR}/generated/${op}/${op}_tiny_${_name}.cc")
+        configure_file(${op}/kernels/${op}_tiny_shard.cc.in "${_out}" @ONLY)
+        list(APPEND _sources "${_out}")
+    endforeach()
+    # The rows the dispatch names: tiny_cap is 16 for complex<double>, 32 otherwise.
+    foreach(_t float double cfloat cdouble)
+        foreach(_n 8 16 32)
+            foreach(_r 1 2 4)
+                if(NOT (_t STREQUAL "cdouble" AND _n EQUAL 32) AND NOT "${_t}:${_n}:${_r}" IN_LIST _seen)
+                    message(FATAL_ERROR "BATCHLAS_${_op_uc}_TINY_SHARDS: row ${_t}:${_n}:${_r} is in no shard")
+                endif()
+            endforeach()
+        endforeach()
+    endforeach()
+    set(${out_var} "${_sources}" PARENT_SCOPE)
+endfunction()
+
+batchlas_tiny_shards(posv _posv_tiny_shard_sources ${BATCHLAS_POSV_TINY_SHARDS})
+batchlas_tiny_shards(gesv _gesv_tiny_shard_sources ${BATCHLAS_GESV_TINY_SHARDS})
 set(EXTENSIONS_POSV_SOURCES
     posv/kernels/posv_tiny.cc
+    ${_posv_tiny_shard_sources}
 )
 set(EXTENSIONS_GESV_SOURCES
     gesv/kernels/gesv_tiny.cc
+    ${_gesv_tiny_shard_sources}
 )
 
 set(EXTENSIONS_SYTRD_SOURCES

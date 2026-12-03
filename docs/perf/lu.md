@@ -28,7 +28,7 @@ The common native term is `B != Backend::NETLIB && d.is_gpu && d.has_sg32`, a ho
 | `getrs` | `vendor` | cuBLAS, rocSOLVER, LAPACKE | `d.has_vendor`, homogeneous A and B |
 | `getri` | `blocked` | `getri_blocked.cc`, P into C, two public `trsm`, no workspace | the native term |
 | `getri` | `vendor` | cuBLAS, rocSOLVER, LAPACKE | `factorization_vendor_available<B>`, homogeneous |
-| `gesv` | `tiny` | `gesv_tiny.cc`, fused factor and solve | `n <= gesv_tiny_max_n<T>()` (32; cdouble 16), `nrhs <= 4`, `max_wg >= 64` |
+| `gesv` | `tiny` | `gesv_tiny_kernel.hh`, fused factor and solve | `n <= gesv_tiny_max_n<T>()` (32; cdouble 16), `nrhs <= 4`, `max_wg >= 64` |
 | `gesv` | `blocked` | public `getrf` then public `getrs` | homogeneous A and B |
 
 Capacities are asked of the runtime local-memory budget. On this box `can_run(cta)` admits **77 / 54 / 54 / 38** (float / double / cfloat / cdouble), occupancy-scaled from 155 / 109 / 109 / 77 ([occupancy rule](#lu-the-occupancy-rule)). `getrf` uses `nb = 32`.
@@ -348,13 +348,13 @@ Faster at 153 of 156 cells; the three losses are double \f$n = 32\f$. The ratio 
 
 ## The fused gesv tier
 
-`gesv_tiny.cc`: one launch for \f$AX = B\f$ at \f$n \le 32\f$ (cdouble 16), \f$\mathit{nrhs} \le 4\f$. `getrf_tiny`'s elimination carries `D rB[NR]` with forward substitution fused and back substitution in the same kernel; B is permuted for free by the lazy relabel. No batched vendor gesv exists on any backend, so `GesvChoice` has no vendor family.
+`gesv_tiny_kernel.hh`: one launch for \f$AX = B\f$ at \f$n \le 32\f$ (cdouble 16), \f$\mathit{nrhs} \le 4\f$. `getrf_tiny`'s elimination carries `D rB[NR]` with forward substitution fused and back substitution in the same kernel; B is permuted for free by the lazy relabel. No batched vendor gesv exists on any backend, so `GesvChoice` has no vendor family.
 
 Window, `t_blocked / t_tiny` (the arm it replaced), `benchmarks/results/p2_gesv_{float4,cfloat4}.csv` and the column-bucket pass: float clears 1.11 at every \f$n = 4 \dots 32\f$ (weakest 1.15, \f$n = 17\f$ \f$\mathit{nrhs} = 1\f$ b32768); \f$n = 33\f$ is the tier ceiling, the one edge with no measured loser. cfloat \f$n = 16\f$ reads 1.83-2.85; \f$n = 17 \dots 32\f$ reads 0.97-1.19 even with the column bucket, so cfloat stops at 16. fp64 has no contiguous winning band (double \f$n = 8\f$: 1.55 at nrhs 1, 0.87 at nrhs 4).
 
 ### LU: the gesv register bound {#lu-p2-the-register-bound-is-assumed-not-probed}
 
-`kWorstRegsPerThread = 224` in `gesv_tiny.cc` is headroom; the probe (`scripts/register_probe.sh out.log '' batchlas_extensions_gesv`, not the `_cta` library) reads worst 182 (cdouble N=16 NR=4), frame 0. `posv_tiny` is owned by [potrf.md](potrf.md). A non-zero frame shows as a slowdown, never a wrong answer.
+`kWorstRegsPerThread = 224` in `gesv_tiny_kernel.hh` is headroom; the probe (`scripts/register_probe.sh out.log '' batchlas_extensions_gesv`, not the `_cta` library) reads worst 182 (cdouble N=16 NR=4), frame 0. `posv_tiny` is owned by [potrf.md](potrf.md). A non-zero frame shows as a slowdown, never a wrong answer.
 
 ## The right-hand gather
 

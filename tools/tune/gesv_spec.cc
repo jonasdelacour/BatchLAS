@@ -111,6 +111,9 @@ public:
             "include/batchlas/util/group-collectives.hh",
             // family: tiny
             "src/ops/gesv/kernels/gesv_tiny.cc",
+            "src/ops/gesv/kernels/gesv_tiny.hh",
+            "src/ops/gesv/kernels/gesv_tiny_kernel.hh",
+            "src/ops/gesv/kernels/gesv_tiny_shard.cc.in",
             // common
             "src/ops/gesv/gesv_native.hh",
             "src/ops/gesv/choice.hh",
