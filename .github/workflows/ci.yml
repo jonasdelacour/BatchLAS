@@ -575,15 +575,18 @@ jobs:
           cmake --build build/consumer-flags --verbose 2>&1 | tee build/consumer-flags/build.log
           check_line build/consumer-flags/build.log
           test -x build/consumer-flags/hello_batched_gemm
-          # pkg-config: the .pc names no -std.
+          # pkg-config: the .pc names no -std. Compile and link apart, as CMake does: one
+          # compile-and-link acpp call needs clang-linker-wrapper, which the apt LLVM 20 lacks.
           export PKG_CONFIG_PATH="$RUNNER_TEMP/batchlas-prefix/lib/pkgconfig"
           cxx=$(pkg-config --variable=cxx batchlas)
           # shellcheck disable=SC2046
-          echo "$cxx -std=c++23 examples/consumer/main.cc $(pkg-config --cflags --libs batchlas) -o build/hello_pc" \
+          echo "$cxx -std=c++23 -c examples/consumer/main.cc $(pkg-config --cflags batchlas) -o build/hello_pc.o" \
             | tee build/pkgconfig.log
           # shellcheck disable=SC2046
-          "$cxx" -std=c++23 examples/consumer/main.cc $(pkg-config --cflags --libs batchlas) -o build/hello_pc \
+          "$cxx" -std=c++23 -c examples/consumer/main.cc $(pkg-config --cflags batchlas) -o build/hello_pc.o \
             2>&1 | tee -a build/pkgconfig.log
+          # shellcheck disable=SC2046
+          "$cxx" build/hello_pc.o $(pkg-config --libs batchlas) -o build/hello_pc 2>&1 | tee -a build/pkgconfig.log
           check_line build/pkgconfig.log
           test -x build/hello_pc
 
