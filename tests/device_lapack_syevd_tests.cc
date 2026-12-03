@@ -30,6 +30,8 @@
 //                                                    GradedHermitianRunsAtN512 fp64), residual
 //   stedc scales by the product with 2^-ilogb     -> SubnormalScaledTridiagonal (fp32 bits; fp64
 //                                                    an illegal address)
+//   stedc's sort_rank without the NaN order       -> NonFiniteInputReportsWithoutFaulting (an
+//                                                    illegal address)
 #include <gtest/gtest.h>
 #include <tests/test_utils.hh>
 
