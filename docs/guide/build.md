@@ -148,6 +148,27 @@ Configure needs only the compiler (`-DCMAKE_CXX_COMPILER=<dpcpp>/bin/clang++`, `
 - A self-built `intel/llvm --cuda` has no CPU adapter: outside oneAPI the tree is GPU-only
   (`No SYCL CPU device detected`).
 
+### AdaptiveCpp multipass CUDA by hand {#guide_build_acpp_multipass}
+
+No preset covers `--acpp-targets=cuda:sm_XX` (the `acpp` preset is `generic` and names one machine's
+install). The vendor-free library for an RTX 4090, installed stripped:
+
+```bash
+cmake -S . -B build-acpp-cuda -G Ninja \
+  -DCMAKE_CXX_COMPILER=/opt/adaptivecpp/bin/acpp -DBATCHLAS_SYCL_IMPL=ACPP \
+  -DBATCHLAS_ACPP_TARGETS=cuda:sm_89 -DBATCHLAS_ACPP_CUDA_PATH=/usr/local/cuda-12.9 \
+  -DBATCHLAS_ENABLE_VENDOR_BLAS=OFF -DCMAKE_BUILD_TYPE=Release \
+  -DBATCHLAS_BUILD_TESTS=OFF -DBATCHLAS_BUILD_BENCHMARKS=OFF
+cmake --build build-acpp-cuda --target batchlas_components -j8
+cmake --install build-acpp-cuda --prefix <prefix> --strip
+```
+
+- `BATCHLAS_ACPP_CUDA_PATH` must be a CUDA 12.x toolkit (13.x is a configure error); empty takes
+  acpp's `default-cuda-path`. Configure prints `AdaptiveCpp multipass CUDA sm_89: toolkit ...`;
+  a line `Using AdaptiveCpp targets: generic` instead means the target did not take.
+- The toolkit path stays in BatchLAS's own build. Consumers configure with the same `acpp` and
+  `-DCMAKE_PREFIX_PATH=<prefix>`; their acpp picks its own toolkit.
+
 ## macOS: Apple GPU through AdaptiveCpp Metal
 
 Kernels compile to generic SSCP IR and are JIT-translated to Metal at first launch (design and
@@ -231,6 +252,8 @@ Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](
 
 - **The install is AOT-pinned to the GPU it was built for.** On another generation it fails with
   `No kernel named ... was found`; rebuild with `-DBATCHLAS_NVIDIA_ARCH=sm_XX`.
+- **`cmake --install --strip` drops the debug symbols.** A `Release` install is otherwise several
+  hundred MB, most of it the embedded device images' symbols.
 - **`cmake --install` never removes files.** A leftover `blas/`, `util/` or `internal/` in
   `<prefix>/include` shadows current headers; under a shared prefix those names may belong to
   another package.

@@ -25,6 +25,18 @@ short hexadecimal ids are commits of the 1.0 release branch.
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
 
+### Changed {#changelog-unreleased-changed}
+
+- The installed package no longer sets a C++ standard: `batchlas.pc` drops `-std=c++20` and
+  `BatchLAS::batchlas` drops its `cxx_std_20` compile feature, so a project that passes `-std=c++23`
+  itself builds with AdaptiveCpp (which rejects two `-std` flags). Name C++20 or later yourself;
+  `find_package(BatchLAS)` fails on a `CMAKE_CXX_STANDARD` below 20.
+- An AdaptiveCpp `cuda:sm_XX` install no longer exports `--acpp-cuda-path` in
+  `BatchLAS_SYCL_COMPILE_OPTIONS` or `batchlas.pc`: the consumer's acpp picks its CUDA toolkit.
+- Quieter configure: a vendor-free build prints `Vendor BLAS: OFF` instead of `Found cuBLAS` and
+  `Found LAPACKE`, and a consumer on another clang >= 16 gets one status line instead of the
+  compiler-mismatch warning.
+
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 
 First release. Everything below is new relative to "no release"; the groups say what a user of a
