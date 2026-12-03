@@ -55,6 +55,10 @@ against BatchLAS").
 - **gemm shards.** gemm's reg and wide config rows are generated shard TUs (`BATCHLAS_GEMM_SHARDS`,
   `gemm_shard.cc.in` in `src/ops/CMakeLists.txt`); a `static_assert` in `gemm_kernels.cc` fails on a
   row with no shard. A `gemm_kernels.cc` edit went 1024 s -> 213 s, a sycl relink 763 s -> 194 s.
+- **posv/gesv tiny shards.** Each tiny tier's `<T, N, NR>` rows are generated shard TUs
+  (`BATCHLAS_POSV_TINY_SHARDS`, `<op>_tiny_shard.cc.in`), one per `<T, N>` band; the dispatch TU sees
+  only the launch declaration. acpp: longest TU 455 s -> 134 s at +44% CPU; DPC++ cold posv and gesv
+  libraries 692-727 s -> 297 s. Splitting a band's NR rows across TUs costs more CPU than it saves.
 - **No executable relinks.** `BATCHLAS_LINK_DEPENDS_NO_SHARED=ON` sets `CMAKE_LINK_DEPENDS_NO_SHARED`
   (about 150 executables, 2.5 min, relinked on every library change before) and links with
   `-Wl,-z,now`, so a stale executable missing a removed symbol fails at load. `scripts/gate.sh` turns

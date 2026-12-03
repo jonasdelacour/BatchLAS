@@ -194,9 +194,10 @@ set(EXTENSIONS_LATRD_SOURCES
 # <T, N, NR> rows of <op>_tiny_kernel.hh. One TU was the long pole of a cold build (acpp: posv
 # 530 s, gesv 396 s); shards compile in parallel and are separate device modules at link.
 # Every row is in exactly one shard: a missing or repeated row fails here, and a row above
-# tiny_cap fails the ROW macro's static_assert. Keep a <T, N>'s NR rows in one shard: measured
-# (acpp, CPU-s, posv+gesv), these six cost 946 against 812 unsplit, one per type 1163 and NR
-# split across shards 1321. Longest shard (posv c32) 186 s against 455. One layout serves both.
+# tiny_cap fails the ROW macro's static_assert. A <T, N> band's NR rows share work in one TU:
+# splitting them costs CPU (acpp, posv+gesv: 812 s unsplit, 946-1022 per band, 1321 per NR), so
+# only the cfloat n = 32 band, the longest TU, is split; 1171 s, longest TU 455 -> 134 s, DPC++
+# cold posv+gesv libraries 692-727 -> 297 s (one band shard: 406 s). One layout serves both.
 set(BATCHLAS_POSV_TINY_SHARDS
     "c32_4|cfloat:32:4"
     "c32_12|cfloat:32:1 cfloat:32:2"
