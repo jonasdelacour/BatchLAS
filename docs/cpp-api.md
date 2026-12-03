@@ -447,6 +447,8 @@ with_backend(ctx, [&](auto Back) {
 });
 ```
 
+- A `*_buffer_size` query reads only shapes: a view over a null pointer, built before the
+  operands are allocated, sizes the same as the real one.
 - The arena keeps its peak; `ctx.trim_workspace()` frees it when no lease is outstanding.
 - Pass your own span on an out-of-order queue or a sibling queue; never one backed by a local
   `UnifiedVector` that dies before the kernels run.
