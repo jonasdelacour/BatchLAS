@@ -589,7 +589,8 @@ jobs:
 
       - name: Build the header-only device API as C++23 (no run)
         run: |
-          set -eu
+          # pipefail: without it the step's status is tee's, and a failed build passes.
+          set -euo pipefail
           examples/device_header_only_test.sh --compiler "$ACPP_PREFIX/bin/acpp" --std c++23 \
             --build-include build/acpp-cuda/include --work-dir build/header-only --no-run \
             -- --acpp-targets=cuda:sm_89 2>&1 | tee build/header-only.log
