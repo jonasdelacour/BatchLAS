@@ -443,8 +443,8 @@ jobs:
     # "only partially supported"; BatchLAS adds -Wno-unknown-cuda-version only above 12.8). The library is built vendor-free and installed; then
     # examples/consumer is configured against the prefix, as an outside project would.
     # Nothing runs (hosted CI has no GPU); a self-hosted GPU runner would be needed for that.
-    # The consumer is built three ways (CMAKE_CXX_STANDARD=23; the standard unset and -std=c++23 in
-    # CMAKE_CXX_FLAGS, as fullerenes does; pkg-config), each with exactly one -std and no
+    # The consumer is built three ways (CMAKE_CXX_STANDARD=23; no standard and -std=c++23 on the
+    # target, as fullerenes does; pkg-config), each with exactly one -std and no
     # --acpp-cuda-path: the package must neither add a standard nor pin the build's toolkit.
     # The NEEDED check is P0.3: no LAPACKE/CBLAS/CUDA math link when vendor BLAS is off.
     # Design: docs/design/sycl-implementations.md#sycl-impl-cuda-aot.
@@ -567,10 +567,11 @@ jobs:
           cmake --build build/consumer --verbose 2>&1 | tee build/consumer/build.log
           check_line build/consumer/build.log
           test -x build/consumer/hello_batched_gemm
-          # The fullerenes pattern: CMAKE_CXX_STANDARD unset, the standard in CMAKE_CXX_FLAGS.
+          # The fullerenes pattern: no CMAKE_CXX_STANDARD, -std=c++23 on the target by hand (CMake's
+          # computed default stays acpp's C++17, so an exported cxx_std_20 would add -std=gnu++20).
           cmake -S examples/consumer -B build/consumer-flags \
             -DCMAKE_CXX_COMPILER="$ACPP_PREFIX/bin/acpp" \
-            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/batchlas-prefix" -DCMAKE_CXX_FLAGS=-std=c++23
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/batchlas-prefix" -DBATCHLAS_CONSUMER_STD_FLAG=-std=c++23
           cmake --build build/consumer-flags --verbose 2>&1 | tee build/consumer-flags/build.log
           check_line build/consumer-flags/build.log
           test -x build/consumer-flags/hello_batched_gemm
