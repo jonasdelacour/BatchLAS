@@ -10,9 +10,6 @@
 // but `L^H x = y` needs L(i, r) -- COLUMN access no lane has. Hence an on-the-fly
 // transpose: at step i, lane i broadcasts rA[0..i-1] and lane r keeps element c == r;
 // N(N-1)/2 shuffles, independent of nrhs. evidence: docs/perf/potrf.md#posv-the-backward-solve-costs-a-transpose
-//
-// The kernel side only, included by the generated shards (posv_tiny_shard.cc.in); the dispatch,
-// posv_tiny.cc, sees the declaration in posv_tiny.hh and none of this.
 
 #include <src/ops/posv/kernels/posv_tiny.hh>
 #include <src/kernels/common/launch.hh>
@@ -363,8 +360,6 @@ Event posv_tiny_launch(Queue& ctx,
 }  // namespace ops::posv
 }  // namespace batchlas
 
-// One <T, N, NR> row of the shards, both mask arms: what posv_tiny.cc's BATCHLAS_POSV_TINY_ARM
-// names. A row above the type's ceiling would be a kernel nothing launches.
 #define BATCHLAS_POSV_TINY_ROW(T, NN, RR)                                                          \
     static_assert(tiny_cap<T>() >= (NN), "posv_tiny: a shard row above the type's ceiling");    \
     template Event posv_tiny_launch<T, NN, RR, true>(Queue&, T*, int, int, T*, int, int, bool, int,  \

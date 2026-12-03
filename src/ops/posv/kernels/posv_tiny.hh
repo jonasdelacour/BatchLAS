@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// The posv tiny tier's launch, DECLARED only: posv_tiny.cc dispatches to it and each generated
-// shard (BATCHLAS_POSV_TINY_SHARDS, src/ops/CMakeLists.txt) instantiates some <T, N, NR> rows of
-// posv_tiny_kernel.hh, so the rows compile in parallel. A row no shard lists is a link error.
+// The launch, DECLARED only: posv_tiny.cc dispatches, the generated shards (src/ops/CMakeLists.txt)
+// instantiate its <T, N, NR> rows from posv_tiny_kernel.hh. A row in no shard is a link error.
 
 #include <src/ops/posv/posv_native.hh>
 
@@ -13,8 +12,7 @@
 
 namespace batchlas::ops::posv {
 
-// The same flat compile-time ceiling potrf_tiny carries, for the same reason: the tier
-// allocates no local memory, so no budget walk applies to it.
+// potrf_tiny's flat ceiling, for its reason: no local memory, so no budget walk applies.
 template <typename Scalar>
 constexpr int tiny_cap() {
     return std::is_same_v<Scalar, std::complex<double>> ? 16 : 32;

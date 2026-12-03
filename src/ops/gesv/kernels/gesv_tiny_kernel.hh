@@ -14,9 +14,6 @@
 //   2. B is permuted by the SAME lazy relabel as A, at zero cost, so no laswp is needed.
 // The solution vector is NOT permuted -- x_i is the i-th unknown -- so the store writes
 // rX at row `rowid`, exactly as the factor store does.
-//
-// The kernel side only, included by the generated shards (gesv_tiny_shard.cc.in); the dispatch,
-// gesv_tiny.cc, sees the declaration in gesv_tiny.hh and none of this.
 
 #include <batchlas/backend_config.h>
 #include <src/ops/gesv/kernels/gesv_tiny.hh>
@@ -402,8 +399,6 @@ Event gesv_tiny_launch(Queue& ctx,
 }  // namespace ops::gesv
 }  // namespace batchlas
 
-// One <T, N, NR> row of the shards: what gesv_tiny.cc's BATCHLAS_GESV_TINY_ARM names. A row
-// above the type's ceiling would be a kernel nothing launches.
 #define BATCHLAS_GESV_TINY_ROW(T, NN, RR)                                                       \
     static_assert(tiny_cap<T>() >= (NN), "gesv_tiny: a shard row above the type's ceiling"); \
     template Event gesv_tiny_launch<T, NN, RR>(Queue&, T*, int, int, T*, int, int, int, int, int, \

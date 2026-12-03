@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// The gesv tiny tier's launch, DECLARED only: gesv_tiny.cc dispatches to it and each generated
-// shard (BATCHLAS_GESV_TINY_SHARDS, src/ops/CMakeLists.txt) instantiates some <T, N, NR> rows of
-// gesv_tiny_kernel.hh, so the rows compile in parallel. A row no shard lists is a link error.
+// The launch, DECLARED only: gesv_tiny.cc dispatches, the generated shards (src/ops/CMakeLists.txt)
+// instantiate its <T, N, NR> rows from gesv_tiny_kernel.hh. A row in no shard is a link error.
 
 #include <src/ops/gesv/gesv_native.hh>
 
@@ -13,8 +12,7 @@
 
 namespace batchlas::ops::gesv {
 
-// cdouble stops at 16 for the same reason getrf_tiny does: 32 rows of a 16-byte scalar
-// is already 128 registers before the RHS. evidence: docs/perf/lu.md#d3-why-cdouble-stops-at-n16
+// cdouble stops at 16, as getrf_tiny. evidence: docs/perf/lu.md#d3-why-cdouble-stops-at-n16
 template <typename Scalar>
 constexpr int tiny_cap() {
     return std::is_same_v<Scalar, std::complex<double>> ? 16 : 32;
