@@ -120,6 +120,17 @@ template <class Real> BATCHLAS_DEVICE_INLINE Ptrs<Real> ptrs(const Workspace& ws
             carve_global(ws, L.kept),     sub_workspace(ws, L.smem)};
 }
 
+// A merge's weights as rescale and form_vectors address them, v(i, b) and vec(v.batch_item(b)).
+// Not the host VectorView: its accessors assert, and an acpp CUDA kernel built without NDEBUG
+// cannot link __assert_fail.
+template <class Real> struct Weights {
+    Real* p;
+    int n;
+    BATCHLAS_DEVICE_INLINE Real& operator()(int i, int) const { return p[i]; }
+    BATCHLAS_DEVICE_INLINE Weights batch_item(int) const { return *this; }
+    friend BATCHLAS_DEVICE_INLINE auto vec(const Weights& w) { return device::vec(w.p, w.n); }
+};
+
 // DcNode k of a level spans leaves [k << sh, (k + 1) << sh) (sh = levels - l); its halves meet at
 // leaf (2k + 1) << (sh - 1).
 struct DcNode {
@@ -227,13 +238,11 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, i
     sync(ex, Mem::Global);
     secular([&](const DcNode& nd, int dd, int first) {
         auto Qp = qp_of(nd, dd);
-        const VectorView<Real> v(W.z_a + nd.o, dd);
-        rescale<Real>(true, pt.pex, first, pt.parts, dd, Qp, vec(W.d_a + nd.o, dd), v, 0);
+        rescale<Real>(true, pt.pex, first, pt.parts, dd, Qp, vec(W.d_a + nd.o, dd), Weights<Real>{W.z_a + nd.o, dd}, 0);
     });
     sync(ex, Mem::Global);
     secular([&](const DcNode& nd, int dd, int first) {
-        const VectorView<Real> v(W.z_a + nd.o, dd);
-        form_vectors<Real>(pt.pex, first, pt.parts, dd, qp_of(nd, dd), v, 0);
+        form_vectors<Real>(pt.pex, first, pt.parts, dd, qp_of(nd, dd), Weights<Real>{W.z_a + nd.o, dd}, 0);
     });
     sync(ex, Mem::Global);
 
@@ -293,7 +302,8 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
     });
     amax = allreduce(ex, amax, sycl::maximum<Real>());
     const int ex2 = amax > Real(0) && sycl::isfinite(amax) ? static_cast<int>(sycl::ilogb(amax)) : 0;
-    const Real scale = sycl::ldexp(Real(1), -ex2);
+    // ldexp on each entry, not a product with 2^-ex2: that factor overflows for a subnormal amax.
+    const auto scaled = [&](Real x) { return sycl::ldexp(x, -ex2); };
 
     // The leaf table: leaf j's offset by halving from the root (left floor(s / 2)).
     for_each_owned(ex, leaves + 1, [&](int j) {
@@ -313,11 +323,11 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
     // Scaled, and torn at the leaf boundaries: rho = e at the tear, d -= |rho| on both sides.
     for_each_owned(ex, n, [&](int i) {
         const int j = Wp.leaf_of[i];
-        Real di = Real(d(i)) * scale;
-        if (i > 0 && i == Wp.leaf_off[j]) di -= sycl::fabs(Real(e(i - 1)) * scale);
-        if (i + 1 < n && i + 1 == Wp.leaf_off[j + 1]) di -= sycl::fabs(Real(e(i)) * scale);
+        Real di = scaled(Real(d(i)));
+        if (i > 0 && i == Wp.leaf_off[j]) di -= sycl::fabs(scaled(Real(e(i - 1))));
+        if (i + 1 < n && i + 1 == Wp.leaf_off[j + 1]) di -= sycl::fabs(scaled(Real(e(i))));
         Wp.ds[i] = di;
-        if (i + 1 < n) Wp.es[i] = Real(e(i)) * scale;
+        if (i + 1 < n) Wp.es[i] = scaled(Real(e(i)));
     });
     sync(ex, Mem::Global);
 
@@ -350,8 +360,7 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
         for_each_owned(ex, n, [&](int i) { Wp.ds[i] = Wp.d_b[i]; });
         sync(ex, Mem::Global);
     }
-    const Real unscale = sycl::ldexp(Real(1), ex2);
-    for_each_owned(ex, n, [&](int i) { w(i) = Wp.ds[i] * unscale; });
+    for_each_owned(ex, n, [&](int i) { w(i) = sycl::ldexp(Wp.ds[i], ex2); });
     return allreduce(ex, bad, sycl::maximum<int>()) > 0 ? 1 : 0;
 }
 

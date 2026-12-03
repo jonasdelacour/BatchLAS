@@ -113,6 +113,38 @@ Deflation uses LAPACK's absolute \f$\mathrm{tol} = 8\varepsilon\max(\lVert D\rVe
 for both small-\f$|z|\f$ and close-pole deflation. The earlier relative tolerance under-deflated
 clustered small eigenvalues: good residuals, bimodal orthogonality.
 
+## stedc: the pair deflation test
+
+`laed2` merges a pole into the last kept one when xLAED2's \f$|t c s| \le \mathrm{tol}\f$ holds (t the
+gap, c and s the rotation that zeroes the earlier weight) and moves both to their Rayleigh
+quotients. Until 2026-12 it rotated adjacent poles only when \f$|t| \le \mathrm{tol}\f$. On an
+exactly repeated spectrum the copies of one eigenvalue reach a merge from different leaves a few
+ulps apart, with weights orders of magnitude apart. One fp64 \f$n = 160\f$ merge had poles
+\f$-1.12500000000000178\f$ and \f$-1.12499999999999756\f$ (19 ulps), weights \f$2 \cdot 10^{-10}\f$
+and \f$6 \cdot 10^{-8}\f$, \f$\mathrm{tol} \approx 4 \cdot 10^{-15}\f$ and \f$|t c s| \approx 10^{-17}\f$.
+The gap test kept both poles. `laed4`'s root between them never met its stopping test
+(`max_sec_iter` 1000 failed the same items) and the merge returned `info` 1.
+
+Probe: 512 matrices per n, \f$H_2 H_1 D H_1 H_2\f$ with \f$n/8\f$ integers of multiplicity 8 and each
+item's own reflectors, their LAPACKE `?sytrd` tridiagonals solved by every arm; RTX 4090,
+2026-12-03. Items with `info` 1:
+
+| arm | fp64 128 | 160 | 240 | 320 | fp32 128 | 160 | 240 | 320 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| host `stedc` route, gap test (main) | 6 | 12 | 13 | 6 | 2 | 1 | 2 | 3 |
+| `device::stedc` on main (1 x 1 leaves), gap test | 2 | 1 | 2 | 0 | 0 | 0 | 0 | 0 |
+| `device::stedc`, 32-wide leaves, gap test | 6 | 12 | 13 | 8 | 2 | 1 | 2 | 3 |
+| LAPACKE `?stedc` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| host route and `device::stedc`, pair test | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+- The failed items had tridiagonal residuals of \f$4 \cdot 10^{-15}\f$ to \f$6 \cdot 10^{-12}\f$ (fp64;
+  LAPACKE \f$10^{-17}\f$ on the same items). The host route and the 32-wide device leaves failed the
+  same items, so the defect predates `device::syevd`; its wider leaves only meet more such pairs.
+- fp64 glued Wilkinson \f$W_{21}^+\f$ (glue \f$10^{-7}\f$), 4 items: the gap test gave `info` 1 on the host
+  route at \f$n = 511, 512\f$, on main's device op at both, and on the 32-wide device op at 512.
+  LAPACKE gives 0. With the pair test the device op gives 0 at both; the host route still stalls
+  at \f$n = 512\f$ ([open debts](#stedc-open-debts)).
+
 ## stedc: the rejected private-pole fast path
 
 The fused merge once ran its own secular solver in place in `Q_bid`; keeping the poles in a private
@@ -187,6 +219,8 @@ matrices (`bench_sycl_linalg_words`), so that column is a target, not an A/B.
 
 ## stedc: open debts
 
+- **The host route on fp64 glued Wilkinson at \f$n = 512\f$** still returns `info` 1 after the pair
+  test ([above](#stedc-the-pair-deflation-test)); the device op and LAPACKE do not.
 - **Direct eigenvalues-only calls** still build eigenvectors
   ([above](#stedc-eigenvalues-only-still-builds-eigenvectors)).
 

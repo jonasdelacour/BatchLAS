@@ -6,9 +6,10 @@
 /// callers (callable operands, an int64 n).
 /// @ingroup api_device_lowlevel
 // xLAED2: the deflation of a divide-and-conquer merge diag(D) + rho z z^T (D sorted):
-//   laed2                    Givens rotations merge poles closer than the tolerance (z(j) -> 0,
-//                            the two eigenvector columns rotated), then every |rho z_k| below
-//                            it deflates; returns the gather order, kept first
+//   laed2                    a Givens rotation merges a pole into the last kept one when
+//                            |gap c s| is below the tolerance (xLAED2's test: z(pj) -> 0, the
+//                            two columns rotated, both poles to their Rayleigh quotients), then
+//                            every |rho z_k| below it deflates; returns the gather order, kept first
 //   detail::laed2_merge_vector  z = [last row of Q1, sign(rho) first row of Q2] / sqrt(2)
 //                            (xLAED1's z of the rank-one tear)
 //   detail::fold       a work-group reduction over a contiguous operand (joint_reduce)
@@ -53,19 +54,21 @@ BATCHLAS_DEVICE_HELPER void laed2_merge_vector(const Ex& ex, const Z& z, int m, 
 /// @brief xLAED2: the deflation of the n-pole merge \f$\mathrm{diag}(D) + \rho z z^T\f$, D sorted,
 /// on a work-group.
 ///
-/// %Givens rotations merge poles closer than the tolerance (z(j) becomes 0 and the two
-/// eigenvector columns are rotated), then every \f$|\rho z_k|\f$ below it deflates. The tolerance
-/// is LAPACK's absolute \f$8 \epsilon \max(\|D\|_\infty, \|z\|_\infty)\f$, taken before the %Givens
-/// loop so that proximity deflation uses it too. COLLECTIVE over `ex`, with no trailing barrier:
+/// Each pole with \f$|\rho z_k| / \|z\|\f$ above the tolerance meets the last such pole before
+/// it: when \f$|t c s|\f$ (t the gap, c and s the %Givens rotation that zeroes the earlier weight)
+/// is within the tolerance, the rotation merges them, the two eigenvector columns are rotated and
+/// both poles take their Rayleigh quotients (xLAED2). Then every pole with \f$|\rho z_k| /
+/// \|z\|\f$ within it deflates. The tolerance is LAPACK's absolute \f$8 \epsilon
+/// \max(\|D\|_\infty, \|z\|_\infty / \|z\|_2)\f$, one for both tests. COLLECTIVE over `ex`, with no trailing barrier:
 /// the caller syncs before it reads the outputs. Every operand it writes is a callable
 /// `(i) -> T&`.
 /// @param[in]     ex            the work-group executor
 /// @param[in]     n             the number of poles
-/// @param[in]     d             the sorted poles, an operand
+/// @param[in,out] d             the sorted poles, an operand; a merged pair is updated
 /// @param[in,out] z             the weights, rotated in place
 /// @param[in,out] Qb            the merge's eigenvector columns, addressed through perm_map
 /// @param         absx          scratch operand of n elements
-/// @param[in]     d_at          the sorted poles, as a callable
+/// @param[in]     d_at          the sorted poles, as a callable on d's storage
 /// @param[in]     rho_at        `rho_at()` returns the tear's rho
 /// @param[out]    keep          keep(k) = 1 for a kept pole
 /// @param[in]     keep_ptr      `keep_ptr()` returns keep's first element (contiguous)
@@ -100,44 +103,50 @@ BATCHLAS_DEVICE_INLINE void laed2(const Ex& ex, std::int64_t n, const D& d, cons
 
     sync<Scope::Group>(ex, Mem::Global);
 
+    // xLAED2's one tolerance, 8 eps max(|D|, |z| / ||z||); absx holds |z_k| / ||z|| (rotations
+    // keep ||z||).
     map(ex, absx, abs_of, d);
     const T eig_max = detail::fold(ex, absx, sycl::maximum<T>());
-    map(ex, absx, abs_of, z);
-    const T v_max_pre = detail::fold(ex, absx, sycl::maximum<T>());
-    const T abs_tol = T(8.0) * std::numeric_limits<T>::epsilon() * std::max(eig_max, v_max_pre);
-
-    for (int j = 0; j < n - 1; j++) {
-        if (std::abs(d_at(j + 1) - d_at(j)) <= abs_tol) {
-            const T f = z(j + 1), g = z(j);
-            auto [c, s, r] = lartg(f, g);
-            sync<Scope::Group>(ex, Mem::Global);
-            if (ex.leader()) {
-                z(j) = T(0.0);
-                z(j + 1) = r;
-            }
-            const std::int32_t pj = perm_local[j];
-            const std::int32_t pj1 = perm_local[j + 1];
-            if (pj >= 0 && pj < n && pj1 >= 0 && pj1 < n) {
-                rot(ex, Givens<T>{c, s}, Qb.col(pj1), Qb.col(pj));
-            }
-            // The leader's z(j), z(j+1) must be visible before the next Givens pair reads z(j+1).
-            sync<Scope::Group>(ex, Mem::Global);
-        }
-    }
-
-    sync<Scope::Group>(ex, Mem::Global);
-    // LAPACK LAED8 based tolerance (small-|z| deflation), using the same absolute tolerance.
-
-    map(ex, absx, abs_of, d);
-    const T eig_max2 = detail::fold(ex, absx, sycl::maximum<T>());
-
     const T v_norm = nrm2<alg::Blue>(ex, z);
     map(ex, absx, [=](T x) { return std::abs(x / v_norm); }, z);
     const T v_max = detail::fold(ex, absx, sycl::maximum<T>());
-    auto tol = T(8.0) * std::numeric_limits<T>::epsilon() * std::max(eig_max2, v_max);
+    const T tol = T(8.0) * std::numeric_limits<T>::epsilon() * std::max(eig_max, v_max);
+    const T rho_abs = std::abs(rho_at());
+    sync<Scope::Group>(ex, Mem::Global);
+
+    // xLAED2's pair test against the last pole kept so far (pj): rotate when |t c s| <= tol, t the
+    // gap. The rotated-out pole deflates with the Rayleigh quotient of its new column, and pj
+    // takes the other. A gap test alone keeps a pole a few ulps from a neighbour of far larger
+    // weight, and its root stalls in laed4.
+    // evidence: docs/perf/stedc.md#stedc-the-pair-deflation-test
+    int pj = -1;
+    for (int nj = 0; nj < nn; ++nj) {
+        if (rho_abs * absx(nj) <= tol) continue;  // deflates on |z| below
+        if (pj >= 0) {
+            const auto [c, s, r] = lartg(z(nj), z(pj));
+            const T dp = d_at(pj), dn = d_at(nj);
+            if (std::abs((dn - dp) * c * s) <= tol) {
+                sync<Scope::Group>(ex, Mem::Global);
+                if (ex.leader()) {
+                    z(pj) = T(0.0);
+                    z(nj) = r;
+                    d(pj) = dp * c * c + dn * s * s;
+                    d(nj) = dp * s * s + dn * c * c;
+                }
+                const std::int32_t p0 = perm_local[pj], p1 = perm_local[nj];
+                if (p0 >= 0 && p0 < n && p1 >= 0 && p1 < n) rot(ex, Givens<T>{c, s}, Qb.col(p1), Qb.col(p0));
+                // The leader's z and d must be visible before the next pair reads them.
+                sync<Scope::Group>(ex, Mem::Global);
+            }
+        }
+        pj = nj;
+    }
+
+    map(ex, absx, [=](T x) { return std::abs(x / v_norm); }, z);
+    sync<Scope::Group>(ex, Mem::Global);
 
     for_each_owned(ex, nn, [&](int k) {
-        if (std::abs(rho_at() * absx(k)) > tol) {
+        if (rho_abs * absx(k) > tol) {
             keep(k) = 1;
         } else {
             scan_exc[k] = 1;

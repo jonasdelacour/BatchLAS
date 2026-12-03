@@ -15,12 +15,19 @@
 //     scaled exactly (stedc's power-of-two scaling)
 //   - info straddled on random input: max_sec_iter 1 gives 1, 50 gives 0
 //   - J = NoEigenVectors is syev Blocked's values-only path, bit for bit
+//   - multiplicity 8 at batch 512 (n 128, 160, 240), each item its own reflector pair: info 0 on
+//     every item, values against the exact spectrum, residual and orthogonality over all 512
+//   - a tridiagonal scaled into the subnormal range: the same vectors, W with one rounding
 // Deliberate breaks, one per axis, each red on the 4090 (2026-12-03):
 //   rescale with do_rescale = false              -> orthogonality (HardSpectra, Upper, Complex)
 //   laed2's deflation tolerances x 1e-3          -> info 1 (HardSpectra, Upper, Complex), residual
 //   no barrier after the leaves                  -> values, residual (HardSpectra), SaturatingBatch
 //   every merge's roots but the first skipped    -> values, residual, orthogonality
 //   ormqr skipped                                -> residual (every accuracy case)
+// and (2026-12-03):
+//   laed2's |t c s| pair test as a gap test       -> info 1 (SaturatingClusteredBatchConverges,
+//                                                    GradedHermitianRunsAtN512 fp64), residual
+//   stedc scales by the product with 2^-ilogb     -> SubnormalScaledTridiagonal (fp32)
 #include <gtest/gtest.h>
 #include <tests/test_utils.hh>
 
@@ -31,6 +38,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -264,14 +272,7 @@ template <class T> void hard_spectra(Dev& dev, std::initializer_list<int> ns) {
         const std::string tag = "n=" + std::to_string(n);
         const auto B = make_batch<T>(n, kKinds, Uplo::Lower, [&](int b) { return kind_matrix<T>(b, n, 3 + b); });
         const auto o = run<kV, Uplo::Lower>(dev, B);
-        for (int b = 0; b < kKinds; ++b) {
-            // fp64 glued Wilkinson at n >= 511: one laed4 root stalls at its rounding floor and
-            // reports info 1; the host stedc reports the same on this tridiagonal (2026-12-03).
-            // The values, residual and orthogonality below still hold it to the bounds.
-            const bool stall_ok = b == 3 && n >= 511 && std::is_same_v<Re<T>, double>;
-            if (stall_ok) EXPECT_LE(o.info[b], 1) << tag << " kind " << b;
-            else EXPECT_EQ(o.info[b], 0) << tag << " kind " << b;
-        }
+        for (int b = 0; b < kKinds; ++b) EXPECT_EQ(o.info[b], 0) << tag << " kind " << b;
         EXPECT_EQ(pads_touched(B, o), 0) << tag;
         expect_accurate(dev, B, o, {0, 1, 2, 3}, tag);
     }
@@ -279,6 +280,66 @@ template <class T> void hard_spectra(Dev& dev, std::initializer_list<int> ns) {
 TYPED_TEST(DeviceApiSyevd, HardSpectraAgainstLapacke) { hard_spectra<TypeParam>(this->dev, {1, 2, 31, 32, 33, 63, 65, 320}); }
 // The ceiling launch: n = 512 needs the most workspace and the deepest tree here (heavy tier).
 TYPED_TEST(DeviceApiSyevd, HardSpectraGradedHermitianRunsAtN512) { hard_spectra<TypeParam>(this->dev, {511, 512}); }
+
+// n / 8 distinct integers around 0, each of multiplicity 8 (a fullerene-like spectrum), as H2 H1
+// D H1 H2 with the item's own reflector pair. Exact clusters split over the leaves: the merges
+// meet poles a few ulps apart with weights orders of magnitude apart.
+std::vector<double> clustered_spectrum(int n) {
+    std::vector<double> d(n);
+    for (int i = 0; i < n; ++i) d[i] = double(i % std::max(1, n / 8)) - double(n / 16);
+    return d;
+}
+std::vector<std::complex<double>> clustered_matrix(int n, std::uint64_t seed) {
+    const auto d = clustered_spectrum(n);
+    std::vector<double> m(std::size_t(n) * n, 0.0), u(n), mu(n);
+    for (int i = 0; i < n; ++i) m[i + std::size_t(i) * n] = d[i];
+    for (int h = 0; h < 2; ++h) {  // M <- H M H, H = I - 2 u u^T / u^T u
+        double uu = 0, umu = 0;
+        for (int i = 0; i < n; ++i) u[i] = uval(seed * 7919 + 2 * i + h), uu += u[i] * u[i];
+        for (int r = 0; r < n; ++r) {
+            mu[r] = 0;
+            for (int c = 0; c < n; ++c) mu[r] += m[r + std::size_t(c) * n] * u[c];
+            umu += u[r] * mu[r];
+        }
+        for (int c = 0; c < n; ++c)
+            for (int r = 0; r < n; ++r)
+                m[r + std::size_t(c) * n] += (4.0 * umu / uu * u[r] * u[c] - 2.0 * (u[r] * mu[c] + mu[r] * u[c])) / uu;
+    }
+    return {m.begin(), m.end()};
+}
+
+// 512 such items per n, info 0 on every one (the merges once stalled at info 1 on 0.2-3% of
+// them), the values against the exact spectrum, residual and orthogonality over the whole batch.
+TYPED_TEST(DeviceApiSyevd, SaturatingClusteredBatchConverges) {
+    using T = TypeParam;
+    using MV = MatrixView<T, MatrixFormat::Dense>;
+    constexpr int kBatch = 512;
+    for (int n : {128, 160, 240}) {
+        Dev dev;
+        const std::string tag = "clustered n=" + std::to_string(n);
+        const auto B = make_batch<T>(n, kBatch, Uplo::Lower, [&](int b) { return clustered_matrix(n, 1000 + b); });
+        const auto o = run<kV, Uplo::Lower>(dev, B);
+        int bad_info = 0;
+        for (int b = 0; b < kBatch; ++b) bad_info += o.info[b] != 0;
+        EXPECT_EQ(bad_info, 0) << tag;
+        auto ref = clustered_spectrum(n);
+        std::sort(ref.begin(), ref.end());
+        double err = 0;
+        for (int b = 0; b < kBatch; ++b) {
+            const auto w = w_of(o, n, b);
+            for (int i = 0; i < n; ++i) err = std::max(err, std::fabs(w[i] - ref[i]));
+        }
+        EXPECT_VERIFY(T, Check::values, n, err / std::max(std::fabs(ref.front()), std::fabs(ref.back()))) << tag;
+        T* full = dev.up(B.full);
+        const MV A0(full, n, n, n, n * n, kBatch);
+        const MV V(o.a, n, n, B.ld, B.ld * n, kBatch);
+        const VectorView<Re<T>> W(o.w, n, kBatch, kWInc, o.sw);
+        std::vector<int> every(kBatch);
+        std::iota(every.begin(), every.end(), 0);
+        EXPECT_VERIFY(T, Check::eigen_residual, n, MV::eigen_residual(*dev.ctx, A0, V, W, every)) << tag;
+        EXPECT_VERIFY(T, Check::orthogonality, n, MV::orthogonality(*dev.ctx, V, every)) << tag;
+    }
+}
 
 TYPED_TEST(DeviceApiSyevd, UpperIgnoresThePoisonedLowerTriangle) {
     using T = TypeParam;
@@ -332,6 +393,33 @@ TYPED_TEST(DeviceApiSyevd, PowerOfTwoScaledCopyGivesTheSameVectors) {
             EXPECT_EQ(diff, 0) << "n=" << n << " scale 2^" << (b == 1 ? k : -k);
         }
         expect_accurate(this->dev, B, o, {0}, "scaled n=" + std::to_string(n));
+    }
+}
+
+// W21+ with a 2^-6 glue, already tridiagonal (tau = 0, every entry exact), and its copy scaled
+// into the subnormal range (largest entry 10 * 2^-k, k = 140 fp32, 1060 fp64): the same vectors
+// bit for bit and W scaled with one rounding. stedc's 2^-ilogb(max) overflows there.
+TYPED_TEST(DeviceApiSyevd, SubnormalScaledTridiagonalGivesTheSameVectors) {
+    using T = TypeParam;
+    const int k = std::is_same_v<T, float> ? 140 : 1060;
+    for (int n : {33, 65}) {
+        const auto B = make_batch<T>(n, 2, Uplo::Lower, [&](int b) {
+            std::vector<std::complex<double>> a(std::size_t(n) * n, 0.0);
+            for (int i = 0; i < n; ++i) {
+                a[i + std::size_t(i) * n] = std::ldexp(double(std::abs(10 - i % 21)), b ? -k : 0);
+                if (i + 1 < n) a[i + 1 + std::size_t(i) * n] = a[i + std::size_t(i + 1) * n] = std::ldexp(i % 21 == 20 ? 0x1p-6 : 1.0, b ? -k : 0);
+            }
+            return a;
+        });
+        const auto o = run<kV, Uplo::Lower>(this->dev, B);
+        EXPECT_EQ(o.info[0], 0) << "n=" << n;
+        EXPECT_EQ(o.info[1], 0) << "n=" << n;
+        const std::size_t per_a = std::size_t(B.ld) * n;
+        int diff = 0;
+        for (std::size_t x = 0; x < per_a; ++x) diff += !same_bits(o.a[per_a + x], o.a[x]);
+        for (int i = 0; i < n; ++i) diff += !same_bits(T(o.w[std::size_t(o.sw) + i * kWInc]), T(std::ldexp(o.w[i * kWInc], -k)));
+        EXPECT_EQ(diff, 0) << "n=" << n << " scale 2^-" << k;
+        expect_accurate(this->dev, B, o, {0}, "subnormal n=" + std::to_string(n));
     }
 }
 

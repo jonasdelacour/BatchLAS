@@ -29,8 +29,9 @@ writes a real \f$Z\f$.
 
 The work-group runs xLAED0's tree, level-synchronous:
 
-- **Scale.** \f$(d, e)\f$ are multiplied by \f$2^{-\lfloor \log_2 \max(|d|, |e|) \rfloor}\f$, which is
-  exact, and the eigenvalues are multiplied back. LAPACK's xSTEDC scales too; the host `stedc` does
+- **Scale.** \f$(d, e)\f$ are scaled by \f$2^{-\lfloor \log_2 \max(|d|, |e|) \rfloor}\f$ entry by entry
+  with `ldexp` (the factor alone overflows when the largest entry is subnormal), which is exact,
+  and the eigenvalues are scaled back. LAPACK's xSTEDC scales too; the host `stedc` does
   not, so host and device no longer agree bit for bit. A matrix scaled by a power of two gives
   the same vectors.
 - **Tree.** Every node splits at half (left \f$\lfloor s/2 \rfloor\f$) until all leaves are at most
@@ -47,7 +48,10 @@ The work-group runs xLAED0's tree, level-synchronous:
   collective, merge by merge: at most \f$n / 32\f$ of each.
 
 The previous device `stedc` tore every off-diagonal (\f$1 \times 1\f$ leaves) and merged node by
-node, \f$n - 1\f$ serial merges, about 2,500 barriers at \f$n = 320\f$. Kept unchanged: the absolute
+node, \f$n - 1\f$ serial merges, about 2,500 barriers at \f$n = 320\f$. Its deflation rotated
+adjacent poles less than the tolerance apart; `laed2` now uses xLAED2's \f$|t c s|\f$ test, without
+which exactly repeated eigenvalues stalled a secular root
+([evidence](../perf/stedc.md#stedc-the-pair-deflation-test)). Kept unchanged: the absolute
 deflation tolerance, the Gu-Eisenstat rescale, the Blue `nrm2`, `laed4`, the per-merge ascending
 sort, and `info` = 1 when a root reaches `max_sec_iter` (now also when a leaf does not converge).
 `bdsdc` runs this `stedc` on its Golub-Kahan tridiagonal.

@@ -35,6 +35,19 @@ short hexadecimal ids are commits of the 1.0 release branch.
   vectors change in the last bits, its `buffer_size` changes, and `info` is also 1 when a leaf does
   not converge.
 
+### Fixed {#changelog-unreleased-fixed}
+
+- `stedc` (the host route and `device::stedc`) returned `info` 1, with tridiagonal residuals up to
+  \f$6 \cdot 10^{-12}\f$, on 0.2-3% of matrices with an exactly repeated spectrum, and on the fp64 glued
+  Wilkinson matrix at \f$n = 511, 512\f$. `laed2` now uses xLAED2's deflation test, \f$|t c s| \le
+  \mathrm{tol}\f$ against the last kept pole, in place of a gap test on adjacent poles
+  ([evidence](perf/stedc.md#stedc-the-pair-deflation-test)). The host route still stalls on the
+  fp64 glued Wilkinson matrix at \f$n = 512\f$.
+- `device::stedc` scaled a tridiagonal whose largest entry is subnormal by an infinite factor;
+  each entry is now scaled with `ldexp`.
+- `device::stedc` called the host `VectorView` accessors, whose debug asserts left
+  `__assert_fail` unresolved when an AdaptiveCpp CUDA consumer built without `NDEBUG`.
+
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 
 First release. Everything below is new relative to "no release"; the groups say what a user of a
