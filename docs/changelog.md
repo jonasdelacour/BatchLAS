@@ -47,6 +47,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
   each entry is now scaled with `ldexp`.
 - `device::stedc` called the host `VectorView` accessors, whose debug asserts left
   `__assert_fail` unresolved when an AdaptiveCpp CUDA consumer built without `NDEBUG`.
+- `device::stedc` ranked NaN poles with collisions, so on a non-finite matrix its merges read
+  columns through unwritten workspace indices (an illegal address in `device::syevd`). NaN now
+  ranks last; such a matrix returns `info` 1.
 
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 

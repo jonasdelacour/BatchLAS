@@ -18,6 +18,7 @@
 //   - multiplicity 8 at batch 512 (n 128, 160, 240), each item its own reflector pair: info 0 on
 //     every item, values against the exact spectrum, residual and orthogonality over all 512
 //   - a tridiagonal scaled into the subnormal range: the same vectors, W with one rounding
+//   - an all-NaN and an all-inf item beside a finite one: no fault, info 1, the finite one accurate
 // Deliberate breaks, one per axis, each red on the 4090 (2026-12-03):
 //   rescale with do_rescale = false              -> orthogonality (HardSpectra, Upper, Complex)
 //   laed2's deflation tolerances x 1e-3          -> info 1 (HardSpectra, Upper, Complex), residual
@@ -27,7 +28,8 @@
 // and (2026-12-03):
 //   laed2's |t c s| pair test as a gap test       -> info 1 (SaturatingClusteredBatchConverges,
 //                                                    GradedHermitianRunsAtN512 fp64), residual
-//   stedc scales by the product with 2^-ilogb     -> SubnormalScaledTridiagonal (fp32)
+//   stedc scales by the product with 2^-ilogb     -> SubnormalScaledTridiagonal (fp32 bits; fp64
+//                                                    an illegal address)
 #include <gtest/gtest.h>
 #include <tests/test_utils.hh>
 
@@ -420,6 +422,25 @@ TYPED_TEST(DeviceApiSyevd, SubnormalScaledTridiagonalGivesTheSameVectors) {
         for (int i = 0; i < n; ++i) diff += !same_bits(T(o.w[std::size_t(o.sw) + i * kWInc]), T(std::ldexp(o.w[i * kWInc], -k)));
         EXPECT_EQ(diff, 0) << "n=" << n << " scale 2^-" << k;
         expect_accurate(this->dev, B, o, {0}, "subnormal n=" + std::to_string(n));
+    }
+}
+
+// Every entry NaN (item 1) or +inf (item 2) beside a graded item 0, on the 1e30-poisoned workspace:
+// no fault, info 1 on the non-finite items, item 0 accurate. stedc's rank once collided on NaN
+// and gathered columns through unwritten (poisoned) workspace indices.
+TYPED_TEST(DeviceApiSyevd, NonFiniteInputReportsWithoutFaulting) {
+    using T = TypeParam;
+    for (int n : {33, 320}) {
+        const auto B = make_batch<T>(n, 3, Uplo::Lower, [&](int b) {
+            if (b == 0) return kind_matrix<T>(0, n, 31);
+            return std::vector<std::complex<double>>(std::size_t(n) * n, b == 1 ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity());
+        });
+        const auto o = run<kV, Uplo::Lower>(this->dev, B);
+        EXPECT_EQ(o.info[0], 0) << "n=" << n;
+        EXPECT_EQ(o.info[1], 1) << "n=" << n << " NaN";
+        EXPECT_EQ(o.info[2], 1) << "n=" << n << " inf";
+        EXPECT_EQ(pads_touched(B, o), 0) << "n=" << n;
+        expect_accurate(this->dev, B, o, {0}, "non-finite neighbours n=" + std::to_string(n));
     }
 }
 

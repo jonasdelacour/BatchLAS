@@ -94,13 +94,17 @@ template <class Real> constexpr StedcLayout<Real> dc_layout(int n, bool own_z) {
     return L;
 }
 
-// rank(i) among x(0..s) by (value, index): a stable ascending sort as a gather-free scatter.
+// rank(i) among x(0..s) by (value, index), NaN last: a stable ascending sort as a gather-free
+// scatter. A bijection even for NaN; ranks that collide leave map slots unwritten, and a NaN
+// input then gathered columns through stale workspace indices.
 template <class Real> BATCHLAS_DEVICE_INLINE int sort_rank(const Real* x, int s, int i) {
     const Real xi = x[i];
+    const bool nan_i = sycl::isnan(xi);
     int r = 0;
     for (int j = 0; j < s; ++j) {
         const Real xj = x[j];
-        r += (xj < xi || (xj == xi && j < i)) ? 1 : 0;
+        const bool nan_j = sycl::isnan(xj);
+        r += (nan_i ? !nan_j || j < i : !nan_j && (xj < xi || (xj == xi && j < i))) ? 1 : 0;
     }
     return r;
 }
