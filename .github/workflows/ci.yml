@@ -443,6 +443,9 @@ jobs:
     # "only partially supported"; BatchLAS adds -Wno-unknown-cuda-version only above 12.8). The library is built vendor-free and installed; then
     # examples/consumer is configured against the prefix, as an outside project would.
     # Nothing runs (hosted CI has no GPU); a self-hosted GPU runner would be needed for that.
+    # The consumer is built three ways (CMAKE_CXX_STANDARD=23; no standard and -std=c++23 on the
+    # target, as fullerenes does; pkg-config), each with exactly one -std and no
+    # --acpp-cuda-path: the package must neither add a standard nor pin the build's toolkit.
     # The NEEDED check is P0.3: no LAPACKE/CBLAS/CUDA math link when vendor BLAS is off.
     # Design: docs/design/sycl-implementations.md#sycl-impl-cuda-aot.
     timeout-minutes: 120
@@ -468,7 +471,7 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends \
             clang-20 lld-20 llvm-20-dev libclang-20-dev libomp-20-dev \
             libzstd-dev zlib1g-dev libcurl4-openssl-dev \
-            liblapacke-dev liblapack-dev libblas-dev ccache \
+            liblapacke-dev liblapack-dev libblas-dev ccache pkgconf \
             cuda-nvcc-$CUDA_PKG cuda-cudart-dev-$CUDA_PKG cuda-driver-dev-$CUDA_PKG \
             cuda-cccl-$CUDA_PKG libcurand-dev-$CUDA_PKG \
             libcublas-dev-$CUDA_PKG libcusolver-dev-$CUDA_PKG libcusparse-dev-$CUDA_PKG
@@ -514,6 +517,11 @@ jobs:
           cat "$log"
           grep -q 'Using AdaptiveCpp targets: cuda:sm_89' "$log"
           grep -q "AdaptiveCpp multipass CUDA sm_89: toolkit '$CUDA_ROOT'" "$log"
+          # Vendor-free: one OFF line, no "Found <vendor library>" as if it were used.
+          grep -q 'Vendor BLAS: OFF' "$log"
+          if grep -Eq 'Found (cuBLAS|cuSOLVER|cuSPARSE|LAPACKE|CBLAS):' "$log"; then
+            echo "::error::a vendor-free configure reports a vendor library as found"; exit 1
+          fi
           # CUDA device family on, every vendor library off (a missing cuBLAS turns the first off).
           cfg=build/acpp-cuda/include/batchlas/backend_config.h
           grep -q '^#define BATCHLAS_HAS_CUDA_BACKEND 1$' "$cfg"
@@ -541,14 +549,50 @@ jobs:
       - name: Build examples/consumer as C++23 against the install (no run)
         run: |
           set -eu
+          # One -std per compile line, the requested one, and no toolkit pinned by the package.
+          check_line() {
+            line=$(grep -E -- '(^| )-c [^ ]*main\.cc|main\.cc .*-o ' "$1" | head -n 1)
+            echo "$line"
+            test "$(echo "$line" | grep -o -- ' -std=[^ ]*' | wc -l)" -eq 1
+            echo "$line" | grep -q -- ' -std=c++23'
+            echo "$line" | grep -q -- '--acpp-targets=cuda:sm_89'
+            if echo "$line" | grep -q -- '--acpp-cuda-path'; then
+              echo "::error::the package pins the build's CUDA toolkit"; exit 1
+            fi
+          }
           cmake -S examples/consumer -B build/consumer \
             -DCMAKE_CXX_COMPILER="$ACPP_PREFIX/bin/acpp" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/batchlas-prefix" \
             -DCMAKE_CXX_STANDARD=23 -DCMAKE_CXX_EXTENSIONS=OFF
           cmake --build build/consumer --verbose 2>&1 | tee build/consumer/build.log
-          grep -q -- '-std=c++23' build/consumer/build.log
-          grep -q -- '--acpp-targets=cuda:sm_89' build/consumer/build.log
+          check_line build/consumer/build.log
           test -x build/consumer/hello_batched_gemm
+          # The fullerenes pattern: no CMAKE_CXX_STANDARD, -std=c++23 on the target by hand (CMake's
+          # computed default stays acpp's C++17, so an exported cxx_std_20 would add -std=gnu++20).
+          cmake -S examples/consumer -B build/consumer-flags \
+            -DCMAKE_CXX_COMPILER="$ACPP_PREFIX/bin/acpp" \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/batchlas-prefix" -DBATCHLAS_CONSUMER_STD_FLAG=-std=c++23
+          cmake --build build/consumer-flags --verbose 2>&1 | tee build/consumer-flags/build.log
+          check_line build/consumer-flags/build.log
+          test -x build/consumer-flags/hello_batched_gemm
+          # pkg-config: the .pc names no -std.
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/batchlas-prefix/lib/pkgconfig"
+          cxx=$(pkg-config --variable=cxx batchlas)
+          # shellcheck disable=SC2046
+          echo "$cxx -std=c++23 examples/consumer/main.cc $(pkg-config --cflags --libs batchlas) -o build/hello_pc" \
+            | tee build/pkgconfig.log
+          # shellcheck disable=SC2046
+          "$cxx" -std=c++23 examples/consumer/main.cc $(pkg-config --cflags --libs batchlas) -o build/hello_pc \
+            2>&1 | tee -a build/pkgconfig.log
+          check_line build/pkgconfig.log
+          test -x build/hello_pc
+
+      - name: Build the header-only device API as C++23 (no run)
+        run: |
+          set -eu
+          examples/device_header_only_test.sh --compiler "$ACPP_PREFIX/bin/acpp" --std c++23 \
+            --build-include build/acpp-cuda/include --work-dir build/header-only --no-run \
+            -- --acpp-targets=cuda:sm_89 2>&1 | tee build/header-only.log
 
       - name: Upload the logs
         if: failure()
@@ -560,6 +604,10 @@ jobs:
           path: |
             build/acpp-cuda/configure.log
             build/consumer/build.log
+            build/consumer-flags/build.log
+            build/pkgconfig.log
+            build/header-only.log
+            build/header-only/*.log
 
   # ---------------------------------------------------------------------------
   # THE PRIMARY GATE. Everything above this line is text scanning, plus the

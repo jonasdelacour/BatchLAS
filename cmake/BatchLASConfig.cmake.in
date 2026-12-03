@@ -42,35 +42,44 @@ if(BatchLAS_SYCL_IMPL STREQUAL "ACPP")
         "-include${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@/batchlas/acpp/annexg_complex.hh")
 endif()
 
+# The public headers need C++20; no compile feature is exported (a consumer passing -std by hand
+# then got two, which acpp rejects), so an explicit lower standard fails here. Unset: not checked.
+if(DEFINED CMAKE_CXX_STANDARD AND NOT CMAKE_CXX_STANDARD STREQUAL ""
+   AND (CMAKE_CXX_STANDARD EQUAL 98 OR CMAKE_CXX_STANDARD LESS 20))
+    message(FATAL_ERROR "BatchLAS needs C++20 or later, but CMAKE_CXX_STANDARD is "
+        "${CMAKE_CXX_STANDARD}. Set CMAKE_CXX_STANDARD to 20 or later.")
+endif()
+
 option(BATCHLAS_REQUIRE_MATCHING_COMPILER
     "Make a CMAKE_CXX_COMPILER that differs from the one BatchLAS was built with a hard error instead of a warning"
     OFF)
 
+# A different clang >= 16 mangles like the build compiler, so it only notes the difference (one
+# line); GCC and older clang get the warning, since their link fails.
 if(BatchLAS_CXX_COMPILER AND CMAKE_CXX_COMPILER)
     get_filename_component(_batchlas_built_with "${BatchLAS_CXX_COMPILER}" REALPATH)
     get_filename_component(_batchlas_using "${CMAKE_CXX_COMPILER}" REALPATH)
     if(NOT _batchlas_built_with STREQUAL _batchlas_using)
         if(BATCHLAS_REQUIRE_MATCHING_COMPILER)
             set(_batchlas_compiler_message_type FATAL_ERROR)
+        elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|IntelLLVM)$"
+               AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 16)
+            set(_batchlas_compiler_message_type STATUS)
         else()
             set(_batchlas_compiler_message_type WARNING)
         endif()
-        message(${_batchlas_compiler_message_type}
-            "BatchLAS was built with\n"
-            "    ${BatchLAS_CXX_COMPILER}\n"
-            "but this project is configuring with\n"
-            "    ${CMAKE_CXX_COMPILER}\n"
-            "BatchLAS' public headers use C++20 constrained templates; clang mangles the "
-            "requires-clause into the symbol name and GCC (and clang < 16) does not, so the "
-            "headers will compile and the link will fail with 'undefined reference to "
-            "batchlas::Matrix<...>::Matrix(...)'. Configure the WHOLE consuming project with "
-            "-DCMAKE_CXX_COMPILER=${BatchLAS_CXX_COMPILER}.\n"
-            "Note also that BatchLAS no longer forces its own SYCL flags onto your translation "
-            "units; if your own sources use SYCL directly you must add "
-            "${BatchLAS_SYCL_COMPILE_OPTIONS} yourself (BatchLAS_SYCL_COMPILE_OPTIONS). This "
-            "${BatchLAS_SYCL_IMPL} install is compiled for: ${BatchLAS_SYCL_TARGETS} ${BatchLAS_SYCL_BACKEND_OPTIONS}.\n"
-            "Set BATCHLAS_REQUIRE_MATCHING_COMPILER=ON to make this an error, or ignore it if "
-            "you know the two compilers are ABI-compatible.")
+        if(_batchlas_compiler_message_type STREQUAL "STATUS")
+            message(STATUS "BatchLAS was built with ${BatchLAS_CXX_COMPILER}; your own SYCL kernels "
+                "need that compiler and BatchLAS_SYCL_COMPILE_OPTIONS")
+        else()
+            message(${_batchlas_compiler_message_type}
+                "BatchLAS was built with ${BatchLAS_CXX_COMPILER}, this project configures with "
+                "${CMAKE_CXX_COMPILER} (${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}). "
+                "GCC and clang < 16 do not mangle C++20 requires-clauses as clang does, so the link "
+                "fails with 'undefined reference to batchlas::...'. Use "
+                "-DCMAKE_CXX_COMPILER=${BatchLAS_CXX_COMPILER} (or clang >= 16); "
+                "BATCHLAS_REQUIRE_MATCHING_COMPILER=ON makes this an error.")
+        endif()
         unset(_batchlas_compiler_message_type)
     endif()
     unset(_batchlas_built_with)

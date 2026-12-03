@@ -63,10 +63,16 @@ Every option and preset: @ref guide_build.
 
 ### Building against BatchLAS
 
-**Configure the whole consuming project with the compiler BatchLAS was built with.** A mismatch
-compiles, then fails at link with undefined references to `batchlas::Matrix<...>` constructors.
-The package warns when `CMAKE_CXX_COMPILER` differs from the recorded one;
-`-DBATCHLAS_REQUIRE_MATCHING_COMPILER=ON` makes that an error.
+**Configure the whole consuming project with the compiler BatchLAS was built with.** GCC and
+clang < 16 compile the headers, then fail at link with undefined references to
+`batchlas::Matrix<...>` constructors (they mangle C++20 requires-clauses differently). The package
+warns for those, prints one status line for another clang >= 16 (host calls link; kernels of your
+own still need the build's compiler), and `-DBATCHLAS_REQUIRE_MATCHING_COMPILER=ON` makes any
+mismatch an error.
+
+The package sets no C++ standard: pick C++20 or later yourself, with `CMAKE_CXX_STANDARD` or a
+`-std` flag (never both: AdaptiveCpp rejects two `-std` flags). A `CMAKE_CXX_STANDARD` below 20 is
+a configure error.
 
 ```cmake
 cmake_minimum_required(VERSION 3.21)
@@ -89,16 +95,20 @@ Without CMake, the install's `lib/pkgconfig/batchlas.pc` gives the compiler and 
 
 ```bash
 export PKG_CONFIG_PATH=<prefix>/lib/pkgconfig
-$(pkg-config --variable=cxx batchlas) main.cc $(pkg-config --cflags --libs batchlas) -o my_app
+$(pkg-config --variable=cxx batchlas) -std=c++20 main.cc $(pkg-config --cflags --libs batchlas) -o my_app
 ./my_app
 ```
 
-Unlike the CMake package, its `Cflags`/`Libs` carry `-std=c++20`, the SYCL flags and the device
-targets the library was built with (your own kernels then run on the same devices; a later
-`-std=c++23` wins), and an rpath to `<prefix>/lib` and the DPC++ runtime. DPC++ still loads its
-device adapters (`libur_adapter_cuda.so`) from `LD_LIBRARY_PATH`: without
+Unlike the CMake package, its `Cflags`/`Libs` carry the SYCL flags and the device targets the
+library was built with (your own kernels then run on the same devices), and an rpath to
+`<prefix>/lib` and the DPC++ runtime. They carry no `-std`: name C++20 or later yourself, once.
+DPC++ still loads its device adapters (`libur_adapter_cuda.so`) from `LD_LIBRARY_PATH`: without
 `LD_LIBRARY_PATH=/opt/dpcpp-cuda/lib` the program starts and finds no device. AdaptiveCpp needs
 neither variable.
+
+For AdaptiveCpp multipass CUDA (`cuda:sm_XX`) neither the `.pc` nor `BatchLAS_SYCL_COMPILE_OPTIONS`
+names the CUDA toolkit the library was built with: your acpp uses its configured
+`default-cuda-path`, or the `--acpp-cuda-path=<12.x toolkit>` you pass.
 
 - `BatchLAS::batchlas` is the only target. On Linux it propagates `-Wl,--no-as-needed`; keep it if
   you override the link line.

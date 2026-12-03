@@ -1027,7 +1027,7 @@ endif()
 # SYCL flags a consumer would pass: the header-only device API (examples/device_header_only_test.sh).
 if(BATCHLAS_TEST_TARGET_SET STREQUAL "all" AND BATCHLAS_BASH_PROGRAM)
     if(BATCHLAS_SYCL_IMPL_ACPP)
-        set(_header_only_flags ${BATCHLAS_SYCL_CONSUMER_OPTIONS})
+        set(_header_only_flags ${BATCHLAS_SYCL_OWN_BUILD_OPTIONS})
     else()
         set(_header_only_flags -fsycl)
         if(BATCHLAS_SYCL_TARGETS_STRING)
