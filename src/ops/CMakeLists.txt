@@ -194,16 +194,15 @@ set(EXTENSIONS_LATRD_SOURCES
 # <T, N, NR> rows of <op>_tiny_kernel.hh. One TU was the long pole of a cold build (acpp: posv
 # 530 s, gesv 396 s); shards compile in parallel and are separate device modules at link.
 # Every row is in exactly one shard: a missing or repeated row fails here, and a row above
-# tiny_cap fails the ROW macro's static_assert. Balanced on acpp CPU-seconds per row (a TU costs
-# ~14 s before any row; posv cfloat:32:4, the largest row, ~130 s more). One layout serves both.
+# tiny_cap fails the ROW macro's static_assert. Keep a <T, N>'s NR rows in one shard: measured
+# (acpp, CPU-s, posv+gesv), these six cost 946 against 812 unsplit, one per type 1163 and NR
+# split across shards 1321. Longest shard (posv c32) 186 s against 455. One layout serves both.
 set(BATCHLAS_POSV_TINY_SHARDS
-    "c32_4|cfloat:32:4"
-    "c32_2|cfloat:32:2 cfloat:16:1 cfloat:16:2 cfloat:16:4"
-    "c32_1|cfloat:32:1 cfloat:8:1 cfloat:8:2 cfloat:8:4"
-    "s32_4|float:32:4 float:16:1 float:16:2 float:16:4"
-    "s32_12|float:32:1 float:32:2 float:8:1 float:8:2 float:8:4"
-    "d32_4|double:32:4 double:16:1 double:16:2 double:16:4 double:8:1 double:8:2 double:8:4"
-    "d32_12|double:32:1 double:32:2"
+    "c32|cfloat:32:1 cfloat:32:2 cfloat:32:4"
+    "c|cfloat:8:1 cfloat:8:2 cfloat:8:4 cfloat:16:1 cfloat:16:2 cfloat:16:4"
+    "s32|float:32:1 float:32:2 float:32:4"
+    "sd|float:8:1 float:8:2 float:8:4 float:16:1 float:16:2 float:16:4 double:8:1 double:8:2 double:8:4 double:16:1 double:16:2 double:16:4"
+    "d32|double:32:1 double:32:2 double:32:4"
     "z|cdouble:8:1 cdouble:8:2 cdouble:8:4 cdouble:16:1 cdouble:16:2 cdouble:16:4"
 )
 set(BATCHLAS_GESV_TINY_SHARDS ${BATCHLAS_POSV_TINY_SHARDS})
