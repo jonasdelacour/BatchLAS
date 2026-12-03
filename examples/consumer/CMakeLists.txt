@@ -19,9 +19,10 @@
 cmake_minimum_required(VERSION 3.21)
 project(batchlas_consumer CXX)
 
-# C++20 is the floor of the public headers; -DCMAKE_CXX_STANDARD=23 builds the consumer as C++23
-# (the ci.yml acpp-cuda-consumer job does).
-if(NOT DEFINED CMAKE_CXX_STANDARD)
+# C++20 is the floor of the public headers; -DCMAKE_CXX_STANDARD=23 builds the consumer as C++23, and
+# so does -DCMAKE_CXX_FLAGS=-std=c++23 with no CMAKE_CXX_STANDARD (the ci.yml acpp-cuda-consumer job
+# does both). The package adds no -std of its own.
+if(NOT DEFINED CMAKE_CXX_STANDARD AND NOT CMAKE_CXX_FLAGS MATCHES "-std=")
     set(CMAKE_CXX_STANDARD 20)
 endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

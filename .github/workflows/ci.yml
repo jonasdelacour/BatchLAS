@@ -568,11 +568,9 @@ jobs:
           check_line build/consumer/build.log
           test -x build/consumer/hello_batched_gemm
           # The fullerenes pattern: CMAKE_CXX_STANDARD unset, the standard in CMAKE_CXX_FLAGS.
-          # CMAKE_CXX_STANDARD is set to "" so examples/consumer's own default stays out.
           cmake -S examples/consumer -B build/consumer-flags \
             -DCMAKE_CXX_COMPILER="$ACPP_PREFIX/bin/acpp" \
-            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/batchlas-prefix" \
-            -DCMAKE_CXX_STANDARD= -DCMAKE_CXX_FLAGS=-std=c++23
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/batchlas-prefix" -DCMAKE_CXX_FLAGS=-std=c++23
           cmake --build build/consumer-flags --verbose 2>&1 | tee build/consumer-flags/build.log
           check_line build/consumer-flags/build.log
           test -x build/consumer-flags/hello_batched_gemm
