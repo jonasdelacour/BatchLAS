@@ -9,9 +9,10 @@
  * `launch<R, Tier, T>::buffer_size(extents...)` (the plan's size()) and the op carves its
  * pointers with the same plan, so size and use cannot drift apart. WorkspaceSize is one matrix's
  * local and global bytes, Workspace is that matrix's slice of both spaces, and Plan is the bump
- * allocator over them.
+ * allocator over them. A kernel that owns its local arena builds the Workspace with workspace().
  */
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 
@@ -155,6 +156,24 @@ template <class L, class G> BATCHLAS_DEVICE_INLINE Workspace sub_workspace(const
 /// @return `base + b * sz.global_bytes`
 BATCHLAS_DEVICE_INLINE std::byte* global_slice(std::byte* base, const WorkspaceSize& sz, std::int64_t b) {
     return base + static_cast<std::ptrdiff_t>(b) * static_cast<std::ptrdiff_t>(sz.global_bytes);
+}
+
+/// @brief One matrix's Workspace from memory the caller's own kernel owns.
+/// @ingroup api_device_launch
+///
+/// For a kernel that allocates its own local arena instead of local_workspace, and so has no
+/// launch::workspace. `local` points into local memory (the kernel's own `sycl::local_accessor`
+/// or work-group memory) and is cast back to the local address space, so the routine's accesses
+/// stay local loads and stores. A debug build asserts that both pointers are 16-byte aligned
+/// (WorkspaceSize::align).
+/// @param local the start of the routine's local slice, at least `local_bytes` long; 16-byte aligned
+/// @param global this matrix's global slice, at least `global_bytes` long (global_slice); 16-byte
+///        aligned, or nullptr when the routine needs none
+/// @return the Workspace the routine takes as `ws`
+BATCHLAS_DEVICE_INLINE Workspace workspace(std::byte* local, std::byte* global = nullptr) {
+    assert(reinterpret_cast<std::uintptr_t>(local) % 16 == 0 && "workspace: the local slice is not 16-byte aligned");
+    assert(reinterpret_cast<std::uintptr_t>(global) % 16 == 0 && "workspace: the global slice is not 16-byte aligned");
+    return {sycl::address_space_cast<sycl::access::address_space::local_space, sycl::access::decorated::yes>(local), global};
 }
 
 }  // namespace batchlas::device
