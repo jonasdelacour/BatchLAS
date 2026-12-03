@@ -76,8 +76,8 @@ std::string label(const Spec& s) {
 std::string name(const C& c, const Spec& s) { return select::to_string(c) + " " + label(s); }
 
 // One factored system per item: packed L\U at ld n+3 and a non-ld*n stride, B at ld n+2, the
-// interchange list as packed 1-based int32 in the first half of the int64 span. Everything a
-// solve may not touch -- ld pads, stride gaps, the second half of the pivot span -- holds a
+// interchange list as 1-based int64. Everything a
+// solve may not touch -- ld pads, stride gaps -- holds a
 // large finite poison the kernels would accept (in-range pivot 1, finite matrix entries).
 template <typename Scalar>
 struct Sys {
@@ -547,8 +547,8 @@ TYPED_TEST(GetrsCandidates, CanRunFalsePinsThrow) {
     }
 }
 
-// Under Backend::NETLIB (true int64 pivots) no native
-// family runs even on a GPU queue, because they read packed int32. Without LAPACKE
+// Under Backend::NETLIB no native family runs even on a GPU queue, a gate kept from the old
+// packed-int32 pivots. Without LAPACKE
 // (select::kHostNative) every NETLIB pivot is native, so there both natives solve under NETLIB.
 TYPED_TEST(GetrsCandidates, NetlibBackendRunsNoNativeFamily) {
 #if BATCHLAS_HAS_HOST_BACKEND

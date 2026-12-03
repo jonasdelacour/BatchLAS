@@ -2,7 +2,7 @@
 // sytrf, sytrs and sysv honour a batch mask (W4b), each family pinned strictly and reached, on
 // tests/masked_contract.hh: every mask pattern on a device-only mask, complex symmetric (not
 // Hermitian) data, padded ld and stride, both triangles, and a singular item (info > 0, which sysv's
-// solve skips). A, the packed int32 ipiv, info and B are all outputs: an inactive item keeps every
+// solve skips). A, the int64 ipiv, info and B are all outputs: an inactive item keeps every
 // byte. sytrs `blocked` runs its trsm on the masked part views (lift 1). The heavy tier adds the
 // saturating identical-item batch. evidence: docs/design/masked-batches.md#masked-batches-tests
 #include <gtest/gtest.h>

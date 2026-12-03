@@ -744,7 +744,7 @@ TEST(GesvTranscribedTable, RowsHoldTheTranscribedWindowOnSm89) {
 
 #if BATCHLAS_HAS_HOST_BACKEND
 // With netlib the typed suite skips NETLIB (CPU queue). Tiny refuses the NETLIB backend even on a
-// GPU device: netlib getrf writes true int64 pivots where the kernel packs int32. Blocked solves on
+// GPU device, a gate kept from the old packed-int32 pivots. Blocked solves on
 // the CPU. A vendor-free build (select::kHostNative) has only native pivots: there Tiny runs under
 // NETLIB on either device, and Blocked solves on the CPU through the native children.
 TEST(GesvNetlib, TinyRefusedBlockedSolves) {
