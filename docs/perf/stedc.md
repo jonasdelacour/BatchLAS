@@ -153,6 +153,38 @@ FMA its solve kernel ran 16% more FP64 instructions than the old solver (ncu).
 - The public `stedc` clears `info` once; callers running `stedc` twice on the same items (`gesvd`)
   must use the no-clear entry point.
 
+## stedc: the in-group device stedc and syevd
+
+`device::stedc` runs xLAED0's tree inside one work-group (@ref algo_syevd); `device::syevd` is
+`syev` Blocked with it in place of `steqr`. `benchmarks/device_syevd_benchmark.cc` times the stages
+as separate kernels on the same random matrices and on their `sytrd` tridiagonals. RTX 4090 (GPU
+1), batch 512, ms per matrix, median of 3 reps (spread under 2%), 2026-12-03, branch
+`device-syevd` at 5e94ed79. "d&c" is the divide and conquer of the GFN2 integration on its own
+matrices (`bench_sycl_linalg_words`), so that column is a target, not an A/B.
+
+| fp64 n | sytrd | syev without steqr | steqr Blocked | stedc (P = 32) | stedc (P = 8) | syev | syevd | d&c |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 160 | 0.041 | 0.053 | 0.200 | 0.057 | 0.048 | 0.377 | 0.121 | 0.157 |
+| 240 | 0.073 | 0.114 | 0.545 | 0.114 | 0.101 | 0.849 | 0.251 | 0.252 |
+| 280 | 0.098 | 0.160 | 0.916 | 0.167 | 0.146 | 1.307 | 0.357 | 0.372 |
+| 320 | 0.132 | 0.218 | 1.146 | 0.198 | 0.174 | 1.806 | 0.454 | 0.462 |
+
+| fp32 n | sytrd | syev without steqr | steqr Blocked | stedc (P = 32) | stedc (P = 8) | syev | syevd | d&c |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 160 | 0.011 | 0.013 | 0.023 | 0.005 | 0.007 | 0.053 | 0.030 | 0.049 |
+| 240 | 0.021 | 0.029 | 0.147 | 0.012 | 0.015 | 0.129 | 0.064 | 0.077 |
+| 280 | 0.028 | 0.041 | 0.301 | 0.018 | 0.024 | 0.247 | 0.090 | 0.095 |
+| 320 | 0.037 | 0.056 | 0.297 | 0.024 | 0.032 | 0.355 | 0.120 | 0.116 |
+
+- `steqr` is 63% of `syev` at fp64 \f$n = 320\f$ (its \f$O(n^3)\f$ rotations over a \f$Z\f$ outside
+  L2); everything else costs 0.47x of the d&c time or less, so swapping the tridiagonal solver
+  could close the gap.
+- `syevd` costs 3.1-4.0x less than `syev` at fp64 (1.8-3.0x at fp32), and 0.61-1.03x the d&c time.
+- In one kernel `syevd` costs about 10% (fp64) to 66% (fp32 \f$n = 160\f$) more than its two stage
+  kernels added up.
+- The secular partition width is precision-dependent: \f$P = 8\f$ is 12% faster at fp64,
+  \f$P = 32\f$ 25-31% faster at fp32. The default stays 32 until an alternating A/B confirms it.
+
 ## stedc: open debts
 
 - **Direct eigenvalues-only calls** still build eigenvectors
