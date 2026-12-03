@@ -49,8 +49,8 @@ int run(sycl::queue& q, int n, int batch) {
         constexpr std::size_t own_bytes = (kWg / 32 + 1) * sizeof(T);   // 8 partial sums + the total
         constexpr std::size_t lib_offset = (own_bytes + 15) / 16 * 16;   // the routine's slice: 16-aligned
         const std::size_t arena_bytes = lib_offset + sz.local_bytes;
-        if (arena_bytes > q.get_device().get_info<sycl::info::device::local_mem_size>()) {
-            tier = "too big";  // with_tier checked the routine's slice alone, not the kernel's own bytes
+        if (arena_bytes > device::local_mem_bytes(q.get_device(), kWg)) {
+            tier = "too big";  // with_tier checked the routine's slice alone, at the tier's own wg
             return;
         }
         // One global slice per matrix when the routine needs one (potrf: none, syev Blocked: some).

@@ -218,9 +218,11 @@ also starts on a 16-byte boundary (`WorkspaceSize::align`).
 - One `sycl::malloc_device` of `global_bytes * batch` bytes, cut by `global_slice(gws, sz, b)`,
   keeps every global slice aligned. If you cut the global part out of a scratch buffer of your
   own, round its start up to 16 bytes.
-- `with_tier` checks that the routine's slice fits the device's local memory. It does not count
-  your own bytes, so compare the whole arena with `info::device::local_mem_size` yourself, as the
-  example does.
+- `with_tier` checks that the routine's slice fits the device's local memory, at the tier's own
+  work-group size. It counts neither your own bytes nor your work-group size, so compare the whole
+  arena with `device::local_mem_bytes(q.get_device(), wg)` (`tier.hh`) yourself, as the example
+  does. Not with the raw `info::device::local_mem_size`: `local_mem_bytes` subtracts the per-item
+  launch scratch some backends need and is the capacity every library check uses.
 
 **From pointers to a Workspace.** `device::workspace(local, global)` (`workspace.hh`) turns the
 two pointers into the routine's `ws`. It casts `local`, a generic pointer such as
