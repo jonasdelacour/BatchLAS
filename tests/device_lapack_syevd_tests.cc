@@ -14,7 +14,9 @@
 //   - a 2^60 (fp32) / 2^500 (fp64) scaled copy, up and down: the same vectors bit for bit, W
 //     scaled exactly (stedc's power-of-two scaling)
 //   - info straddled on random input: max_sec_iter 1 gives 1, 50 gives 0
-//   - J = NoEigenVectors is syev Blocked's values-only path, bit for bit
+//   - J = NoEigenVectors (stedc<NoEigenVectors>): values against LAPACKE and W bit for bit the
+//     vectors run's, through the same cases (n = 512, multiplicity 8 at batch 512, batch 1024
+//     bit-identical, subnormal, NaN / inf, info straddle); its buffer_size against the stages
 //   - multiplicity 8 at batch 512 (n 128, 160, 240), each item its own reflector pair: info 0 on
 //     every item, values against the exact spectrum, residual and orthogonality over all 512
 //   - a tridiagonal scaled into the subnormal range: the same vectors, W with one rounding
@@ -259,6 +261,19 @@ template <class T> void expect_accurate(Dev& dev, const Batch<T>& B, const Out<T
     EXPECT_VERIFY(T, Check::orthogonality, n, MV::orthogonality(*dev.ctx, V, items)) << tag;
 }
 
+template <JobType J, class T> void expect_job(Dev& dev, const Batch<T>& B, const Out<T>& o, const std::vector<int>& items, const std::string& tag) {
+    if constexpr (J == kV) expect_accurate(dev, B, o, items, tag);
+    else expect_values(B, o, items, tag);
+}
+// W of a values-only run bit for bit equal to W of the vectors run on the same batch: both are
+// the one stedc tree, the values-only one with Z in its workspace.
+template <class T> int w_differs(const Out<T>& a, const Out<T>& b, int n, int batch) {
+    int d = 0;
+    for (int it = 0; it < batch; ++it)
+        for (int i = 0; i < n; ++i) d += !same_bits(a.w[std::size_t(it) * a.sw + i * kWInc], b.w[std::size_t(it) * b.sw + i * kWInc]);
+    return d;
+}
+
 template <class T> class DeviceApiSyevd : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -281,19 +296,23 @@ using ComplexTypes = ::testing::Types<std::complex<float>, std::complex<double>>
 TYPED_TEST_SUITE(DeviceApiSyevdComplex, ComplexTypes);
 
 // One launch per n, item k of kind k; Lower storage.
-template <class T> void hard_spectra(Dev& dev, std::initializer_list<int> ns) {
+// Values only also: W bit for bit the vectors run's.
+template <JobType J, class T> void hard_spectra(Dev& dev, std::initializer_list<int> ns) {
     for (int n : ns) {
         const std::string tag = "n=" + std::to_string(n);
         const auto B = make_batch<T>(n, kKinds, Uplo::Lower, [&](int b) { return kind_matrix<T>(b, n, 3 + b); });
-        const auto o = run<kV, Uplo::Lower>(dev, B);
+        const auto o = run<J, Uplo::Lower>(dev, B);
         for (int b = 0; b < kKinds; ++b) EXPECT_EQ(o.info[b], 0) << tag << " kind " << b;
         EXPECT_EQ(pads_touched(B, o), 0) << tag;
-        expect_accurate(dev, B, o, {0, 1, 2, 3}, tag);
+        expect_job<J>(dev, B, o, {0, 1, 2, 3}, tag);
+        if constexpr (J == kN) EXPECT_EQ(w_differs(o, run<kV, Uplo::Lower>(dev, B), n, kKinds), 0) << tag << ": values only against vectors";
     }
 }
-TYPED_TEST(DeviceApiSyevd, HardSpectraAgainstLapacke) { hard_spectra<TypeParam>(this->dev, {1, 2, 31, 32, 33, 63, 65, 320}); }
+TYPED_TEST(DeviceApiSyevd, HardSpectraAgainstLapacke) { hard_spectra<kV, TypeParam>(this->dev, {1, 2, 31, 32, 33, 63, 65, 320}); }
+TYPED_TEST(DeviceApiSyevd, ValuesOnlyHardSpectraAgainstLapacke) { hard_spectra<kN, TypeParam>(this->dev, {1, 2, 31, 32, 33, 63, 65, 320}); }
 // The ceiling launch: n = 512 needs the most workspace and the deepest tree here (heavy tier).
-TYPED_TEST(DeviceApiSyevd, HardSpectraGradedHermitianRunsAtN512) { hard_spectra<TypeParam>(this->dev, {511, 512}); }
+TYPED_TEST(DeviceApiSyevd, HardSpectraGradedHermitianRunsAtN512) { hard_spectra<kV, TypeParam>(this->dev, {511, 512}); }
+TYPED_TEST(DeviceApiSyevd, ValuesOnlyHardSpectraGradedHermitianRunsAtN512) { hard_spectra<kN, TypeParam>(this->dev, {511, 512}); }
 
 // n / 8 distinct integers around 0, each of multiplicity 8 (a fullerene-like spectrum), as H2 H1
 // D H1 H2 with the item's own reflector pair. Exact clusters split over the leaves: the merges
@@ -329,15 +348,14 @@ template <class T> std::vector<std::complex<double>> clustered_matrix(int n, std
 
 // 512 such items per n, info 0 on every one (the merges once stalled at info 1 on 0.2-3% of
 // them), the values against the exact spectrum, residual and orthogonality over the whole batch.
-TYPED_TEST(DeviceApiSyevd, SaturatingClusteredBatchConverges) {
-    using T = TypeParam;
+template <JobType J, class T> void clustered_batch() {
     using MV = MatrixView<T, MatrixFormat::Dense>;
     constexpr int kBatch = 512;
     for (int n : {128, 160, 240}) {
         Dev dev;
         const std::string tag = "clustered n=" + std::to_string(n);
         const auto B = make_batch<T>(n, kBatch, Uplo::Lower, [&](int b) { return clustered_matrix<T>(n, 1000 + b); });
-        const auto o = run<kV, Uplo::Lower>(dev, B);
+        const auto o = run<J, Uplo::Lower>(dev, B);
         int bad_info = 0;
         for (int b = 0; b < kBatch; ++b) bad_info += o.info[b] != 0;
         EXPECT_EQ(bad_info, 0) << tag;
@@ -349,6 +367,7 @@ TYPED_TEST(DeviceApiSyevd, SaturatingClusteredBatchConverges) {
             for (int i = 0; i < n; ++i) err = std::max(err, std::fabs(w[i] - ref[i]));
         }
         EXPECT_VERIFY(T, Check::values, n, err / std::max(std::fabs(ref.front()), std::fabs(ref.back()))) << tag;
+        if constexpr (J == kN) continue;
         T* full = dev.up(B.full);
         const MV A0(full, n, n, n, n * n, kBatch);
         const MV V(o.a, n, n, B.ld, B.ld * n, kBatch);
@@ -359,6 +378,8 @@ TYPED_TEST(DeviceApiSyevd, SaturatingClusteredBatchConverges) {
         EXPECT_VERIFY(T, Check::orthogonality, n, MV::orthogonality(*dev.ctx, V, every)) << tag;
     }
 }
+TYPED_TEST(DeviceApiSyevd, SaturatingClusteredBatchConverges) { clustered_batch<kV, TypeParam>(); }
+TYPED_TEST(DeviceApiSyevd, SaturatingClusteredValuesOnlyConverges) { clustered_batch<kN, TypeParam>(); }
 
 TYPED_TEST(DeviceApiSyevd, UpperIgnoresThePoisonedLowerTriangle) {
     using T = TypeParam;
@@ -371,12 +392,12 @@ TYPED_TEST(DeviceApiSyevd, UpperIgnoresThePoisonedLowerTriangle) {
     }
 }
 
-TYPED_TEST(DeviceApiSyevd, SaturatingBatchIsBitIdentical) {
-    using T = TypeParam;
+// Values only compares sytrd's reflectors left in A as well.
+template <JobType J, class T> void saturating_batch(Dev& dev) {
     constexpr int kBatch = 1024;
     for (int n : {33, 65}) {
         const auto B = make_batch<T>(n, kBatch, Uplo::Lower, [&](int) { return kind_matrix<T>(0, n, 11); });
-        const auto o = run<kV, Uplo::Lower>(this->dev, B);
+        const auto o = run<J, Uplo::Lower>(dev, B);
         const std::size_t per_a = std::size_t(B.ld) * n;
         int diff = 0, bad_info = 0;
         for (int b = 1; b < kBatch; ++b) {
@@ -386,9 +407,11 @@ TYPED_TEST(DeviceApiSyevd, SaturatingBatchIsBitIdentical) {
         }
         EXPECT_EQ(diff, 0) << "n=" << n;
         EXPECT_EQ(bad_info + (o.info[0] != 0), 0) << "n=" << n;
-        expect_accurate(this->dev, B, o, {0, kBatch - 1}, "saturating n=" + std::to_string(n));
+        expect_job<J>(dev, B, o, {0, kBatch - 1}, "saturating n=" + std::to_string(n));
     }
 }
+TYPED_TEST(DeviceApiSyevd, SaturatingBatchIsBitIdentical) { saturating_batch<kV, TypeParam>(this->dev); }
+TYPED_TEST(DeviceApiSyevd, SaturatingValuesOnlyBatchIsBitIdentical) { saturating_batch<kN, TypeParam>(this->dev); }
 
 // Items: A, 2^k A, 2^-k A (k = 60 fp32, 500 fp64; random symmetric, no underflow on the way).
 TYPED_TEST(DeviceApiSyevd, PowerOfTwoScaledCopyGivesTheSameVectors) {
@@ -418,8 +441,7 @@ TYPED_TEST(DeviceApiSyevd, PowerOfTwoScaledCopyGivesTheSameVectors) {
 // W21+ with a 2^-6 glue, already tridiagonal (real T: tau = 0; every entry exact), and its copy scaled
 // into the subnormal range (largest entry 10 * 2^-k, k = 140 fp32, 1060 fp64): the same vectors
 // bit for bit and W scaled with one rounding. stedc's 2^-ilogb(max) overflows there.
-TYPED_TEST(DeviceApiSyevd, SubnormalScaledTridiagonalGivesTheSameVectors) {
-    using T = TypeParam;
+template <JobType J, class T> void subnormal_copy(Dev& dev) {
     const int k = std::is_same_v<Re<T>, float> ? 140 : 1060;
     for (int n : {33, 65}) {
         const auto B = make_batch<T>(n, 2, Uplo::Lower, [&](int b) {
@@ -434,84 +456,56 @@ TYPED_TEST(DeviceApiSyevd, SubnormalScaledTridiagonalGivesTheSameVectors) {
             }
             return a;
         });
-        const auto o = run<kV, Uplo::Lower>(this->dev, B);
+        const auto o = run<J, Uplo::Lower>(dev, B);
         EXPECT_EQ(o.info[0], 0) << "n=" << n;
         EXPECT_EQ(o.info[1], 0) << "n=" << n;
         const std::size_t per_a = std::size_t(B.ld) * n;
         int diff = 0;
-        for (std::size_t x = 0; x < per_a; ++x) diff += !same_bits(o.a[per_a + x], o.a[x]);
+        if constexpr (J == kV)
+            for (std::size_t x = 0; x < per_a; ++x) diff += !same_bits(o.a[per_a + x], o.a[x]);
         for (int i = 0; i < n; ++i) diff += !same_bits(T(o.w[std::size_t(o.sw) + i * kWInc]), T(std::ldexp(o.w[i * kWInc], -k)));
         EXPECT_EQ(diff, 0) << "n=" << n << " scale 2^-" << k;
-        expect_accurate(this->dev, B, o, {0}, "subnormal n=" + std::to_string(n));
+        expect_job<J>(dev, B, o, {0}, "subnormal n=" + std::to_string(n));
     }
 }
+TYPED_TEST(DeviceApiSyevd, SubnormalScaledTridiagonalGivesTheSameVectors) { subnormal_copy<kV, TypeParam>(this->dev); }
+TYPED_TEST(DeviceApiSyevd, ValuesOnlySubnormalScaledTridiagonal) { subnormal_copy<kN, TypeParam>(this->dev); }
 
 // Every entry NaN (item 1) or +inf (item 2) beside a graded item 0, on the 1e30-poisoned workspace:
 // no fault, info 1 on the non-finite items, item 0 accurate. stedc's rank once collided on NaN
 // and gathered columns through unwritten (poisoned) workspace indices.
-TYPED_TEST(DeviceApiSyevd, NonFiniteInputReportsWithoutFaulting) {
-    using T = TypeParam;
+template <JobType J, class T> void non_finite(Dev& dev) {
     for (int n : {33, 320}) {
         const auto B = make_batch<T>(n, 3, Uplo::Lower, [&](int b) {
             if (b == 0) return kind_matrix<T>(0, n, 31);
             const double v = b == 1 ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();
             return std::vector<std::complex<double>>(std::size_t(n) * n, std::complex<double>(v, kCplx<T> ? v : 0.0));
         });
-        const auto o = run<kV, Uplo::Lower>(this->dev, B);
+        const auto o = run<J, Uplo::Lower>(dev, B);
         EXPECT_EQ(o.info[0], 0) << "n=" << n;
         EXPECT_EQ(o.info[1], 1) << "n=" << n << " NaN";
         EXPECT_EQ(o.info[2], 1) << "n=" << n << " inf";
         EXPECT_EQ(pads_touched(B, o), 0) << "n=" << n;
-        expect_accurate(this->dev, B, o, {0}, "non-finite neighbours n=" + std::to_string(n));
+        expect_job<J>(dev, B, o, {0}, "non-finite neighbours n=" + std::to_string(n));
     }
 }
+TYPED_TEST(DeviceApiSyevd, NonFiniteInputReportsWithoutFaulting) { non_finite<kV, TypeParam>(this->dev); }
+TYPED_TEST(DeviceApiSyevd, ValuesOnlyNonFiniteInputReportsWithoutFaulting) { non_finite<kN, TypeParam>(this->dev); }
 
-TYPED_TEST(DeviceApiSyevd, InfoStraddlesTheSecularCap) {
-    using T = TypeParam;
+template <JobType J, class T> void info_straddle(Dev& dev) {
     const int n = 65;
     // Random input: no item deflates so far that every root is exact in one step.
     const auto B = make_batch<T>(n, 3, Uplo::Lower, [&](int b) { return random_sym<T>(n, 17 + b); });
-    const auto lo = run<kV, Uplo::Lower>(this->dev, B, 1);
-    const auto hi = run<kV, Uplo::Lower>(this->dev, B, 50);
+    const auto lo = run<J, Uplo::Lower>(dev, B, 1);
+    const auto hi = run<J, Uplo::Lower>(dev, B, 50);
     for (int b = 0; b < 3; ++b) {
         EXPECT_EQ(lo.info[b], 1) << "max_sec_iter 1, item " << b;
         EXPECT_EQ(hi.info[b], 0) << "max_sec_iter 50, item " << b;
     }
 }
 
-// J = NoEigenVectors runs syev Blocked's values-only path (xSYEVD with jobz = N calls xSTERF).
-// Complex T checks the values against LAPACKE instead: with the complex syev<kN> kernel in this
-// unit, DPC++'s spir64_x86_64 link segfaults (X86 Execution Dependency Fix, 2026-12-04).
-template <class T> class SyevBlockedValues;
-TYPED_TEST(DeviceApiSyevd, ValuesOnlyIsSyevBlocked) {
-    using T = TypeParam;
-    const int n = 65;
-    const auto B = make_batch<T>(n, kKinds, Uplo::Lower, [&](int b) { return kind_matrix<T>(b, n, 23); });
-    const auto d = run<kN, Uplo::Lower>(this->dev, B);
-    for (int b = 0; b < kKinds; ++b) EXPECT_EQ(d.info[b], 0);
-    if constexpr (kCplx<T>) {
-        expect_values(B, d, {0, 1, 2, 3}, "values only");
-    } else {
-        using L = dv::launch<dv::routine::syev<kN, Uplo::Lower>, Tier, T>;
-        T* a = this->dev.up(B.a);
-        Re<T>* w = this->dev.up(std::vector<Re<T>>(std::size_t(n) * kKinds, Re<T>(0)));
-        const auto sz = L::buffer_size(n);
-        std::byte* gws = reinterpret_cast<std::byte*>(this->dev.up(std::vector<Re<T>>(sz.global_bytes * kKinds / sizeof(Re<T>) + 1, Re<T>(0))));
-        const int ld = B.ld;
-        this->dev.q().submit([&](sycl::handler& h) {
-            auto slm = dv::local_workspace<L>(h, sz);
-            h.parallel_for<SyevBlockedValues<T>>(L::nd_range(kKinds), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
-                const auto s = L::slot(it, kKinds);
-                (void)dv::syev<kN, Uplo::Lower, Tier>(L::exec(it), dv::mat(a + std::size_t(s.b) * ld * n, n, n, ld), dv::vec(w + std::size_t(s.b) * n, n),
-                                                      L::workspace(it, slm, gws, sz));
-            });
-        }).wait_and_throw();
-        int diff = 0;
-        for (int b = 0; b < kKinds; ++b)
-            for (int i = 0; i < n; ++i) diff += !same_bits(d.w[std::size_t(b) * d.sw + i * kWInc], w[std::size_t(b) * n + i]);
-        EXPECT_EQ(diff, 0);
-    }
-}
+TYPED_TEST(DeviceApiSyevd, InfoStraddlesTheSecularCap) { info_straddle<kV, TypeParam>(this->dev); }
+TYPED_TEST(DeviceApiSyevd, ValuesOnlyInfoStraddlesTheSecularCap) { info_straddle<kN, TypeParam>(this->dev); }
 
 TYPED_TEST(DeviceApiSyevdComplex, HermitianBothTriangles) {
     using T = TypeParam;
@@ -527,6 +521,32 @@ TYPED_TEST(DeviceApiSyevdComplex, HermitianBothTriangles) {
     }
 }
 
+// The values-only workspace from its stages, each slot 16-byte aligned: d, e, tau (T), the real
+// tridiagonal (complex T), the ranks, then one slice for the larger of sytrd's and stedc's.
+// stedc<NoEigenVectors>: 8 n-vectors of reals, 11 of ints (one n + 1 long), Q', its scratch and
+// its own Z (n^2 reals each).
+template <class T> void expect_values_only_size(int n) {
+    const auto r16 = [](std::size_t b) { return (b + 15) / 16 * 16; };
+    const std::size_t un = n, um = n > 1 ? un - 1 : 1, nn = un * un, S = sizeof(T), R = sizeof(Re<T>), I = sizeof(std::int32_t);
+    const std::size_t stedc_g = 8 * r16(un * R) + 10 * r16(un * I) + r16((un + 1) * I) + 3 * r16(nn * R);
+    const auto st = dv::buffer_size<dv::routine::stedc<kN>, dv::tier::Blocked<1>, Re<T>>(n);
+    EXPECT_EQ(st.global_bytes, stedc_g) << n;
+    const auto tr = dv::buffer_size<dv::routine::sytrd<Uplo::Lower>, Tier, T>(n);
+    const std::size_t g = r16(un * S) + 2 * r16(um * S) + (kCplx<T> ? r16(un * R) + r16(um * R) : 0) + r16(un * I) + r16(std::max(tr.global_bytes, stedc_g));
+    const auto s = dv::buffer_size<dv::routine::syevd<kN, Uplo::Lower>, Tier, T>(n);
+    EXPECT_EQ(s.global_bytes, g) << n;
+    EXPECT_EQ(s.local_bytes, std::max(tr.local_bytes, st.local_bytes)) << n;
+}
+
+TEST(DeviceApiSyevdTier, ValuesOnlyBufferSizeIsItsStages) {
+    for (int n : {1, 2, 33, 320, 512, 1000}) {
+        expect_values_only_size<float>(n);
+        expect_values_only_size<double>(n);
+        expect_values_only_size<std::complex<float>>(n);
+        expect_values_only_size<std::complex<double>>(n);
+    }
+}
+
 TEST(DeviceApiSyevdTier, WithTierAndBufferSize) {
     using T = double;
     using R = dv::routine::syevd<kV, Uplo::Lower>;
@@ -538,7 +558,6 @@ TEST(DeviceApiSyevdTier, WithTierAndBufferSize) {
         EXPECT_GE(s.global_bytes, std::size_t(n) * n * sizeof(T) + q.global_bytes) << n;
         EXPECT_GE(s.local_bytes, q.local_bytes) << n;
         EXPECT_GE(s.global_bytes, sv.global_bytes) << n;
-        EXPECT_EQ((dv::buffer_size<dv::routine::syevd<kN, Uplo::Lower>, Tier, T>(n)), (dv::buffer_size<dv::routine::syev<kN, Uplo::Lower>, Tier, T>(n))) << n;
     }
     static_assert(std::is_same_v<dv::resolve_tier_t<R, T, dv::tier::upto<1 << 20>>, Tier>);
     Dev dev;

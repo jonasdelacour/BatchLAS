@@ -6,12 +6,14 @@
 /// divide and conquer.
 ///
 /// syev's `tier::Blocked<NB>` body (sytrd, the tridiagonal solve, ormqr) with `stedc` in place
-/// of `steqr` when vectors are wanted; without vectors it is syev's (xSYEVD with jobz = N calls
-/// xSTERF). A complex matrix's real tridiagonal is solved into a real Z, then lifted by the phase
-/// similarity.
+/// of `steqr`, with or without vectors. Without vectors it departs from LAPACK (xSYEVD with
+/// jobz = N calls xSTERF): `stedc<NoEigenVectors>` forms the vectors in its workspace, which
+/// costs n^2 reals and is faster than the serial QL sweep. A complex matrix's real tridiagonal is
+/// solved into a real Z, then lifted by the phase similarity.
 /// @ingroup api_device_lapack_eig
-// The syevd design (2026-12): docs/algorithms/syevd.md. The step is detail::StedcStep; the
-// driver and its workspace plan are syev's (syev.hh, detail::syev_blocked_run).
+// The syevd design (2026-12): docs/algorithms/syevd.md. The steps are detail::StedcStep and
+// detail::StedcValuesStep; the driver and its workspace plan are syev's (syev.hh,
+// detail::syev_blocked_run).
 
 #include <cstdint>
 #include <type_traits>
@@ -28,11 +30,8 @@ namespace batchlas::device {
 /// @tparam Real  the matrix's real type
 /// @ingroup api_device_lapack_eig
 template <class Real> struct SyevdOptions {
-    /// The secular iteration cap per root (`stedc`'s, with vectors); a root that reaches it makes
-    /// `info` 1.
+    /// The secular iteration cap per root (`stedc`'s); a root that reaches it makes `info` 1.
     std::int32_t max_sec_iter = 50;
-    /// Sweep cap per unreduced block of the values-only `steqr` (syev's).
-    int max_sweeps = 400;
 };
 
 namespace detail {
@@ -51,7 +50,21 @@ template <class R> struct StedcStep {
         return stedc<JobType::EigenVectors, tier::Blocked<1>>(ex, d, e, d, z, ws, StedcOptions<R>{max_sec_iter});
     }
 };
-template <bool V, class R> using syevd_step = std::conditional_t<V, StedcStep<R>, SteqrStep<false, R>>;
+// The values-only step: stedc<NoEigenVectors, Blocked<1>>, its Z in the step's workspace. It
+// writes the eigenvalues over d as StedcStep does and leaves z untouched.
+template <class R> struct StedcValuesStep {
+    static constexpr bool real_z = false;
+    std::int32_t max_sec_iter;
+    static constexpr WorkspaceSize buffer_size(int n) {
+        return device::buffer_size<routine::stedc<JobType::NoEigenVectors>, tier::Blocked<1>, R>(n);
+    }
+    template <int WG, class D, class E, class Z>
+    BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z&, const Workspace& ws) const {
+        static_assert(WG == wg_size, "syevd: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
+        return stedc<JobType::NoEigenVectors, tier::Blocked<1>>(ex, d, e, d, ws, StedcOptions<R>{max_sec_iter});
+    }
+};
+template <bool V, class R> using syevd_step = std::conditional_t<V, StedcStep<R>, StedcValuesStep<R>>;
 }  // namespace detail
 
 namespace routine {
@@ -69,7 +82,8 @@ template <JobType J, Uplo UL> struct syevd {
 /// (`wg_size` 256, `sg_size` 32), global and local workspace.
 ///
 /// With vectors the global workspace is about 3 n^2 elements (syev's is about 1.2 n^2): Z, and
-/// `stedc`'s two n x n blocks in the slice the stages share.
+/// `stedc`'s two n x n blocks in the slice the stages share. Without vectors it is about 3 n^2
+/// reals: `stedc`'s two blocks and its own Z, in that slice.
 /// @ingroup api_device_lapack_eig
 template <JobType J, Uplo UL, int NB, class Alg, class Scalar> struct tier_info<routine::syevd<J, UL>, tier::Blocked<NB, Alg>, Scalar> {
     static constexpr int wg_size = detail::blocked_cfg<Scalar>::threads;  // 256: sytrd's, stedc's and ormqr's
@@ -97,19 +111,17 @@ template <JobType J, Uplo UL, class Scalar> struct tiers<routine::syevd<J, UL>, 
 /// Eigenvalues sort with NaN last and ties by index. One matrix per `WorkGroup<256>`, COLLECTIVE
 /// over the work-group, which runs at sub-group size 32 (`BATCHLAS_REQD_SG_SIZE(L::sg_size)`).
 /// `ws.global` is this matrix's slice.
-/// @tparam J     `JobType::EigenVectors` (divide and conquer) or `JobType::NoEigenVectors`
-///               (syev's QL/QR)
+/// @tparam J     `JobType::EigenVectors` or `JobType::NoEigenVectors`; both divide and conquer
 /// @tparam UL    the triangle of A that is read
 /// @tparam Tier  `tier::Blocked<NB>`, from `with_tier`
 /// @param[in]     ex    `launch<R, Tier, T>::exec(it)`, a `WorkGroup<256>`
 /// @param[in,out] A     the n x n matrix (a `Mat`); the eigenvectors on return, as above
 /// @param[out]    W     n reals, the eigenvalues ascending (a vector operand or a `Real*`)
 /// @param         ws    this matrix's slices of `buffer_size<routine::syevd<J, UL>, Tier, T>(n)`
-/// @param[in]     opts  the secular iteration cap and the values-only sweep cap
+/// @param[in]     opts  the secular iteration cap
 /// @param[in]     live  false for a dead slot: A and W are neither read nor written
 /// @retval 0   success, and always when `live` is false
-/// @retval k   (k > 0) not converged: 1 when a secular root or a leaf ran out (with vectors), the
-///             number of off-diagonal entries left nonzero (without)
+/// @retval 1   not converged: a secular root or a leaf ran out
 /// @retval -2  A is not square, or n < 1
 /// @return     The value is uniform over the executor.
 /// @ingroup api_device_lapack_eig
@@ -128,7 +140,7 @@ BATCHLAS_DEVICE_INLINE int syevd(const Ex& ex, const MA& A, const WV& W, const W
     const auto a = l3::global_of(A);
     if (a.m < 1 || a.n != a.m) return -2;
     if constexpr (kVecs) return detail::syev_blocked_run<true, UL, Tr::nb>(ex, a, W, ws, detail::StedcStep<Re>{opts.max_sec_iter});
-    else return detail::syev_blocked_run<false, UL, Tr::nb>(ex, a, W, ws, detail::SteqrStep<false, Re>{SteqrOptions{opts.max_sweeps}});
+    else return detail::syev_blocked_run<false, UL, Tr::nb>(ex, a, W, ws, detail::StedcValuesStep<Re>{opts.max_sec_iter});
 }
 
 }  // namespace batchlas::device
