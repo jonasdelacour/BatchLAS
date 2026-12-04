@@ -36,6 +36,12 @@
 //                                                    an illegal address)
 //   stedc's sort_rank without the NaN order       -> NonFiniteInputReportsWithoutFaulting (an
 //                                                    illegal address)
+// and (2026-12-04):
+//   the phase chain S left at 1                   -> every complex vectors case
+//   the values-only step skips stedc              -> every ValuesOnly case, all four types
+//   the values-only step ignores max_sec_iter     -> ValuesOnlyInfoStraddlesTheSecularCap
+//   the values-only step sized as the vectors one -> ValuesOnlyBufferSizeIsItsStages, and an
+//                                                    illegal address
 #include <gtest/gtest.h>
 #include <tests/test_utils.hh>
 
