@@ -163,7 +163,13 @@ tile at every W, with 32 (W = 32) down to 4 (W = 256) elements per item. A compl
 of more than 8 (`complex<float>`) or 16 (`complex<double>`) elements went to a stack frame, so
 complex takes a narrower tile instead: `complex<float>` 16 x 16 at W = 32 and 32 x 16 at 64,
 `complex<double>` 32 x 16 at 32 (the table in `l3::cfg::ForWidth`). Those tiles stage less, so
-`buffer_size` is smaller there; it is the same at every W for real types. Set the width this way
+`buffer_size` is smaller there; it is the same at every W for real types. `getrs`, and the solve
+in `gesv`, choose their own trailing-update tile from the width, the type and nrhs, whatever
+geometry `Alg` names. A tile's empty columns cost as much arithmetic as full ones, so for double
+and `complex<double>` nrhs <= 16 runs on a 16-column tile of the same width (real double at
+W = 256 keeps the 32-column one); FP32 measured no gain. Complex runs on fma chains, four fma per
+complex multiply-add instead of six operations. The narrow tile stages no more than getrf's, so
+`buffer_size` does not depend on nrhs. Set the width this way
 for `getrf`, `getrs`, `gesv` and `syev` (whose `sytrd`, `steqr`
 and `ormqr` stages run at that W). Name the tier in your own `List` (the default lists hold `Blocked<NB>` at 256). The other Blocked
 tiers have a fixed width ([limitations](#device-guide-known-limitations)). Reductions run in a
@@ -181,6 +187,21 @@ launch, kernel time only, `getrf` and `syev` with vectors:
 
 Smaller matrices favour smaller W: at n = 32, `syev` at W = 32 is 3.5 to 8 times faster than at
 W = 256 for every type.
+
+`getrs` (NoTrans) on the same box, n = 128, 4096 matrices, microseconds per matrix for nrhs = 1 and
+nrhs = 16:
+
+| W | float | complex float | double | complex double |
+| --- | --- | --- | --- | --- |
+| 32 | 0.23 / 0.61 | 0.40 / 1.06 | 0.58 / 0.79 | 2.1 / 2.6 |
+| 64 | 0.25 / 0.42 | 0.34 / 1.01 | 0.65 / 0.76 | 2.3 / 2.5 |
+| 128 | 0.29 / 0.43 | 0.50 / 0.68 | 0.68 / 0.80 | 2.2 / 2.4 |
+| 256 | 0.47 / 0.56 | 0.81 / 1.00 | 1.20 / 1.30 | 2.8 / 2.9 |
+
+Counting a complex multiply-add as four real ones, complex `getrs` runs at or above its real
+type's rate at every W, n and nrhs measured (n 16 to 256, nrhs 1 to 64), except n = 16 with
+nrhs >= 16 in `complex<float>` at W = 64 and 128 (0.8 to 1.0): there the whole solve is the
+diagonal block, one item per right-hand side column.
 
 `with_tier<Routine, T, List = tiers_t<Routine, T>>(device_or_limits, n, f, name = Routine::name)`
 runs on the host. It calls `f(Tier{})` for the first tier of `List` that admits `n`, fits the
