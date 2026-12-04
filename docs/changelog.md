@@ -24,6 +24,34 @@ short hexadecimal ids are commits of the 1.0 release branch.
   (included by `<batchlas/device/lapack.hh>`), the sparse ones in
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
+- `device::syevd<J, UL, tier::Blocked<32>>` (`<batchlas/device/lapack/syevd.hh>`): xSYEVD /
+  xHEEVD in one work-group, `syev`'s `sytrd` and `ormqr` around the in-group `stedc`. Its global
+  workspace is about \f$3n^2\f$ elements per matrix (`syev` Blocked: about \f$1.2n^2\f$). Without
+  vectors it also runs `stedc` (`NoEigenVectors`, about \f$3n^2\f$ reals of workspace), not
+  LAPACK's xSTERF: its W is bit for bit that of the run with vectors, not `syev`'s.
+
+### Changed {#changelog-unreleased-changed}
+
+- `device::stedc` (and with it `device::bdsdc`) runs LAPACK's tree: (d, e) scaled by a power of two,
+  leaves of at most 32 solved by `steqr<Cta<32>>`, the merges level by level. Its eigenvalues and
+  vectors change in the last bits, its `buffer_size` changes, and `info` is also 1 when a leaf does
+  not converge.
+
+### Fixed {#changelog-unreleased-fixed}
+
+- `stedc` (the host route and `device::stedc`) returned `info` 1, with tridiagonal residuals up to
+  \f$6 \cdot 10^{-12}\f$, on 0.2-3% of matrices with an exactly repeated spectrum, and on the fp64 glued
+  Wilkinson matrix at \f$n = 511, 512\f$. `laed2` now uses xLAED2's deflation test, \f$|t c s| \le
+  \mathrm{tol}\f$ against the last kept pole, in place of a gap test on adjacent poles
+  ([evidence](perf/stedc.md#stedc-the-pair-deflation-test)). The host route still stalls on the
+  fp64 glued Wilkinson matrix at \f$n = 512\f$.
+- `device::stedc` scaled a tridiagonal whose largest entry is subnormal by an infinite factor;
+  each entry is now scaled with `ldexp`.
+- `device::stedc` called the host `VectorView` accessors, whose debug asserts left
+  `__assert_fail` unresolved when an AdaptiveCpp CUDA consumer built without `NDEBUG`.
+- `device::stedc` ranked NaN poles with collisions, so on a non-finite matrix its merges read
+  columns through unwritten workspace indices (an illegal address in `device::syevd`). NaN now
+  ranks last; such a matrix returns `info` 1.
 
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 

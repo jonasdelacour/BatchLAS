@@ -160,6 +160,11 @@ template <JobType J, Uplo UL> struct routine_call<routine::syev<J, UL>> {
         return device::syev<J, UL, Tier>(static_cast<A&&>(a)...);
     }
 };
+template <JobType J, Uplo UL> struct routine_call<routine::syevd<J, UL>> {
+    template <class Tier, class... A> static BATCHLAS_DEVICE_INLINE decltype(auto) run(A&&... a) {
+        return device::syevd<J, UL, Tier>(static_cast<A&&>(a)...);
+    }
+};
 template <JobType J> struct routine_call<routine::stedc<J>> {
     template <class Tier, class... A> static BATCHLAS_DEVICE_INLINE decltype(auto) run(A&&... a) {
         return device::stedc<J, Tier>(static_cast<A&&>(a)...);
