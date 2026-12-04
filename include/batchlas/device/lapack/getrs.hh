@@ -112,6 +112,31 @@ template <Transpose TR> struct getrs {
 
 namespace detail {
 
+// getrs's trailing-update configurations, from the tier's Cfg (getrf's) by width and type, not by
+// which preset the caller named. A C tile's empty columns cost the same arithmetic as full ones, so
+// nrhs <= getrs_narrow_nrhs runs on a 16-column tile of the same width (stage no larger, so
+// buffer_size is getrf's); FP32 at W = 128 keeps the wide tile (the 4-per-item narrow one measured
+// slower). Complex runs both on arith::Fma: a complex mac in four fma, Explicit's in six operations.
+inline constexpr int getrs_narrow_nrhs = 16;
+template <class Scalar, int W> struct getrs_narrow_tile {
+    static constexpr bool cf = Arith<Scalar>::is_complex && sizeof(Scalar) == 8;
+    static constexpr int tm = W == 256 || (cf && W == 32) ? 16 : 32;
+    static constexpr int tk = W == 256 ? 16 : 8;
+    static constexpr int tc = W == 32 ? 4 : W == 256 ? 1 : 2;
+    static constexpr int tr = tm * 16 / (W * tc);
+};
+template <class Cfg> struct getrs_cfgs {
+    using T = typename Cfg::value_type;
+    static constexpr int W = Cfg::threads;
+    using ops = std::conditional_t<Arith<T>::is_complex, arith::Fma, typename Cfg::ops>;
+    using wide = l3::cfg::RegTiled<T, Cfg::TileM, Cfg::TileN, Cfg::TileK, Cfg::ThreadTileRows, Cfg::ThreadTileCols, Cfg::Stages, Cfg::UnrollK, ops>;
+    using nt = getrs_narrow_tile<T, (W == 32 || W == 64 || W == 128) ? W : 256>;
+    using narrow = l3::cfg::RegTiled<T, nt::tm, 16, nt::tk, nt::tr, nt::tc, 1, 1, ops>;
+    static constexpr bool fp64 = sizeof(typename Arith<T>::real_t) == 8;
+    static constexpr bool narrows = Cfg::TileN > 16 && (W == 32 || W == 64 || W == 256 || (W == 128 && fp64)) &&
+                                    narrow::threads == W && narrow::smem_elems <= Cfg::smem_elems;
+};
+
 // B := U^-1 L^-1 B (NoTrans), or op(L)^-1 op(U)^-1 B (Trans, ConjTrans): the two triangles of
 // getrf's factor on the in-group trsm (NB-wide diagonal blocks); each solve ends on a global barrier.
 template <Transpose TR, int NB, class Cfg, class Ex, class GA, class GB>
@@ -139,7 +164,13 @@ BATCHLAS_DEVICE_INLINE void solve_blocked(const Ex& ex, const MA& a_in, const PV
         laswp(ex, bw, piv, 0, a.n);
         ex.barrier(Mem::Global);
     }
-    lu_trsm_pair<TR, NB, Cfg>(ex, a, b, sm);
+    using C = getrs_cfgs<Cfg>;
+    if constexpr (C::narrows) {
+        if (b.n <= getrs_narrow_nrhs) lu_trsm_pair<TR, NB, typename C::narrow>(ex, a, b, sm);
+        else lu_trsm_pair<TR, NB, typename C::wide>(ex, a, b, sm);
+    } else {
+        lu_trsm_pair<TR, NB, typename C::wide>(ex, a, b, sm);
+    }
     if constexpr (TR != Transpose::NoTrans) {
         laswp<Direct::Backward>(ex, bw, piv, 0, a.n);
         ex.barrier(Mem::Global);

@@ -42,7 +42,8 @@ template <class T, int W> using TierW = dv::tier::Blocked<32, dv::l3::cfg::ForWi
 constexpr int kNs[] = {1, 31, 32, 33, 64, 65, 129};
 constexpr int kItems = 4, kDead = 2;  // the quick launches: item kDead runs live = false
 constexpr int kSaturating = 1024, kSatN = 65;
-constexpr int kNrhs = 5;
+// getrs's tile switch: nrhs <= 16 on the narrow tile, 17 on the wide one, 1 the emptiest tile.
+constexpr int kNrhsNarrow = dv::detail::getrs_narrow_nrhs, kNrhsWide = kNrhsNarrow + 1;
 constexpr Transpose kNT = Transpose::NoTrans, kTr = Transpose::Trans, kCT = Transpose::ConjTrans;
 constexpr std::int32_t kPivPoison = -7, kInfoPoison = -12345;
 
@@ -242,12 +243,12 @@ void dev_gesv(Dev& d, const DevBatch<Scalar>& a, const DevBatch<Scalar>& x, int 
 
 // One order n at width W: getrf, getrs (N, T, C) on its factor, gesv; item 0 against the oracle,
 // every live item bit-identical to item 0, the dead item and the pads untouched.
-template <class T, int W> void run_width(Dev& d, int n, int items, int dead) {
+template <class T, int W> void run_width(Dev& d, int n, int items, int dead, int nrhs) {
     using Tr = TierW<T, W>;
     static_assert(dv::tier_info<dv::routine::getrf, Tr, T>::wg_size == W);
-    const std::string what = "W=" + std::to_string(W) + " n=" + std::to_string(n) + " items=" + std::to_string(items);
+    const std::string what = "W=" + std::to_string(W) + " n=" + std::to_string(n) + " items=" + std::to_string(items) + " nrhs=" + std::to_string(nrhs);
     const Batch<T> A0(n, n, items, lu_input<T>(n, 0x5100u + n));
-    const Batch<T> B0(n, kNrhs, items, vals<T>(std::size_t(n) * kNrhs, 0x5200u + n));
+    const Batch<T> B0(n, nrhs, items, vals<T>(std::size_t(n) * nrhs, 0x5200u + n + 97u * nrhs));
     const auto [opiv, oinfo] = oracle(A0);
     const std::size_t np = std::size_t(n) * items;
     const std::vector<std::int32_t> piv0(np, kPivPoison), info0(items, kInfoPoison);
@@ -302,18 +303,29 @@ template <class Scalar> class DeviceApiLuWidthTest : public DeviceCoreTest<Scala
 using LuWidthTypes = ::testing::Types<float, std::complex<float>, std::complex<double>>;
 TYPED_TEST_SUITE(DeviceApiLuWidthTest, LuWidthTypes);
 
-TYPED_TEST(DeviceApiLuWidthTest, EveryWidthFactorsAndSolvesAsTheOracle) {
+template <class T, int W> void every_n(Dev& d) {
     for (int n : kNs) {
-        run_width<TypeParam, 32>(this->dev, n, kItems, kDead);
-        run_width<TypeParam, 64>(this->dev, n, kItems, kDead);
-        run_width<TypeParam, 128>(this->dev, n, kItems, kDead);
+        run_width<T, W>(d, n, kItems, kDead, kNrhsNarrow);
+        run_width<T, W>(d, n, kItems, kDead, kNrhsWide);
+        if (n >= 64) run_width<T, W>(d, n, kItems, kDead, 1);
     }
 }
 
+// W = 256 is the default tier, here for getrs's narrow tile (it switches there too).
+TYPED_TEST(DeviceApiLuWidthTest, EveryWidthFactorsAndSolvesAsTheOracle) {
+    every_n<TypeParam, 32>(this->dev);
+    every_n<TypeParam, 64>(this->dev);
+    every_n<TypeParam, 128>(this->dev);
+    every_n<TypeParam, 256>(this->dev);
+}
+
 TYPED_TEST(DeviceApiLuWidthTest, SaturatingBatchIsBitIdenticalAtEveryWidth) {
-    run_width<TypeParam, 32>(this->dev, kSatN, kSaturating, 517);
-    run_width<TypeParam, 64>(this->dev, kSatN, kSaturating, 517);
-    run_width<TypeParam, 128>(this->dev, kSatN, kSaturating, 517);
+    for (int nrhs : {kNrhsNarrow, kNrhsWide}) {
+        run_width<TypeParam, 32>(this->dev, kSatN, kSaturating, 517, nrhs);
+        run_width<TypeParam, 64>(this->dev, kSatN, kSaturating, 517, nrhs);
+        run_width<TypeParam, 128>(this->dev, kSatN, kSaturating, 517, nrhs);
+        run_width<TypeParam, 256>(this->dev, kSatN, kSaturating, 517, nrhs);
+    }
 }
 
 // ForWidth<T, 256> is the configuration the default tier already uses, so Blocked<32> and
@@ -347,6 +359,31 @@ template <class T> void expect_width_plans(const int (&tile_m)[4], const int (&t
         expect_stage(dv::buffer_size<dv::routine::gesv, TierW<T, 128>, T>(n), stage_elems<T, 128>(), 128);
         EXPECT_EQ((dv::buffer_size<dv::routine::getrf, TierW<T, 256>, T>(n)), ref);
     }
+}
+// getrs's narrow tile (nrhs <= 16): 16 columns, W items, a stage within getrf's (so getrs and gesv
+// keep getrf's buffer_size at any nrhs), switched on where the table says.
+template <class T, int W> void expect_getrs_tile(bool narrows, int tm) {
+    using G = dv::detail::getrs_cfgs<dv::l3::cfg::ForWidth<T, W>>;
+    using N = typename G::narrow;
+    const std::string what = "W=" + std::to_string(W);
+    EXPECT_EQ(G::narrows, narrows) << what;
+    EXPECT_EQ(N::TileN, 16) << what;
+    EXPECT_EQ(N::TileM, tm) << what;
+    EXPECT_EQ(N::threads, W) << what;
+    const std::size_t stage = std::size_t(N::Stages) * ((N::TileM + 1) * N::TileK + (N::TileK + 1) * N::TileN);
+    EXPECT_LE(stage, (stage_elems<T, W>())) << what;
+    EXPECT_EQ((std::is_same_v<typename G::ops, dv::arith::Fma>), dv::Arith<T>::is_complex) << what;
+    for (int nrhs : {1, kNrhsNarrow, kNrhsWide, 200})
+        EXPECT_EQ((dv::buffer_size<dv::routine::getrs<kNT>, TierW<T, W>, T>(65, nrhs)), (dv::buffer_size<dv::routine::getrf, TierW<T, W>, T>(65)))
+            << what << " nrhs=" << nrhs;
+}
+TEST(DeviceApiLuWidthTier, GetrsNarrowTileByWidthAndType) {
+    expect_getrs_tile<float, 32>(true, 32), expect_getrs_tile<float, 64>(true, 32), expect_getrs_tile<float, 128>(false, 32), expect_getrs_tile<float, 256>(true, 16);
+    expect_getrs_tile<double, 32>(true, 32), expect_getrs_tile<double, 128>(true, 32), expect_getrs_tile<double, 256>(true, 16);
+    using CF = std::complex<float>;
+    using CD = std::complex<double>;
+    expect_getrs_tile<CF, 32>(false, 16), expect_getrs_tile<CF, 64>(false, 32), expect_getrs_tile<CF, 128>(false, 32), expect_getrs_tile<CF, 256>(true, 16);
+    expect_getrs_tile<CD, 32>(false, 32), expect_getrs_tile<CD, 64>(true, 32), expect_getrs_tile<CD, 128>(true, 32), expect_getrs_tile<CD, 256>(true, 16);
 }
 TEST(DeviceApiLuWidthTier, ForWidth256IsTheDefaultAndBufferSizeFollowsTheTile) {
     expect_width_plans<float>({32, 32, 32, 32}, {32, 32, 32, 32});
