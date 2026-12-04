@@ -217,10 +217,80 @@ matrices (`bench_sycl_linalg_words`), so that column is a target, not an A/B.
 - The secular partition width is precision-dependent: \f$P = 8\f$ is 12% faster at fp64,
   \f$P = 32\f$ 25-31% faster at fp32. The default stays 32 until an alternating A/B confirms it.
 
+## stedc: complex syevd
+
+A Hermitian matrix runs the same kernel: `sytrd` on complex A, the phase similarity, the real
+`stedc` into a real \f$Z\f$, the lift \f$Z := SZ\f$, and `ormqr` with complex reflectors. Only
+`sytrd` and `ormqr` do complex arithmetic, so the ideal time ratio against the real run of the same
+precision is below the 4x of their flops. RTX 4090 (GPU 0), batch 512, 2026-12-04,
+`device_syevd_benchmark` at 6ecb723b: complex launch time / real launch time, median of the paired
+per-rep ratios (15 reps; 3 at \f$n = 512\f$), type and arm order alternating, under the box's
+measure lock. Batch 2048 at \f$n\f$ = 64 and 160 gives the same ratios within 0.03.
+
+| complex / real | 64 | 128 | 160 | 200 | 240 | 280 | 320 | 512 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| fp64, vectors, random | 1.98 | 2.13 | 2.17 | 2.34 | 2.44 | 2.39 | 2.49 | 2.55 |
+| fp64, vectors, graded | 2.16 | 2.30 | 2.40 | 2.64 | 2.70 | 2.71 | 2.80 | 2.84 |
+| fp64, vectors, clustered | 2.26 | 2.43 | 2.62 | 2.87 | 2.93 | 2.98 | 3.06 | 3.07 |
+| fp64, values, random | 2.41 | 2.37 | 2.39 | 2.42 | 2.43 | 2.45 | 2.47 | 2.32 |
+| fp64, values, graded | 2.54 | 2.48 | 2.49 | 2.53 | 2.55 | 2.57 | 2.58 | 2.40 |
+| fp64, values, clustered | 2.63 | 2.59 | 2.59 | 2.64 | 2.67 | 2.69 | 2.72 | 2.44 |
+| fp32, vectors, random | 1.69 | 1.63 | 1.61 | 1.57 | 1.56 | 1.54 | 1.56 | 1.81 |
+| fp32, vectors, graded | 1.73 | 1.69 | 1.70 | 1.66 | 1.64 | 1.65 | 1.67 | 1.96 |
+| fp32, vectors, clustered | 1.72 | 1.67 | 1.69 | 1.64 | 1.63 | 1.63 | 1.65 | 1.94 |
+| fp32, values, random | 2.66 | 2.44 | 2.39 | 2.33 | 2.30 | 2.29 | 2.29 | 2.16 |
+| fp32, values, graded | 2.84 | 2.60 | 2.50 | 2.52 | 2.45 | 2.44 | 2.47 | 2.20 |
+| fp32, values, clustered | 2.82 | 2.57 | 2.48 | 2.41 | 2.36 | 2.36 | 2.33 | 2.15 |
+
+Every per-rep spread is within 0.10 of its median. Complex `syevd` with vectors costs 0.27-0.74x of
+complex `syev` (real: 0.25-1.07x).
+
+Where the complex time goes, random input, ms per launch (median of 5 reps). "back" is the lift,
+`ormqr` and the copy-out (syevd's driver with \f$Z = I\f$ minus `sytrd`), "d&c" is `syevd` minus
+that driver. "rate" is the complex stage's real-flop rate against the real stage's,
+\f$4 t_{real} / t_{complex}\f$:
+
+| n | `sytrd` z / d (rate) | back z / d (rate) | d&c z / d | lift z |
+| --- | --- | --- | --- | --- |
+| 64 | 22.0 / 6.8 (1.23) | 4.1 / 0.75 (0.73) | 7.5 / 9.4 | 0.08 |
+| 160 | 75.2 / 20.8 (1.10) | 34.6 / 6.6 (0.76) | 33.2 / 38.5 | 0.42 |
+| 320 | 272.2 / 67.7 (0.99) | 219.7 / 44.2 (0.81) | 112.2 / 130.8 | 1.81 |
+| 512 | 798.8 / 273.2 (1.37) | 817.1 / 168.6 (0.83) | 284.9 / 303.5 | 4.66 |
+
+| n | `sytrd` c / s (rate) | back c / s (rate) | d&c c / s | lift c |
+| --- | --- | --- | --- | --- |
+| 64 | 3.28 / 1.66 (2.02) | 3.10 / 0.34 (0.44) | 0.68 / 2.18 | 0.02 |
+| 160 | 10.9 / 5.4 (2.00) | 9.8 / 3.9 (1.59) | 4.1 / 6.1 | 0.24 |
+| 320 | 41.8 / 19.1 (1.82) | 34.2 / 22.3 (2.61) | 17.8 / 18.9 | 1.10 |
+
+- **With vectors complex is not behind per flop.** `sytrd` runs at 0.98-1.37x of the real rate in
+  fp64 and 1.6-2.1x in fp32; `ormqr` with the lift at 0.72-0.83x in fp64 and 1.3-2.6x in fp32 at
+  \f$n\f$ = 128-320. The real d&c of the complex matrix's tridiagonal costs 0.80-0.94x of the real
+  run's in fp64, and the lift 0.3% (fp64) to 1.2% (fp32) of `syevd`. Complex `syevd` costs
+  1.54-1.81x of `float` and 1.98-2.55x of `double` on random input.
+- **The one exception with vectors is fp32 \f$n = 64\f$:** back costs 3.1 ms against 0.34 ms
+  (0.44 of the real rate), 44% of that `syevd` launch.
+- **Without vectors complex is behind.** `syevd` values-only (syev's, bit for bit) costs 2.2-2.8x
+  the real run, and more than complex `syevd` with vectors (1.32-1.75x at \f$n \le 320\f$; real:
+  0.93-1.35x). The difference is the same real QL sweep, twice as slow (138 ms against 68 ms at
+  fp64 \f$n = 160\f$). It is latency-bound, and the complex kernel holds one work-group per SM
+  where the real one holds two: the values-only kernel takes 221 registers a thread in
+  `complex<double>` and 154 in `complex<float>`, against 126 and 122 (two work-groups of 256 need
+  at most 128). ncu at \f$n = 160\f$: 16.7% of the warps active against 33%, a register occupancy
+  limit of 1 against 2.
+- **Ruled out:** `ormqr` panel width 16 for complex scalars (fp64 uses 16): 1.07-1.17x slower at
+  \f$n \ge 160\f$ in `complex<double>`, 1.02-1.12x in `complex<float>` (5 alternating reps).
+- **Open:** values-only through `stedc<NoEigenVectors>` (Z in the workspace) costs 0.46-0.65x of
+  the current values-only path for complex and 0.46-0.85x for real at \f$n\f$ = 64-320
+  (`device_syevd_benchmark` arm 12, 3 reps). It changes the jobz = N contract (not syev's path bit for bit)
+  and adds \f$n^2\f$ reals of workspace, so it is a separate change.
+
 ## stedc: open debts
 
 - **The host route on fp64 glued Wilkinson at \f$n = 512\f$** still returns `info` 1 after the pair
   test ([above](#stedc-the-pair-deflation-test)); the device op and LAPACKE do not.
+- **`syevd` without vectors** costs 2.2-2.8x the real run for complex input, and more than with
+  vectors ([above](#stedc-complex-syevd)).
 - **Direct eigenvalues-only calls** still build eigenvectors
   ([above](#stedc-eigenvalues-only-still-builds-eigenvectors)).
 
