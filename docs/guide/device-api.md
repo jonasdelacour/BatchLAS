@@ -369,7 +369,7 @@ The getrs tiers share getrf's executor and local plan, so both run in one kernel
 | Routine | Tiers |
 | --- | --- |
 | `syev<J, UL, Tier>(ex, A, W, ws, SyevOptions<R>{}, live)` (ascending `W`; `A` holds the eigenvectors) | `Cta<4>`, `Cta<8>`, `Cta<16>`, `Cta<32>`, `Blocked<32>` |
-| `syevd<J, UL, Tier>(ex, A, W, ws, SyevdOptions<R>{}, live)` (as `syev`; divide and conquer with vectors, @ref algo_syevd) | `Blocked<32>` |
+| `syevd<J, UL, Tier>(ex, A, W, ws, SyevdOptions<R>{}, live)` (as `syev`; divide and conquer with and without vectors, @ref algo_syevd) | `Blocked<32>` |
 | `sytrd<UL, Tier>(ex, A, d, e, tau, ws, live)` | `Cta<4>` .. `Cta<32>`; `Blocked<32>` for `Uplo::Lower` only |
 | `steqr<J, Tier>(ex, d, e, z, ws, SteqrOptions{}, live)` (eigenvalues unsorted in `d`) | `Cta<4>` .. `Cta<32>`, `Blocked<1>` |
 | `stedc<J, Tier>(ex, d, e, w[, z], ws, StedcOptions<R>{})` | `Blocked<1>` |

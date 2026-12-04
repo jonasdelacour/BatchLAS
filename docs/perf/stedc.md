@@ -76,8 +76,8 @@ ragged calls; not done.
 
 ## stedc: eigenvalues-only still builds eigenvectors
 
-Open as a cost, avoided by `syev` (which uses `stebz` for values-only; no internal caller passes
-`NoEigenVectors` to `stedc`). Each merge builds its secular vector from the last row of the left
+Open as a cost. `syev` avoids it (values only through `stebz`); `device::syevd` without vectors
+pays it, and is still faster than the QL sweep ([below](#stedc-complex-syevd)). Each merge builds its secular vector from the last row of the left
 child's eigenvectors and the first row of the right child's. The recursive driver used to forward
 `NoEigenVectors` to the leaf `steqr_dispatch`, which then wrote no vectors, so every merge read the
 zeroed matrix: all of z deflated and the "eigenvalues" were the sorted torn diagonal, finite and
@@ -232,15 +232,15 @@ measure lock. Batch 2048 at \f$n\f$ = 64 and 160 gives the same ratios within 0.
 | fp64, vectors, random | 1.98 | 2.13 | 2.17 | 2.34 | 2.44 | 2.39 | 2.49 | 2.55 |
 | fp64, vectors, graded | 2.16 | 2.30 | 2.40 | 2.64 | 2.70 | 2.71 | 2.80 | 2.84 |
 | fp64, vectors, clustered | 2.26 | 2.43 | 2.62 | 2.87 | 2.93 | 2.98 | 3.06 | 3.07 |
-| fp64, values, random | 2.41 | 2.37 | 2.39 | 2.42 | 2.43 | 2.45 | 2.47 | 2.32 |
-| fp64, values, graded | 2.54 | 2.48 | 2.49 | 2.53 | 2.55 | 2.57 | 2.58 | 2.40 |
-| fp64, values, clustered | 2.63 | 2.59 | 2.59 | 2.64 | 2.67 | 2.69 | 2.72 | 2.44 |
+| fp64, values (QL sweep), random | 2.41 | 2.37 | 2.39 | 2.42 | 2.43 | 2.45 | 2.47 | 2.32 |
+| fp64, values (QL sweep), graded | 2.54 | 2.48 | 2.49 | 2.53 | 2.55 | 2.57 | 2.58 | 2.40 |
+| fp64, values (QL sweep), clustered | 2.63 | 2.59 | 2.59 | 2.64 | 2.67 | 2.69 | 2.72 | 2.44 |
 | fp32, vectors, random | 1.69 | 1.63 | 1.61 | 1.57 | 1.56 | 1.54 | 1.56 | 1.81 |
 | fp32, vectors, graded | 1.73 | 1.69 | 1.70 | 1.66 | 1.64 | 1.65 | 1.67 | 1.96 |
 | fp32, vectors, clustered | 1.72 | 1.67 | 1.69 | 1.64 | 1.63 | 1.63 | 1.65 | 1.94 |
-| fp32, values, random | 2.66 | 2.44 | 2.39 | 2.33 | 2.30 | 2.29 | 2.29 | 2.16 |
-| fp32, values, graded | 2.84 | 2.60 | 2.50 | 2.52 | 2.45 | 2.44 | 2.47 | 2.20 |
-| fp32, values, clustered | 2.82 | 2.57 | 2.48 | 2.41 | 2.36 | 2.36 | 2.33 | 2.15 |
+| fp32, values (QL sweep), random | 2.66 | 2.44 | 2.39 | 2.33 | 2.30 | 2.29 | 2.29 | 2.16 |
+| fp32, values (QL sweep), graded | 2.84 | 2.60 | 2.50 | 2.52 | 2.45 | 2.44 | 2.47 | 2.20 |
+| fp32, values (QL sweep), clustered | 2.82 | 2.57 | 2.48 | 2.41 | 2.36 | 2.36 | 2.33 | 2.15 |
 
 Every per-rep spread is within 0.10 of its median. Complex `syevd` with vectors costs 0.27-0.74x of
 complex `syev` (real: 0.25-1.07x).
@@ -270,27 +270,45 @@ that driver. "rate" is the complex stage's real-flop rate against the real stage
   1.54-1.81x of `float` and 1.98-2.55x of `double` on random input.
 - **The one exception with vectors is fp32 \f$n = 64\f$:** back costs 3.1 ms against 0.34 ms
   (0.44 of the real rate), 44% of that `syevd` launch.
-- **Without vectors complex is behind.** `syevd` values-only (syev's, bit for bit) costs 2.2-2.8x
-  the real run, and more than complex `syevd` with vectors (1.32-1.75x at \f$n \le 320\f$; real:
-  0.93-1.35x). The difference is the same real QL sweep, twice as slow (138 ms against 68 ms at
-  fp64 \f$n = 160\f$). It is latency-bound, and the complex kernel holds one work-group per SM
-  where the real one holds two: the values-only kernel takes 221 registers a thread in
-  `complex<double>` and 154 in `complex<float>`, against 126 and 122 (two work-groups of 256 need
-  at most 128). ncu at \f$n = 160\f$: 16.7% of the warps active against 33%, a register occupancy
-  limit of 1 against 2.
+- **Without vectors complex was behind** (the "values (QL sweep)" rows): `syevd` values-only was
+  syev's path, bit for bit, and cost 2.2-2.8x the real run and more than complex `syevd` with
+  vectors (1.32-1.75x at \f$n \le 320\f$; real: 0.93-1.35x). The same real QL sweep ran twice as
+  slow (138 ms against 68 ms at fp64 \f$n = 160\f$): it is latency-bound, and the complex kernel
+  held one work-group per SM where the real one held two (221 and 154 registers a thread for
+  `complex<double>` and `complex<float>` against 126 and 122; two work-groups of 256 need at most
+  128). ncu at \f$n = 160\f$: 16.7% of the warps active against 33%.
 - **Ruled out:** `ormqr` panel width 16 for complex scalars (fp64 uses 16): 1.07-1.17x slower at
   \f$n \ge 160\f$ in `complex<double>`, 1.02-1.12x in `complex<float>` (5 alternating reps).
-- **Open:** values-only through `stedc<NoEigenVectors>` (Z in the workspace) costs 0.46-0.65x of
-  the current values-only path for complex and 0.46-0.85x for real at \f$n\f$ = 64-320
-  (`device_syevd_benchmark` arm 12, 3 reps). It changes the jobz = N contract (not syev's path bit for bit)
-  and adds \f$n^2\f$ reals of workspace, so it is a separate change.
+- **Values only now runs `stedc<NoEigenVectors>`** (2026-12-04, departing from LAPACK's xSTERF,
+  @ref algo_syevd). Same conditions, benchmark at 8cf4b2aa, 9 alternating reps (3 at \f$n = 512\f$); `syev`'s
+  values-only launch is the old path:
+
+| stedc values / QL values | 64 | 128 | 160 | 200 | 240 | 280 | 320 | 512 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `complex<double>`, random | 0.65 | 0.53 | 0.51 | 0.50 | 0.48 | 0.50 | 0.49 | 0.52 |
+| `complex<double>`, graded | 0.69 | 0.57 | 0.54 | 0.52 | 0.50 | 0.49 | 0.49 | 0.51 |
+| `complex<double>`, clustered | 0.77 | 0.66 | 0.62 | 0.60 | 0.58 | 0.57 | 0.57 | 0.59 |
+| `complex<float>`, random | 0.63 | 0.51 | 0.49 | 0.46 | 0.45 | 0.46 | 0.46 | 0.57 |
+| `complex<float>`, graded | 0.73 | 0.62 | 0.61 | 0.59 | 0.58 | 0.59 | 0.60 | 0.73 |
+| `complex<float>`, clustered | 0.74 | 0.62 | 0.59 | 0.56 | 0.53 | 0.54 | 0.54 | 0.64 |
+| `double`, random | 0.85 | 0.66 | 0.65 | 0.63 | 0.58 | 0.61 | 0.57 | 0.57 |
+| `double`, graded | 0.87 | 0.69 | 0.64 | 0.59 | 0.56 | 0.55 | 0.52 | 0.51 |
+| `double`, clustered | 0.96 | 0.79 | 0.69 | 0.65 | 0.62 | 0.59 | 0.57 | 0.54 |
+| `float`, random | 0.93 | 0.72 | 0.69 | 0.65 | 0.63 | 0.66 | 0.66 | 0.59 |
+| `float`, graded | 1.12 | 0.90 | 0.83 | 0.82 | 0.81 | 0.83 | 0.83 | 0.67 |
+| `float`, clustered | 1.14 | 0.89 | 0.81 | 0.76 | 0.72 | 0.74 | 0.72 | 0.57 |
+
+Complex against real with the new path: 1.85-2.73x in fp64 and 1.58-2.42x in fp32 (QL sweep:
+2.32-2.72x and 2.15-2.84x). The one loss is `float` at \f$n = 64\f$ on graded and clustered input
+(1.12-1.14x). The values-only kernel now takes 168, 180, 202 and 227 registers a thread
+(`float`, `double`, `complex<float>`, `complex<double>`): one work-group per SM for every type,
+16.7% of the warps active (ncu, \f$n = 160\f$), so complex and real no longer differ in
+occupancy. Its W is bit for bit that of `syevd` with vectors.
 
 ## stedc: open debts
 
 - **The host route on fp64 glued Wilkinson at \f$n = 512\f$** still returns `info` 1 after the pair
   test ([above](#stedc-the-pair-deflation-test)); the device op and LAPACKE do not.
-- **`syevd` without vectors** costs 2.2-2.8x the real run for complex input, and more than with
-  vectors ([above](#stedc-complex-syevd)).
 - **Direct eigenvalues-only calls** still build eigenvectors
   ([above](#stedc-eigenvalues-only-still-builds-eigenvectors)).
 

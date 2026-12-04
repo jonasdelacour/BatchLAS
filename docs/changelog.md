@@ -26,7 +26,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
   `<Op>Routine` and its launch `<Op>`.
 - `device::syevd<J, UL, tier::Blocked<32>>` (`<batchlas/device/lapack/syevd.hh>`): xSYEVD /
   xHEEVD in one work-group, `syev`'s `sytrd` and `ormqr` around the in-group `stedc`. Its global
-  workspace is about \f$3n^2\f$ elements per matrix (`syev` Blocked: about \f$1.2n^2\f$).
+  workspace is about \f$3n^2\f$ elements per matrix (`syev` Blocked: about \f$1.2n^2\f$). Without
+  vectors it also runs `stedc` (`NoEigenVectors`, about \f$3n^2\f$ reals of workspace), not
+  LAPACK's xSTERF: its W is bit for bit that of the run with vectors, not `syev`'s.
 
 ### Changed {#changelog-unreleased-changed}
 

@@ -1,6 +1,6 @@
 # syevd: the in-kernel divide-and-conquer eigensolver {#algo_syevd}
 
-> **Status:** current · checked 2026-12-03 against `include/batchlas/device/lapack/syevd.hh`.
+> **Status:** current · checked 2026-12-04 against `include/batchlas/device/lapack/syevd.hh`.
 
 `device::syevd<J, UL, tier::Blocked<32>>` is xSYEVD inside a user kernel: one symmetric or
 Hermitian matrix per `WorkGroup<256>`, the eigenvalues ascending and, with
@@ -17,9 +17,14 @@ conquer (@ref algo_stedc). Timings are in @ref perf_stedc.
    matrix's \f$Z\f$ goes to scratch and is lifted, \f$Z := S Z\f$).
 3. `ormqr` applies the reflectors: \f$V = Q Z\f$.
 
-Without vectors, `syevd` runs `syev`'s values-only path, bit for bit: LAPACK's xSYEVD with
-jobz = N calls xSTERF for the same reason. D&C values-only still builds the vectors
-([stedc: eigenvalues-only still builds eigenvectors](../perf/stedc.md#stedc-eigenvalues-only-still-builds-eigenvectors)).
+Without vectors, `syevd` runs `stedc<NoEigenVectors>`, which forms the vectors in its own
+workspace ([stedc: eigenvalues-only still builds eigenvectors](../perf/stedc.md#stedc-eigenvalues-only-still-builds-eigenvectors)),
+and skips the lift and `ormqr`. W is bit for bit that of the run with vectors. This departs from
+LAPACK, whose xSYEVD with jobz = N calls xSTERF: in one work-group the QL sweep is serial and
+latency-bound: it cost 0.9-1.75x of `syevd` with vectors, and 2.2-2.8x the real time for
+complex input, where the kernel holds one work-group per SM
+([stedc: complex syevd](../perf/stedc.md#stedc-complex-syevd)). The price is \f$n^2\f$ reals of
+workspace and W that is no longer `syev`'s.
 
 `syev_blocked_run` (`syev.hh`) is the one driver: it takes the tridiagonal step as a type
 (`SteqrStep` for `syev`, `StedcStep` for `syevd`), which names the step's workspace and whether it
@@ -62,8 +67,9 @@ Per matrix: \f$Z\f$ (\f$n^2\f$), then one slice the stages take in turn, the lar
 `stedc`'s (\f$2n^2 + 19n\f$ reals and integers: \f$Q'\f$, the gathered columns and the per-merge
 vectors) and `ormqr`'s. That is about \f$3n^2\f$ elements against `syev` Blocked's \f$1.2n^2\f$
 (0.8 MB more per matrix at \f$n = 320\f$, fp64). A complex matrix adds a real \f$n^2\f$ for
-`stedc`'s \f$Z\f$. Local memory is `stedc`'s gemm staging (`RegTiled<64, 64, 16>`, 16 KB in fp64)
-or `sytrd`'s, whichever is larger.
+`stedc`'s \f$Z\f$. Without vectors there is no \f$Z\f$ outside the slice, but `stedc`'s part of it
+holds its own \f$Z\f$: \f$3n^2 + 19n\f$ reals and integers. Local memory is `stedc`'s gemm
+staging (`RegTiled<64, 64, 16>`, 16 KB in fp64) or `sytrd`'s, whichever is larger.
 
 ## syevd: not provided
 
