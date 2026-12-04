@@ -16,6 +16,24 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ### Added {#changelog-unreleased-added}
 
+- The device API's short spelling, all additive (the hand-written launch frame is unchanged;
+  [the short spelling](guide/device-api.md#device-guide-short-spelling)):
+  - `device::for_each_matrix` (`<batchlas/device/frame.hh>`, with `frame_lapack.hh` or
+    `frame_sparse.hh` for the routines) picks the tier, owns the workspaces and launches the
+    kernel, blocking, or without waiting on a caller-owned `GlobalWorkspace` that it grows and
+    reuses. In its body `k.run(operands...)` passes the executor, workspace, options and `live`,
+    and `k.store_info(out, info)` is the guarded info write. A routine whose workspace depends on
+    more than `n` is named with every extent, `sized<routine::geqrf>(m, n)`. `launch_set`,
+    `sized`, `frame`, `GlobalWorkspace`, `max_size` and `store_info` are its pieces, usable on
+    their own.
+  - `device::BatchMat`, `BatchVec`, `BatchCsr` (`batch_mat`, `batch_square_mat`, `batch_vec`,
+    `batch_csr`) give item `b` of a batch as `a[b]`, and `a.rhs(x, b)` a right-hand side with
+    `a`'s row count; `UsmBatchMat` and `UsmBatchVec` own the
+    device memory (`<batchlas/device/batch.hh>`, `sparse_batch.hh`, `usm_batch.hh`).
+  - `device::tier_name`, `explain_tier`, `describe_info`, `check_info` and `check_info_or_throw`
+    say which tier runs and why, and what an `info` value means (`<batchlas/device/diagnose.hh>`).
+  - `device::l3::launch<Cfg>`, `l3::cfg::Default<T>`, `l3::can_launch` and `l3::require_launch`
+    give the in-group level 3 a launch type (`<batchlas/device/level3/launch.hh>`).
 - `device::launch<Routine, Tier, T>::run(args...)` calls the routine `Routine` names in its tier,
   with the routine tag's modes, so one `launch` type describes the whole in-kernel call: with
   `using Potrf = device::launch<device::routine::potrf<Uplo::Lower>, Tier, T>`,
