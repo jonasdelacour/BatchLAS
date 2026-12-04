@@ -2,9 +2,9 @@
 #pragma once
 
 // Native batched GETRF, declarations only. The blocked driver's panel leaf IS the CTA tier's
-// device function, so both TUs must sit in one device-code cluster. PIVOT CONTRACT: the
-// int64_t span packs 1-based int32 in its first half (as_span<int>()) -- an interchange list,
-// not a permutation; complex pivots on cabs1, not cuBLAS's modulus. evidence: docs/perf/lu.md
+// device function, so both TUs must sit in one device-code cluster. PIVOT CONTRACT: 1-based int64,
+// item b at [b mn, (b+1) mn) -- an interchange list, not a permutation; complex pivots on cabs1,
+// not cuBLAS's modulus. evidence: docs/perf/lu.md
 
 #include <src/util/internal-api.hh>
 #include <src/util/resident_capacity.hh>
@@ -132,7 +132,7 @@ template <typename Scalar>
 BATCHLAS_INTERNAL_API Event getrf_panel_reg_factorize(Queue& ctx,
                                                       Scalar* a_ptr, int ld, int stride,
                                                       int m, int n, int batch,
-                                                      int* piv_ptr, int piv_stride,
+                                                      int64_t* piv_ptr, int piv_stride,
                                                       int piv_base, int32_t* info_ptr,
                                                       const std::uint8_t* mask = nullptr);
 
@@ -140,7 +140,7 @@ template <typename Scalar>
 BATCHLAS_INTERNAL_API Event getrf_panel_factorize(Queue& ctx,
                                                   Scalar* a_ptr, int ld, int stride,
                                                   int m, int n, int batch,
-                                                  int* piv_ptr, int piv_stride, int piv_base,
+                                                  int64_t* piv_ptr, int piv_stride, int piv_base,
                                                   int32_t* info_ptr,
                                                   bool* used_resident_out,
                                                   const std::uint8_t* mask = nullptr);

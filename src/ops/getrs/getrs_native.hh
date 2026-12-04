@@ -47,8 +47,8 @@ inline constexpr int kGetrsPermGatherMinNrhs = 16;
 template <typename Scalar>
 BATCHLAS_INTERNAL_API int getrs_perm_spelling_debug(Queue& ctx, int n, int nrhs);
 
-// Pivots are getrf's: a 1-based INTERCHANGE LIST, not a permutation vector -- packed int32
-// on CUDA/ROCm, int64 on Netlib (getrf_native.hh PIVOT CONTRACT). getrs must match getrf.
+// Pivots are getrf's: a 1-based INTERCHANGE LIST, not a permutation vector, int64 on every
+// backend (getrf_native.hh PIVOT CONTRACT). getrs must match getrf.
 
 // A capability, not a speed window: above this width the kernel is not instantiated.
 inline constexpr int64_t kGetrsFusedMaxRhs = 8;

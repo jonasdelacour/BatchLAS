@@ -64,13 +64,12 @@ template <typename Scalar>
 using MVof = MatrixView<Scalar, MatrixFormat::Dense>;
 
 // The fixtures hold raw pointers at padded ld and odd strides; these hand one item to the library.
-template <typename T>
-VectorView<int32_t> pivots_of(const int* ipiv, int count) {
-    return VectorView<int32_t>(const_cast<int32_t*>(reinterpret_cast<const int32_t*>(ipiv)), count, 1);
+VectorView<int64_t> pivots_of(const int64_t* ipiv, int count) {
+    return VectorView<int64_t>(const_cast<int64_t*>(ipiv), count, 1);
 }
 template <typename Scalar>
-double factor_residual(Queue& ctx, const Scalar* A0, const Scalar* F, const int* ipiv, int m, int n, int ld) {
-    return MVof<Scalar>::getrf_residual(ctx, MVof<Scalar>(const_cast<Scalar*>(A0), m, n, ld), MVof<Scalar>(const_cast<Scalar*>(F), m, n, ld), pivots_of<Scalar>(ipiv, std::min(m, n)));
+double factor_residual(Queue& ctx, const Scalar* A0, const Scalar* F, const int64_t* ipiv, int m, int n, int ld) {
+    return MVof<Scalar>::getrf_residual(ctx, MVof<Scalar>(const_cast<Scalar*>(A0), m, n, ld), MVof<Scalar>(const_cast<Scalar*>(F), m, n, ld), pivots_of(ipiv, std::min(m, n)));
 }
 template <typename Scalar>
 double solve_residual(Queue& ctx, const Scalar* A0, const Scalar* X, const Scalar* B0, int n, int nrhs, int lda, int ldb, Transpose op) {
@@ -81,10 +80,10 @@ double inverse_residual(Queue& ctx, const Scalar* A0, const Scalar* C, int n, in
     return MVof<Scalar>::solve_residual(ctx, MVof<Scalar>(const_cast<Scalar*>(A0), n, n, lda), MVof<Scalar>(const_cast<Scalar*>(C), n, n, ldc), MVof<Scalar>(nullptr, 0, 0, 1));
 }
 template <typename Scalar>
-double lu_solve_residual(Queue& ctx, const Scalar* F, const int* ipiv, const Scalar* X, const Scalar* B0, int n,
+double lu_solve_residual(Queue& ctx, const Scalar* F, const int64_t* ipiv, const Scalar* X, const Scalar* B0, int n,
                          int nrhs, int ldf,
                          int ldb, Transpose op) {
-    return MVof<Scalar>::lu_solve_residual(ctx, MVof<Scalar>(const_cast<Scalar*>(F), n, n, ldf), pivots_of<Scalar>(ipiv, n), op, MVof<Scalar>(const_cast<Scalar*>(X), n, nrhs, ldb),
+    return MVof<Scalar>::lu_solve_residual(ctx, MVof<Scalar>(const_cast<Scalar*>(F), n, n, ldf), pivots_of(ipiv, n), op, MVof<Scalar>(const_cast<Scalar*>(X), n, nrhs, ldb),
                                            MVof<Scalar>(const_cast<Scalar*>(B0), n, nrhs, ldb));
 }
 
@@ -109,7 +108,7 @@ struct Lu {
     UnifiedVector<Scalar> buf;        // working copy, overwritten by getrf
     std::vector<Scalar> a0;           // the pristine input, same ld/stride
     UnifiedVector<Scalar*> ptrs;
-    UnifiedVector<int64_t> piv;  // the PUBLIC int64 span; CUDA/ROCm pack int32 into it
+    UnifiedVector<int64_t> piv;  // the PUBLIC int64 span, 1-based on every backend
     UnifiedVector<int32_t> info;
     // The interchange list this matrix MUST produce, when it is known exactly
     // (the dominant-permuted construction). Empty when it is not.
@@ -238,11 +237,10 @@ MatrixView<Scalar, MatrixFormat::Dense> view_of(Rhs<Scalar>& r) {
                                                    r.ptrs.data());
 }
 
-// The PACKED int32 view of the public int64 pivot span, for ONE batch item. This
-// spelling -- not a widening read -- IS the pivot contract on CUDA and ROCm.
+// ONE batch item of the public int64 pivot span: the pivot contract on every backend.
 template <typename Scalar>
-const int* piv_item(const Lu<Scalar>& p, int b) {
-    return reinterpret_cast<const int*>(p.piv.data()) + size_t(b) * p.n;
+const int64_t* piv_item(const Lu<Scalar>& p, int b) {
+    return p.piv.data() + size_t(b) * p.n;
 }
 
 // The fixture.
@@ -370,7 +368,7 @@ template <typename T>
 void check_factor(Queue& ctx, const Lu<T>& p, const char* what, bool check_L = true) {
     for (int b = 0; b < p.batch; ++b) {
         const T* F = p.buf.data() + size_t(b) * p.stride;
-        const int* ip = piv_item(p, b);
+        const int64_t* ip = piv_item(p, b);
 
         for (int k = 0; k < p.n; ++k)
             ASSERT_TRUE(ip[k] >= k + 1 && ip[k] <= p.n)
@@ -399,7 +397,7 @@ void check_factor(Queue& ctx, const Lu<T>& p, const char* what, bool check_L = t
                     << " -- the pivot base, direction or metric disagrees with LAPACK";
         }
     }
-    const VectorView<int32_t> piv(const_cast<int32_t*>(reinterpret_cast<const int32_t*>(p.piv.data())), p.n, p.batch, 1, p.n);
+    const VectorView<int64_t> piv(const_cast<int64_t*>(p.piv.data()), p.n, p.batch, 1, p.n);
     const MVof<T> A0(const_cast<T*>(p.a0.data()), p.n, p.n, p.ld, p.stride, p.batch);
     const double res = MVof<T>::getrf_residual(ctx, A0, MVof<T>(p.buf.data(), p.n, p.n, p.ld, p.stride, p.batch), piv,
                                                A0.all_items());
@@ -439,7 +437,7 @@ inline bool interchange_is_involution(const std::vector<int>& ipiv) {
 // every step and every pivot assertion in this file would be vacuous.
 template <typename Scalar>
 int non_diagonal_pivots(const Lu<Scalar>& p, int b) {
-    const int* ip = piv_item(p, b);
+    const int64_t* ip = piv_item(p, b);
     int c = 0;
     for (int k = 0; k < p.n; ++k) if (ip[k] != k + 1) ++c;
     return c;
@@ -498,7 +496,7 @@ inline int fused_order_for_raw_bytes(std::size_t want, int nrhs, std::size_t sz)
 // A FABRICATED LU FACTOR, built on the host with NO getrf: the 48 KB ladder runs at
 // orders of 334-1428, where a ||PA - LU|| oracle is O(n^3), and this makes an exact
 // O(n^2) residual available instead. The pivot list is a genuine INTERCHANGE LIST
-// -- ipiv[k] in [k+1, n], 1-BASED, PACKED int32 into the public int64 span.
+// -- ipiv[k] in [k+1, n], 1-BASED, int64 in the public span.
 template <typename Scalar>
 Lu<Scalar> make_fabricated_factor(int n, int batch, unsigned seed,
                                   int ld_pad = 5, int stride_pad = 11) {
@@ -514,7 +512,7 @@ Lu<Scalar> make_fabricated_factor(int n, int batch, unsigned seed,
                 else             v = scale(R(i, j, b), 0.25);    // L
                 p.buf[size_t(b) * p.stride + size_t(j) * p.ld + i] = v;
             }
-        int* ip = reinterpret_cast<int*>(p.piv.data()) + size_t(b) * n;
+        int64_t* ip = p.piv.data() + size_t(b) * n;
         for (int k = 0; k < n; ++k) {
             const int span = n - k;
             const int off = int(std::fabs(std::real(MVof<Scalar>::up(R(k, n, b)))) * double(span)) % span;
@@ -658,7 +656,7 @@ TYPED_TEST(LuTest, ResidentLeafLaunchHoleAt48KiB) {
                 for (int i = 0; i < m; ++i)
                     buf[size_t(b) * stride + size_t(j) * ld + i] = R(i, j, b);
         std::vector<T> a0(buf.begin(), buf.end());
-        UnifiedVector<int> piv(size_t(k) * batch, -12345);
+        UnifiedVector<int64_t> piv(size_t(k) * batch, -12345);
         UnifiedVector<int32_t> info(size_t(batch), 0);
 
         bool resident = false;
@@ -774,7 +772,7 @@ TYPED_TEST(LuTest, FusedGetrsLaunchHoleAt48KiB) {
             this->ctx->wait();
 
             const double res = lu_solve_residual<T>(*this->ctx,
-                p.buf.data(), reinterpret_cast<const int*>(p.piv.data()),
+                p.buf.data(), p.piv.data(),
                 rhs.buf.data(), rhs.b0.data(), n, nrhs, p.ld, rhs.ld, op);
             if (verbose())
                 std::printf("[verbose] fused hole rung %6zu B n=%4d op=%d  res=%.4e tol=%.4e\n",
@@ -905,7 +903,7 @@ TYPED_TEST(LuTest, LeftInterchangeSpellingsAgreeBitForBit) {
             facs.emplace_back(p.buf.data(), p.buf.data() + p.buf.size());
             std::vector<int> pv;
             for (int b = 0; b < p.batch; ++b) {
-                const int* ip = piv_item(p, b);
+                const int64_t* ip = piv_item(p, b);
                 pv.insert(pv.end(), ip, ip + p.n);
             }
             pivs.push_back(std::move(pv));
@@ -948,7 +946,7 @@ TYPED_TEST(LuTest, RightInterchangeSpellingsAgreeBitForBit) {
             facs.emplace_back(p.buf.data(), p.buf.data() + p.buf.size());
             std::vector<int> pv;
             for (int b = 0; b < p.batch; ++b) {
-                const int* ip = piv_item(p, b);
+                const int64_t* ip = piv_item(p, b);
                 pv.insert(pv.end(), ip, ip + p.n);
             }
             pivs.push_back(std::move(pv));
@@ -1035,7 +1033,7 @@ TYPED_TEST(LuTest, BothPanelLeavesFactoriseCorrectly) {
                 for (int i = 0; i < m; ++i)
                     buf[size_t(b) * stride + size_t(j) * ld + i] = R(i, j, b);
         std::vector<T> a0(buf.begin(), buf.end());
-        UnifiedVector<int> piv(size_t(k) * batch, -12345);
+        UnifiedVector<int64_t> piv(size_t(k) * batch, -12345);
         UnifiedVector<int32_t> info(size_t(batch), 0);
 
         bool resident = false;
@@ -1050,7 +1048,7 @@ TYPED_TEST(LuTest, BothPanelLeavesFactoriseCorrectly) {
 
         for (int b = 0; b < batch; ++b) {
             ASSERT_EQ(info[b], 0);
-            const int* ip = piv.data() + size_t(b) * k;
+            const int64_t* ip = piv.data() + size_t(b) * k;
             for (int s = 0; s < k; ++s)
                 ASSERT_TRUE(ip[s] >= s + 1 && ip[s] <= m) << "ipiv[" << s << "] = " << ip[s];
             EXPECT_VERIFY(T, Check::factorization, m, factor_residual<T>(*this->ctx, a0.data() + size_t(b) * stride,
@@ -1085,10 +1083,10 @@ struct Panel {
     int m = 0, ncols = 0, batch = 0, ld = 0, stride = 0, piv_stride = 0, piv_base = 0;
     UnifiedVector<Scalar> buf;
     std::vector<Scalar> a0;
-    UnifiedVector<int> piv;
+    UnifiedVector<int64_t> piv;
     UnifiedVector<int32_t> info;
 
-    const int* piv_of(int b) const {
+    const int64_t* piv_of(int b) const {
         return piv.data() + size_t(b) * piv_stride + piv_base;
     }
     Scalar* fac_of(int b) { return buf.data() + size_t(b) * stride; }
@@ -1110,7 +1108,7 @@ Panel<Scalar> make_panel(int m, int ncols, int batch, unsigned seed, int piv_bas
             for (int i = 0; i < m; ++i)
                 p.buf[size_t(b) * p.stride + size_t(j) * p.ld + i] = R(i, j, b);
     p.a0.assign(p.buf.begin(), p.buf.end());
-    p.piv = UnifiedVector<int>(size_t(p.piv_stride) * batch, -12345);
+    p.piv = UnifiedVector<int64_t>(size_t(p.piv_stride) * batch, -12345);
     p.info = UnifiedVector<int32_t>(size_t(batch), 0);
     return p;
 }
@@ -1123,8 +1121,8 @@ void repanel(Panel<Scalar>& p) {
 }
 
 // The interchange list with piv_base removed, which is what pa_lu_residual's P wants.
-std::vector<int> panel_local_piv(const int* ip, int k, int piv_base) {
-    std::vector<int> v(static_cast<std::size_t>(k), 0);
+std::vector<int64_t> panel_local_piv(const int64_t* ip, int k, int piv_base) {
+    std::vector<int64_t> v(static_cast<std::size_t>(k), 0);
     for (int s = 0; s < k; ++s) v[size_t(s)] = ip[s] - piv_base;
     return v;
 }
@@ -1156,7 +1154,7 @@ TYPED_TEST(LuTest, RegPanelAgreesWithTheLocalMemoryLeaf) {
                 << "m=" << m << " ncols=" << ncols;
             this->ctx->wait();
             std::vector<T> reg_fac(p.buf.begin(), p.buf.end());
-            std::vector<int> reg_piv(p.piv.begin(), p.piv.end());
+            std::vector<int64_t> reg_piv(p.piv.begin(), p.piv.end());
             std::vector<int32_t> reg_info(p.info.begin(), p.info.end());
 
             // Arm 2: today's leaf, on the SAME pristine input.
@@ -1252,7 +1250,7 @@ TYPED_TEST(LuTest, RegPanelPivotCrossesTheSubGroupBoundary) {
     this->ctx->wait();
 
     for (int b = 0; b < batch; ++b) {
-        const int* ip = p.piv_of(b);
+        const int64_t* ip = p.piv_of(b);
         EXPECT_EQ(ip[col], row + 1)
             << "b=" << b << ": column " << col << " did not pivot to row " << row
             << " (got " << ip[col] << "). The winner is " << (row / 32)
@@ -1287,8 +1285,8 @@ TYPED_TEST(LuTest, RegPanelIpivAndInfoAreGlobalAtANonZeroPivBase) {
     }
 
     for (int b = 0; b < batch; ++b) {
-        const int* i0 = p0.piv_of(b);
-        const int* ib = pb.piv_of(b);
+        const int64_t* i0 = p0.piv_of(b);
+        const int64_t* ib = pb.piv_of(b);
         for (int s = 0; s < ncols; ++s)
             ASSERT_EQ(ib[s], i0[s] + base)
                 << "b=" << b << " s=" << s
@@ -1383,7 +1381,7 @@ TYPED_TEST(LuTest, RegPanelCapacityIsOneSpelling) {
 
     // And the entry point refuses exactly what the predicate refuses.
     UnifiedVector<T> buf(size_t(64) * 8, MVof<T>::make(1.0, 0.0));
-    UnifiedVector<int> piv(size_t(64) * 1, -1);
+    UnifiedVector<int64_t> piv(size_t(64) * 1, -1);
     UnifiedVector<int32_t> info(size_t(1), 0);
     auto call = [&](int m, int n) {
         (void)ops::getrf::getrf_panel_reg_factorize<T>(*this->ctx, buf.data(), 64, 64 * 8,
@@ -1404,7 +1402,7 @@ TYPED_TEST(LuTest, RegPanelCapacityIsOneSpelling) {
     // the gate -- registers are owned per sub-partition.
     // evidence: docs/perf/lu.md#the-register-panel-leaf-register-probe
     UnifiedVector<T> tall(std::size_t(cap + 3) * 32, MVof<T>::make(1.0, 0.0));
-    UnifiedVector<int> tall_piv(std::size_t(cap + 32), -1);
+    UnifiedVector<int64_t> tall_piv(std::size_t(cap + 32), -1);
     UnifiedVector<int32_t> tall_info(std::size_t(1), 0);
     for (int i = 0; i < 32; ++i) tall[std::size_t(i) * (cap + 3) + i] = MVof<T>::make(2.0, 0.5);
     ASSERT_TRUE(ops::getrf::getrf_panel_reg_fits<T>(cap, 32, max_wg))
@@ -1458,7 +1456,7 @@ TYPED_TEST(LuTest, BlockedDriverTakesTheRegisterLeafUnderTheKnob) {
                 ASSERT_EQ(p.info[b], 0) << "n=" << n << " arm=" << arm << " b=" << b;
 
             for (int b = 0; b < p.batch; ++b) {
-                const int* ip = piv_item(p, b);
+                const int64_t* ip = piv_item(p, b);
                 pivs[arm].insert(pivs[arm].end(), ip, ip + p.n);
             }
             facs[arm].assign(p.buf.data(), p.buf.data() + p.buf.size());
@@ -1544,7 +1542,7 @@ TYPED_TEST(LuTest, SingularColumnGivesGlobalOneBasedInfoFirstFailureWins) {
                        "item must stay finite, as LAPACK's and cuBLAS's do";
         // A failure in one item must not corrupt the others.
         if (b != bad) {
-            const int* ip = piv_item(p, b);
+            const int64_t* ip = piv_item(p, b);
             EXPECT_VERIFY(T, Check::factorization, n, factor_residual<T>(*this->ctx, p.a0.data() + size_t(b) * p.stride, F, ip, n, n, p.ld))
                 << "healthy item " << b;
         }
@@ -2668,7 +2666,7 @@ TYPED_TEST(LuTest, FusedGetrsHandsBackAtBothCeilings) {
         const int over = fit + 1;
         UnifiedVector<int64_t> piv(size_t(over) * 2, int64_t(1));
         for (int b = 0; b < 2; ++b) {
-            int* ip = reinterpret_cast<int*>(piv.data()) + size_t(b) * over;
+            int64_t* ip = piv.data() + size_t(b) * over;
             for (int k = 0; k < over; ++k) ip[k] = k + 1;
         }
         for (int order : {fit, over}) {
@@ -2692,8 +2690,8 @@ TYPED_TEST(LuTest, FusedGetrsHandsBackAtBothCeilings) {
 }
 
 // F4. THE DROP-IN CONTRACT FOR THE FUSED TIER, BOTH DIRECTIONS AND BOTH PRODUCERS.
-// The fused tier reads the pivot buffer DIRECTLY -- pivots.as_span<int>(), packed
-// 1-BASED int32, an INTERCHANGE LIST -- and re-derives the walk in its own kernel
+// The fused tier reads the pivot buffer DIRECTLY -- 1-BASED int64, an INTERCHANGE
+// LIST -- and re-derives the walk in its own kernel
 // rather than delegating to the shared laswp, so it is the arm most exposed to a
 // format disagreement.
 TYPED_TEST(LuTest, FusedGetrsConsumesEveryFactorProducer) {
@@ -2815,7 +2813,7 @@ TYPED_TEST(LuTest, FusedGetrsOnSingularAndNearlySingularFactors) {
                                 << kz << " transA=" << int(op) << " b=" << b;
                     const double res = lu_solve_residual<T>(*this->ctx,
                         p.buf.data() + size_t(b) * p.stride,
-                        reinterpret_cast<const int*>(p.piv.data()) + size_t(b) * n,
+                        p.piv.data() + size_t(b) * n,
                         rhs.buf.data() + size_t(b) * rhs.stride,
                         rhs.b0.data() + size_t(b) * rhs.stride, n, nrhs, p.ld, rhs.ld, op);
                     EXPECT_VERIFY(T, Check::solve, n, res)
@@ -3126,7 +3124,7 @@ void host_getf2_with_margins(int n, std::vector<Scalar>& a, std::vector<int>& pi
 // oracle for a given cell -- see the note in TinyPivotsMatchLapackeOnUnstructuredData.
 template <typename Scalar>
 double host_factor_residual(Queue& ctx, int n, const std::vector<Scalar>& a0, const std::vector<Scalar>& f,
-                            const std::int32_t* ip) {
+                            const std::int64_t* ip) {
     return factor_residual<Scalar>(ctx, a0.data(), f.data(), ip, n, n, n);
 }
 
@@ -3279,7 +3277,7 @@ TYPED_TEST(LuTest, TinyPlantedZeroColumnGivesGlobalOneBasedInfo) {
             for (int b = 0; b < batch; ++b) {
                 if (b != bad)
                     EXPECT_EQ(p.info[b], 0) << "item " << b << " was flagged by item " << bad;
-                const int* ip = piv_item(p, b);
+                const int64_t* ip = piv_item(p, b);
                 for (int c = 0; c < n; ++c)
                     ASSERT_TRUE(ip[c] >= c + 1 && ip[c] <= n)
                         << "n=" << n << " k=" << k << " b=" << b << ": ipiv[" << c << "] = "
@@ -3547,7 +3545,7 @@ TYPED_TEST(LuTest, TinyPivotsMatchLapackeOnUnstructuredData) {
     const double kLapackeTrustTol = 1e-3;
 
     std::vector<T> h, f;
-    std::vector<std::int32_t> hp;
+    std::vector<std::int64_t> hp;
     std::vector<int> ref;
     std::vector<double> margin;
     int asserted_nondiagonal = 0, lapacke_cells = 0, lapacke_dropped = 0;
@@ -3573,7 +3571,7 @@ TYPED_TEST(LuTest, TinyPivotsMatchLapackeOnUnstructuredData) {
             ++lapacke_cells;
             if (!trust) ++lapacke_dropped;
 
-            const int* ip = piv_item(p, b);
+            const int64_t* ip = piv_item(p, b);
             for (int k = 0; k < n; ++k) {
                 // Above this margin the two implementations may legitimately disagree
                 // and every step after would compare different matrices.
@@ -3762,7 +3760,7 @@ TYPED_TEST(LuTest, BlockedChunksKeepPivotsAndInfoPerItem) {
         const int want = it == bad.end() ? 0 : col[size_t(it - bad.begin())] + 1;
         EXPECT_EQ(p.info[b], want) << "item " << b << " (part " << std::min(b / 7, 2) << ")";
         if (it != bad.end()) continue;
-        const int* ip = piv_item(p, b);
+        const int64_t* ip = piv_item(p, b);
         for (int k = 0; k < n; ++k) ASSERT_EQ(ip[k], p.expect_piv[k]) << "item " << b << " ipiv[" << k << "]";
     }
 }
@@ -3779,7 +3777,7 @@ TYPED_TEST(LuTest, BlockedChunksAtSaturatingBatchAreBitIdentical) {
     poison(p);
     this->run_blocked(p);
     const T* f0 = p.buf.data();
-    const int* ip0 = piv_item(p, 0);
+    const int64_t* ip0 = piv_item(p, 0);
     EXPECT_EQ(p.info[0], 0);
     int wrong = 0, first = -1;
     for (int b = 1; b < batch; ++b) {

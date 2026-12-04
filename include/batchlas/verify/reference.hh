@@ -124,13 +124,13 @@ bool singular_values(int m, int n, std::vector<D>& a, std::vector<double>& s) {
 /// @param[in]     m     rows \f$m\f$ of the matrix
 /// @param[in]     n     columns \f$n\f$ of the matrix
 /// @param[in,out] a     \f$m \times n\f$ matrix, \f$m \cdot n\f$ elements; overwritten by its LU factors
-/// @param[out]    ipiv  resized to \f$\min(m, n)\f$; the 1-based row pivots on success
+/// @param[out]    ipiv  resized to \f$\min(m, n)\f$; the 1-based row pivots on success, int64 as getrf() writes them
 /// @return true on success, an exactly singular \f$U\f$ included; false on a negative ?getrf info or
 ///         without LAPACKE
 /// @throws batchlas::unsupported for `double` or `std::complex<double>` data if the host dgemm is known to be wrong
 // Never promote float data to dgetrf: OpenBLAS 0.3.20's dgetrf on Cooperlake Xeons (its broken dgemm
 // kernel) is wrong from n = 10 while sgetrf is not. evidence: docs/perf/lu.md#the-host-dgetrf-oracle-is-broken-on-this-box
-template <typename E> bool getrf_pivots(int m, int n, std::vector<E>& a, std::vector<std::int32_t>& ipiv) {
+template <typename E> bool getrf_pivots(int m, int n, std::vector<E>& a, std::vector<std::int64_t>& ipiv) {
     static_assert(std::is_same_v<E, float> || std::is_same_v<E, double> || std::is_same_v<E, std::complex<float>> ||
                       std::is_same_v<E, std::complex<double>>,
                   "getrf_pivots: float, double, complex<float> or complex<double> only");
@@ -150,7 +150,7 @@ template <typename E> bool getrf_pivots(int m, int n, std::vector<E>& a, std::ve
         info = LAPACKE_zgetrf(LAPACK_COL_MAJOR, m, n, reinterpret_cast<lapack_complex_double*>(a.data()), m, p.data());
     // info > 0 is an exactly singular U: the pivots are still valid, so only a negative info fails.
     if (info < 0) return false;
-    for (std::size_t i = 0; i < p.size(); ++i) ipiv[i] = static_cast<std::int32_t>(p[i]);
+    for (std::size_t i = 0; i < p.size(); ++i) ipiv[i] = static_cast<std::int64_t>(p[i]);
     return true;
 #else
     (void)a;
@@ -164,7 +164,7 @@ template <typename E> bool getrf_pivots(int m, int n, std::vector<E>& a, std::ve
 /// @param[out] ipiv  resized to \f$\min(m, n)\f$; the 1-based row pivots on success
 /// @return as for the vector overload
 /// @throws batchlas::unsupported for `double` or `std::complex<double>` data if the host dgemm is known to be wrong
-template <typename Scalar> bool getrf_pivots(const MatrixView<Scalar, MatrixFormat::Dense>& A, int item, std::vector<std::int32_t>& ipiv) {
+template <typename Scalar> bool getrf_pivots(const MatrixView<Scalar, MatrixFormat::Dense>& A, int item, std::vector<std::int64_t>& ipiv) {
     auto a = detail::item_vector<Scalar>(A, item);
     return getrf_pivots(A.rows(), A.cols(), a, ipiv);
 }

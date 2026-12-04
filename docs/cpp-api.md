@@ -213,7 +213,14 @@ Queue sibling(ctx, /*in_order=*/true);                   // ctx's SYCL context a
 Every entry point is batched and applies one operation to every item; **all matrix arguments of
 one call must have the same batch size**. What each call computes and writes is in its group:
 @ref api_blas2, @ref api_blas3, @ref api_factorizations, @ref api_qr, @ref api_eigen,
-@ref api_svd, @ref api_sparse. `pivots` are `int64_t`; `W` and `S` are the real counterpart of `T`.
+@ref api_svd, @ref api_sparse. `W` and `S` are the real counterpart of `T`.
+
+**Pivots** are 1-based `int64_t` at every public boundary: item \f$b\f$'s pivot \f$i\f$ is
+`pivots[b * min(m, n) + i]` on every backend and route of `getrf`, `gesv`, `sytrf` and `sysv`,
+`getrs`, `getri` and `sytrs` read them so, the `MatrixView` pivot checks and
+`verify::getrf_pivots` take the same width, and the device API accepts it beside `int`. This is
+the convention of oneMKL's SYCL `getrf_batch` and the cuSOLVER 64-bit API (`cusolverDnXgetrf`),
+so a pivot span passes between them and BatchLAS without a conversion.
 
 > **Warning:** `trmm` and `getri` write a second operand (`C`) and leave the input alone, unlike
 > reference `?trmm`; `trsm` is in place. `syrk`, `herk`, `syr2k` and `her2k` write only the `uplo`

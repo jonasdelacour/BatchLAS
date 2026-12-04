@@ -893,8 +893,8 @@ public:
     static double potrf_residual(Queue& ctx, const MatrixView& A0, const MatrixView& F, Uplo uplo,
                                  std::span<const int> items = {});
 
-    /// @brief \f$\lVert P A_0 - L U \rVert_F / \lVert A_0 \rVert_F\f$ for an \f$m \times n\f$ factor with packed
-    ///        1-based pivots (\f$\min(m, n)\f$ per item); an out-of-range pivot makes that item NaN.
+    /// @brief \f$\lVert P A_0 - L U \rVert_F / \lVert A_0 \rVert_F\f$ for an \f$m \times n\f$ factor with
+    ///        getrf()'s 1-based int64 pivots (\f$\min(m, n)\f$ per item); an out-of-range pivot makes that item NaN.
     /// @param[in] ctx    queue the check runs on
     /// @param[in] A0     batch of the original \f$m \times n\f$ matrices
     /// @param[in] F      getrf output: unit-lower L below the diagonal, U on and above it
@@ -902,7 +902,7 @@ public:
     /// @param[in] items  batch items to check; empty means A0's default_items()
     /// @return the worst relative residual over @p items
     static double getrf_residual(Queue& ctx, const MatrixView& A0, const MatrixView& F,
-                                 const VectorView<std::int32_t>& piv, std::span<const int> items = {});
+                                 const VectorView<std::int64_t>& piv, std::span<const int> items = {});
 
     /// @brief \f$\lVert A_0 - Q R \rVert_F / \lVert A_0 \rVert_F\f$ for @p F in LAPACK geqrf storage and its
     ///        \f$\min(m, n)\f$ @p tau.
@@ -1001,14 +1001,14 @@ public:
     ///        @p full_limit as for solve_residual().
     /// @param[in] ctx         queue the check runs on
     /// @param[in] F           getrf output: unit-lower L below the diagonal, U on and above it
-    /// @param[in] piv         1-based pivots from getrf
+    /// @param[in] piv         getrf()'s 1-based int64 pivots
     /// @param[in] ta          op applied to \f$A\f$
     /// @param[in] X           batch of computed solutions
     /// @param[in] B0          batch of the original right-hand sides, or an empty view for the identity
     /// @param[in] items       batch items to check; empty means F's default_items()
     /// @param[in] full_limit  per-item multiply-add count above which X is probed instead of used whole
     /// @return the worst relative residual over @p items
-    static double lu_solve_residual(Queue& ctx, const MatrixView& F, const VectorView<std::int32_t>& piv,
+    static double lu_solve_residual(Queue& ctx, const MatrixView& F, const VectorView<std::int64_t>& piv,
                                     Transpose ta, const MatrixView& X, const MatrixView& B0,
                                     std::span<const int> items = {}, double full_limit = double(1 << 28));
 
@@ -1178,10 +1178,10 @@ public:
     static double pivot_ratio(const MatrixView& F, std::span<const int> items = {});
 
     /// @brief True when every pivot of every item lies in \f$[1, n]\f$.
-    /// @param[in] piv  1-based pivots
+    /// @param[in] piv  1-based int64 pivots, as getrf() writes them
     /// @param[in] n    largest valid pivot (the matrix order)
     /// @return whether all pivots are in range
-    static bool pivots_valid(const VectorView<std::int32_t>& piv, int n);
+    static bool pivots_valid(const VectorView<std::int64_t>& piv, int n);
     /// @}
 
     /// @brief Leading dimension: element distance between columns.

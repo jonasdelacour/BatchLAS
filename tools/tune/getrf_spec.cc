@@ -63,8 +63,8 @@ struct GetrfProblem {
     std::pair<double, int> verify() {
         int bad = 0;
         for (int b = 0; b < batch; ++b) bad += info[std::size_t(b)] != 0;
-        const VectorView<std::int32_t> p32(reinterpret_cast<std::int32_t*>(piv.data()), n, batch, 1, n);
-        const double res = MV::getrf_residual(q, A0v, Av, p32) / verify::bound<Scalar>(verify::Check::factorization, n);
+        const VectorView<std::int64_t> pv(piv.data(), n, batch, 1, n);
+        const double res = MV::getrf_residual(q, A0v, Av, pv) / verify::bound<Scalar>(verify::Check::factorization, n);
         return {verify::nanmax(res, MV::pivot_ratio(Av) / verify::pivot_ratio_bound<Scalar>()), bad};
     }
 };

@@ -98,7 +98,7 @@ struct GesvTinyBody {
     int nrhs;
     int batch;
     std::ptrdiff_t ldap, ldbp, strap, strbp;
-    int* piv_ptr;
+    int64_t* piv_ptr;
     int32_t* info_ptr;
     const std::uint8_t* mask;          // the batch mask, null when unmasked
     sycl::local_accessor<R4, 1> slm;   // 2 parities x Mpw rows; one element when !Slm
@@ -313,7 +313,7 @@ Event gesv_tiny_launch_b(Queue& ctx,
                          Scalar* a_ptr, int lda, int stride_a,
                          Scalar* b_ptr, int ldb, int stride_b,
                          int n, int nrhs, int batch,
-                         int* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
+                         int64_t* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
     // Re-typed HERE: std::complex's Annex-G operator* costs an isnan branch and a libcall.
     using DM = sycl_device::DevMap<Scalar>;
     using D = typename DM::type;
@@ -384,7 +384,7 @@ constexpr int gesv_tiny_min_blocks() {
 
 template <typename Scalar, int N, int NC, int NR>
 Event gesv_tiny_launch_nc(Queue& ctx, Scalar* a_ptr, int lda, int stride_a, Scalar* b_ptr, int ldb,
-                          int stride_b, int n, int nrhs, int batch, int* piv_ptr,
+                          int stride_b, int n, int nrhs, int batch, int64_t* piv_ptr,
                           int32_t* info_ptr, const std::uint8_t* mask) {
     constexpr int kMinBlocks = gesv_tiny_min_blocks<Scalar, N, NC, NR>();
     if (mask != nullptr)
@@ -399,7 +399,7 @@ Event gesv_tiny_launch(Queue& ctx,
                        T* a_ptr, int lda, int stride_a,
                        T* b_ptr, int ldb, int stride_b,
                        int n, int nrhs, int batch,
-                       int* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
+                       int64_t* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
     switch (gesv_nc_of(n, N)) {
 #define BATCHLAS_GESV_TINY_NC(NCC)                                                           \
         case NCC:                                                                            \
@@ -484,7 +484,6 @@ Event gesv_tiny_dispatch(Queue& ctx,
     BumpAllocator pool(workspace);
     Span<int32_t> info = detail::info_target(ctx, pool, info_out, static_cast<std::size_t>(batch));
 
-    auto piv_i32 = pivots.as_span<int>();
     const std::uint8_t* const mask = batchlas::detail::mask_ptr(batchlas::detail::call_mask("gesv_tiny", A, B));
 
     // A nested switch rather than a table: the <T, N, NR> cross-product is instantiated
@@ -493,7 +492,7 @@ Event gesv_tiny_dispatch(Queue& ctx,
     if constexpr (tiny_cap<T>() >= (NN)) {                                             \
         return gesv_tiny_launch<T, NN, RR>(ctx, A.data_ptr(), A.ld(), A.stride(),       \
                                            B.data_ptr(), B.ld(), B.stride(), n, nrhs,   \
-                                           batch, piv_i32.data(), info.data(), mask);   \
+                                           batch, pivots.data(), info.data(), mask);    \
     }
 
     if (rbucket == 1) {

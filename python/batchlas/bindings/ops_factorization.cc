@@ -27,7 +27,7 @@ py::object with_info(py::object result, const UnifiedVector<int32_t>& info, int 
     return py::tuple(parts);
 }
 
-UnifiedVector<int64_t> pivots_from_numpy(const py::array_t<int64_t, py::array::forcecast>& pivots_array, bool packed,
+UnifiedVector<int64_t> pivots_from_numpy(const py::array_t<int64_t, py::array::forcecast>& pivots_array,
                                          int pivots_per_batch, int batch_size) {
     const py::buffer_info info = pivots_array.request();
     if ((info.ndim == 1 && batch_size != 1) ||
@@ -39,14 +39,7 @@ UnifiedVector<int64_t> pivots_from_numpy(const py::array_t<int64_t, py::array::f
     }
 
     UnifiedVector<int64_t> pivots(static_cast<std::size_t>(pivots_per_batch * batch_size), int64_t(0));
-    auto* packed_data = reinterpret_cast<int32_t*>(pivots.data());
-    auto write = [&](std::size_t index, int64_t value) {
-        if (packed) {
-            packed_data[index] = static_cast<int32_t>(value);
-        } else {
-            pivots[index] = value;
-        }
-    };
+    auto write = [&](std::size_t index, int64_t value) { pivots[index] = value; };
     if (info.ndim == 1) {
         auto view = pivots_array.unchecked<1>();
         for (int index = 0; index < pivots_per_batch; ++index) {
@@ -106,7 +99,7 @@ py::object dense_gesv_impl(const DenseMatrix& a_wrapper,
     queue.wait();
     py::object result = return_factors
         ? py::object(py::make_tuple(wrap_dense(std::move(x)), wrap_dense(std::move(lu)),
-                                    pivots_to_numpy(pivots, pivots_packed_int32(queue), pivots_per_batch,
+                                    pivots_to_numpy(pivots, pivots_per_batch,
                                                     batch_size)))
         : py::cast(wrap_dense(std::move(x)));
     return with_info(std::move(result), info, batch_size, return_info);
@@ -154,7 +147,7 @@ py::tuple dense_getrf_impl(const DenseMatrix& a_wrapper,
     batchlas::getrf(queue, out.view(), pivots.to_span());
     queue.wait();
     py::array_t<int64_t> pivots_out =
-        pivots_to_numpy(pivots, pivots_packed_int32(queue), pivots_per_batch, out.batch_size());
+        pivots_to_numpy(pivots, pivots_per_batch, out.batch_size());
     return py::make_tuple(wrap_dense(std::move(out)), std::move(pivots_out));
 }
 
@@ -172,7 +165,7 @@ DenseMatrix dense_getrs_impl(const DenseMatrix& lu_wrapper,
     const int pivots_per_batch = lu.rows();
     Queue& queue = acquire_queue(device_name, backend);
     UnifiedVector<int64_t> pivots =
-        pivots_from_numpy(pivots_array, pivots_packed_int32(queue), pivots_per_batch, batch_size);
+        pivots_from_numpy(pivots_array, pivots_per_batch, batch_size);
     batchlas::getrs(queue, lu.view(), out.view(), pivots.to_span(), {.trans = trans_a});
     queue.wait();
     return wrap_dense(std::move(out));
@@ -191,7 +184,7 @@ py::object dense_getri_impl(const DenseMatrix& lu_wrapper,
     UnifiedVector<int32_t> info = requested_info(return_info, batch_size);
     Queue& queue = acquire_queue(device_name, backend);
     UnifiedVector<int64_t> pivots =
-        pivots_from_numpy(pivots_array, pivots_packed_int32(queue), pivots_per_batch, batch_size);
+        pivots_from_numpy(pivots_array, pivots_per_batch, batch_size);
     batchlas::getri(queue, lu.view(), out.view(), pivots.to_span(), info.to_span());
     queue.wait();
     return with_info(py::cast(wrap_dense(std::move(out))), info, batch_size, return_info);

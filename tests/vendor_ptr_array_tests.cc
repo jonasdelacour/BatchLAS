@@ -130,10 +130,11 @@ std::vector<Scalar> diff(const std::vector<Scalar>& a, const std::vector<Scalar>
     return d;
 }
 
-// Packed 1-based int32 pivots of item b (the layout every getrf route writes).
+// 1-based pivots of item b (int64, the layout every getrf route writes).
 inline std::vector<int> pivots_of(const UnifiedVector<int64_t>& piv, int n, int b) {
-    const auto* p = reinterpret_cast<const std::int32_t*>(piv.data());
-    return std::vector<int>(p + std::size_t(b) * n, p + std::size_t(b + 1) * n);
+    std::vector<int> out(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) out[std::size_t(i)] = static_cast<int>(piv[std::size_t(b) * n + i]);
+    return out;
 }
 
 // Row-permute A (n x cols) by the LAPACK swap sequence: P * A.

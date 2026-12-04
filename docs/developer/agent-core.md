@@ -55,7 +55,7 @@ ruled-out idea; §12 conventions; §13 machines (`scripts/agent/dispatch.sh host
   `scripts/route_diff.sh`. Read the predicate, not the comment. Vendor-free claims need
   `-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF` (§9).
 - `PotrfOptions{}`, never `{}`; size workspaces with `BumpAllocator::measuring()`; no per-call
-  `Queue`; pivots are 1-based int32 (§9).
+  `Queue`; pivots are 1-based int64 at every public boundary (device operands also take int) (§9).
 
 ## Core: conventions and workflow
 

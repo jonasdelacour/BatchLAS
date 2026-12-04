@@ -203,7 +203,7 @@ template <typename Scalar, int NR>
 Event fused_launch_notrans(Queue& ctx,
                            const Scalar* A, int lda, int strideA,
                            Scalar* B, int ldb, int strideB,
-                           const int* piv, int pstride,
+                           const int64_t* piv, int pstride,
                            int n, int nrhs, int batch, int wg, int nb, const std::uint8_t* mask) {
     using DM = DevMap<Scalar>;
     using D = typename DM::type;
@@ -291,7 +291,7 @@ template <typename Scalar, int NR>
 Event fused_launch_trans(Queue& ctx,
                          const Scalar* A, int lda, int strideA,
                          Scalar* B, int ldb, int strideB,
-                         const int* piv, int pstride,
+                         const int64_t* piv, int pstride,
                          int n, int nrhs, int batch, int wg, int nb, bool conj,
                          const std::uint8_t* mask) {
     using DM = DevMap<Scalar>;
@@ -612,7 +612,7 @@ Event potrs_fused_launch(Queue& ctx,
 template <typename T>
 Event fused_dispatch_nr(Queue& ctx, bool trans, bool conj,
                         const T* A, int lda, int sA, T* B, int ldb, int sB,
-                        const int* piv, int pstride,
+                        const int64_t* piv, int pstride,
                         int n, int nrhs, int batch, int wg, int nb, const std::uint8_t* mask) {
 #define BATCHLAS_GETRS_FUSED_ARM(NRV)                                            \
     if (trans) return fused_launch_trans<T, NRV>(ctx, A, lda, sA, B, ldb, sB,    \
@@ -714,10 +714,8 @@ Event getrs_fused_dispatch(Queue& ctx,
             "). Use the `blocked` choice (BATCHLAS_GETRS_ROUTE=blocked).");
     }
 
-    // PACKED 1-BASED int32 -- the format cublas.cc and rocsolver.cc read through
-    // pivots.as_span<int>(), and the one a native getrf writes (getrf_native.hh's
-    // PIVOT CONTRACT). Every mixture of native and vendor arms is reachable.
-    auto piv_i32 = pivots.as_span<int>();
+    // 1-BASED int64, the one format every getrf route writes (getrf_native.hh's PIVOT
+    // CONTRACT; the vendor adapters widen). Every mixture of native and vendor arms is reachable.
     const bool trans = (transA != Transpose::NoTrans);
 
     const int nb = getrs_fused_nb(n);
@@ -732,7 +730,7 @@ Event getrs_fused_dispatch(Queue& ctx,
         /*conj=*/transA == Transpose::ConjTrans,
         A.data_ptr(), A.ld(), A.stride(),
         B.data_ptr(), B.ld(), B.stride(),
-        piv_i32.data(), /*pstride=*/n,
+        pivots.data(), /*pstride=*/n,
         n, nrhs, batch, wg, nb,
         batchlas::detail::mask_ptr(batchlas::detail::call_mask("getrs_fused", A, B)));
 }

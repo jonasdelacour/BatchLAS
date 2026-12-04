@@ -36,9 +36,8 @@ select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& B) {
 }
 
 // Correctness only (R3): false means the driver would throw. Tiny's clauses are the argument
-// checks of gesv_tiny_dispatch, plus a NETLIB refusal: the GPU kernel packs 1-based
-// int32 pivots into the int64 span's low half where netlib writes true int64 (a vendor-free host,
-// select::kHostNative, has only native pivots and runs Tiny). No family takes a
+// checks of gesv_tiny_dispatch, plus a NETLIB refusal kept from the old packed-int32 format
+// (every route now writes 1-based int64; a vendor-free host, select::kHostNative, runs Tiny). No family takes a
 // heterogeneous batch. Both families honour a batch mask: Tiny skips an inactive item, and
 // Blocked's children (getrf, getrs) honour it or refuse it themselves.
 template <Backend Bk, typename Scalar>

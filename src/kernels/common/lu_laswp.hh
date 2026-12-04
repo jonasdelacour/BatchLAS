@@ -33,7 +33,7 @@ template <typename Tag, typename Scalar> class LuLaswpKernel;
 template <typename Tag, typename Scalar>
 Event lu_laswp_launch(Queue& ctx,
                       Scalar* base, int ld, int stride, int ncols, int batch,
-                      const int* piv, int piv_stride,
+                      const int64_t* piv, int piv_stride,
                       int k0, int k1, bool forward, const std::uint8_t* mask = nullptr) {
     if (ncols <= 0 || batch <= 0 || k1 <= k0) return ctx.get_event();
 
@@ -82,7 +82,7 @@ constexpr std::size_t kLuLaswpTileCap = 24576;
 template <typename Tag, typename Scalar>
 bool lu_laswp_deferred_left_launch(Queue& ctx,
                                    Scalar* base, int ld, int stride, int batch,
-                                   const int* piv, int piv_stride,
+                                   const int64_t* piv, int piv_stride,
                                    int n, int nb,
                                    std::size_t slm_budget, int max_wg,
                                    const std::uint8_t* mask = nullptr) {
@@ -159,12 +159,12 @@ bool lu_laswp_deferred_left_launch(Queue& ctx,
                 int* const ips = &ints[static_cast<std::size_t>(rmax)];
 
                 D* const Ab = bp + static_cast<std::ptrdiff_t>(b) * stride;
-                const int* const ip = piv + static_cast<std::ptrdiff_t>(b) * piv_stride;
+                const int64_t* const ip = piv + static_cast<std::ptrdiff_t>(b) * piv_stride;
 
                 // ips = relative pivots, idxs = identity. p in [i, R) is the contract; clamped
                 // anyway: a bad value corrupts the index array for the WHOLE block.
                 device::for_each_owned(ex, R, [&](int i) {
-                    int p = ip[k0 + i] - 1 - k0;
+                    int p = static_cast<int>(ip[k0 + i]) - 1 - k0;
                     if (p < 0 || p >= R) p = i;
                     ips[i] = p;
                     idxs[i] = i;
@@ -206,7 +206,7 @@ template <typename Tag, typename Scalar> class LuLaswpRightGatherKernel;
 template <typename Tag, typename Scalar>
 bool lu_laswp_right_gather_launch(Queue& ctx,
                                   Scalar* base, int ld, int stride, int batch,
-                                  const int* piv, int piv_stride,
+                                  const int64_t* piv, int piv_stride,
                                   int k0, int L, int R, int c_begin, int ncols,
                                   std::size_t slm_budget, int max_wg,
                                   const std::uint8_t* mask = nullptr) {
@@ -253,7 +253,7 @@ bool lu_laswp_right_gather_launch(Queue& ctx,
                 const int cw = ((c_begin + ncols - cb) < Cs) ? (c_begin + ncols - cb) : Cs;
 
                 D* const Ab = bp + static_cast<std::ptrdiff_t>(b) * stride;
-                const int* const ip = piv + static_cast<std::ptrdiff_t>(b) * piv_stride;
+                const int64_t* const ip = piv + static_cast<std::ptrdiff_t>(b) * piv_stride;
 
                 int* const ix = &idxs[0];
                 device::for_each_owned(ex, R, [&](int i) { ix[i] = i; });
@@ -262,7 +262,7 @@ bool lu_laswp_right_gather_launch(Queue& ctx,
                 // clamped as the deferred gather is.
                 if (ex.leader()) {
                     const auto ipiv1 = [=](int i) {   // relative, clamped, 1-based for laswp
-                        int p = ip[k0 + i] - 1 - k0;
+                        int p = static_cast<int>(ip[k0 + i]) - 1 - k0;
                         if (p < 0 || p >= R) p = i;
                         return p + 1;
                     };

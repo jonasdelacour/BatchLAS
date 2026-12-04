@@ -25,6 +25,11 @@ short hexadecimal ids are commits of the 1.0 release branch.
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
 
+### Changed {#changelog-unreleased-changed}
+
+- Pivots are 1-based `int64_t` on every backend and at every public boundary (no packed int32);
+  the device API takes `int` or `std::int64_t` pivot vectors.
+
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 
 First release. Everything below is new relative to "no release"; the groups say what a user of a

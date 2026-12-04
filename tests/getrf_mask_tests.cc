@@ -63,9 +63,6 @@ struct Problem {
         : q(queue), s(shape), A(test_support::padded<Scalar>(s.m, s.n, s.batch)),
           piv(std::size_t(std::min(s.m, s.n)) * s.batch), info(std::size_t(s.batch)) {}
 
-    // NETLIB writes int64 pivots; every native family packs 1-based int32 in the span's first half.
-    static constexpr bool kInt64Pivots = B == Backend::NETLIB && !select::kHostNative;  // vendor-free: natives
-
     void fill() {
         Scalar* p = A.data_ptr();
         const std::size_t per = std::size_t(A.stride()), ld = std::size_t(A.ld());
@@ -103,11 +100,7 @@ struct Problem {
             const std::size_t mn = std::size_t(std::min(s.m, s.n));
             std::vector<mc::Output> out{mc::Output::matrix("A", A.view()),
                                         mc::Output::span<std::int32_t>("info", {info.data(), info.size()}, 1)};
-            if constexpr (kInt64Pivots)
-                out.push_back(mc::Output::span<std::int64_t>("pivots", {piv.data(), piv.size()}, mn));
-            else
-                out.push_back(mc::Output::span<std::int32_t>(
-                    "pivots", {reinterpret_cast<const std::int32_t*>(piv.data()), mn * s.batch}, mn));
+            out.push_back(mc::Output::span<std::int64_t>("pivots", {piv.data(), piv.size()}, mn));
             return out;
         };
         return c;

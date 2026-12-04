@@ -91,13 +91,13 @@ struct PivotWinner {
 // magnitude maps to -1 or the lanes disagree on the winner, a non-candidate carries `m`; then
 // argmax_allreduce (B1). The leader writes ipiv and keeps info (global, 1-based, sticky).
 // evidence: docs/perf/lu.md#pad-rows-and-the-argmax-corrected
-template <class Ex, class VS, class IS> struct PivotRowsGroup {
+template <class Ex, class VS, class IS, class P = int> struct PivotRowsGroup {
     const Ex& ex;
     VS vs;
     IS is;
     int m;
     int lanes;
-    IpivSink ipiv;
+    IpivSink<P> ipiv;
     int& info;
     template <class Real> BATCHLAS_DEVICE_INLINE PivotWinner argmax(int j, Real mag, int rowid) const {
         const bool cand = (rowid >= j);
@@ -112,8 +112,8 @@ template <class Ex, class VS, class IS> struct PivotRowsGroup {
         if (zero && ex.leader() && info == 0) info = static_cast<int>(ipiv.base + j + 1);
     }
 };
-template <class Ex, class VS, class IS>
-BATCHLAS_DEVICE_INLINE PivotRowsGroup<Ex, VS, IS> pivot_rows_group(const Ex& ex, VS vs, IS is, int m, IpivSink ipiv,
+template <class Ex, class VS, class IS, class P>
+BATCHLAS_DEVICE_INLINE PivotRowsGroup<Ex, VS, IS, P> pivot_rows_group(const Ex& ex, VS vs, IS is, int m, IpivSink<P> ipiv,
                                                                 int& info) {
     return {ex, vs, is, m, detail::team_size_of(ex), ipiv, info};
 }
@@ -251,13 +251,13 @@ BATCHLAS_DEVICE_INLINE int getf2(const Ex& ex, const MA& a, int kmax, const PV& 
 /// @param[in]     ex         the executor
 /// @param[in,out] A          the panel
 /// @param[in]     kmax       the number of steps
-/// @param[out]    piv_item   `kmax` pivots, 1-based, plus `piv_base`
+/// @param[out]    piv_item   `kmax` pivots, 1-based, plus `piv_base` (int or int64_t)
 /// @param[in]     piv_base   added to every pivot and to info
 /// @param[in,out] info_item  the info cell (the leader reads and writes it)
 /// @param[in]     rval       local slots for the pivot exchange (values)
 /// @param[in]     ridx       local slots for the pivot exchange (indices)
-template <class Ex, class MA, class ValAcc, class IdxAcc>
-inline void getf2_panel_device(const Ex& ex, const MA& A, int kmax, int* piv_item, int piv_base, int* info_item, ValAcc rval,
+template <class Ex, class MA, class ValAcc, class IdxAcc, class P>
+inline void getf2_panel_device(const Ex& ex, const MA& A, int kmax, P* piv_item, int piv_base, int* info_item, ValAcc rval,
                                IdxAcc ridx) {
     int info = ex.leader() ? *info_item : 0;
     info = getf2(ex, A, kmax, vec(piv_item, kmax), info, rval, ridx, piv_base);
@@ -443,8 +443,8 @@ BATCHLAS_UNROLL_FULL
 
 // The Cta tier: stage A into the padded local tile, ?GETF2, store back; info at the leader
 // (getf2_panel_device's contract: *info_item is read, first failure wins).
-template <class Ex, class MG, class MT, class VS, class IS>
-BATCHLAS_DEVICE_INLINE void getrf_cta_run(const Ex& ex, const MG& ag, const MT& at, int kmax, int* piv_item, int piv_base,
+template <class Ex, class MG, class MT, class VS, class IS, class P>
+BATCHLAS_DEVICE_INLINE void getrf_cta_run(const Ex& ex, const MG& ag, const MT& at, int kmax, P* piv_item, int piv_base,
                                           int* info_item, const VS& vs, const IS& is) {
     lacpy<Part::Full, Transpose::NoTrans, alg::DivMod>(ex, ag, at);  // stage into the padded ld
     ex.barrier();                                                    // B0
@@ -575,7 +575,7 @@ template <class Scalar> struct tiers<routine::getrf, Scalar> {
 /// @tparam Tier  `tier::Reg<N>`, `tier::Cta<N>`, `tier::Blocked<NB>` or `tier::upto<N>`
 /// @param[in]     ex    the executor
 /// @param[in,out] a     this matrix (any operand: Mat, ItemMat, ...); overwritten with L and U
-/// @param[out]    ipiv  this matrix's min(m, n) pivots, 1-based (a Vec<int>: vec(ipiv + b * n, n))
+/// @param[out]    ipiv  this matrix's min(m, n) pivots, 1-based (a Vec of int or std::int64_t: vec(ipiv + b * n, n))
 /// @param[in]     ws    this matrix's workspace slice
 /// @param[in]     live  false: a dead matrix of the launch (see the tiers)
 /// @return LAPACK's info, uniform across `ex`:

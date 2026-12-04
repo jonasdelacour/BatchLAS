@@ -240,7 +240,7 @@ template <typename Scalar> struct GetrfCase {
     static constexpr Check kind = Check::factorization;
     int m, n, mn, bound_n, hot_r, hot_c = 0;
     Batched<Scalar> A0, F;
-    std::vector<std::int32_t> piv;
+    std::vector<std::int64_t> piv;
     int pinc = 2, pstride;
 
     explicit GetrfCase(int m_ = 9, int n_ = 7)
@@ -277,7 +277,7 @@ template <typename Scalar> struct GetrfCase {
         A0.store();
         F.store();
     }
-    VectorView<std::int32_t> pview() { return VectorView<std::int32_t>(piv.data(), mn, kB, pinc, pstride); }
+    VectorView<std::int64_t> pview() { return VectorView<std::int64_t>(piv.data(), mn, kB, pinc, pstride); }
     Batched<Scalar>& out() { return F; }
     double value() { return MV<Scalar>::getrf_residual(ctx(), A0.mview(), F.mview(), pview()); }
 };
@@ -776,6 +776,8 @@ TYPED_TEST(GetrfResidual, BadPivotIsNan) {
     EXPECT_TRUE(std::isnan(c.value()));
     c.piv[static_cast<std::size_t>((kB - 1) * c.pstride + 2 * c.pinc)] = 0;
     EXPECT_TRUE(std::isnan(c.value()));
+    c.piv[static_cast<std::size_t>((kB - 1) * c.pstride + 2 * c.pinc)] = (std::int64_t(1) << 32) + 2;  // 2 if read as int32
+    EXPECT_TRUE(std::isnan(c.value()));
 }
 
 TYPED_TEST(GetrfResidual, DroppedInterchangeFails) {
@@ -874,16 +876,18 @@ TEST(Residuals, ExplicitItemsAreTheOnesRead) {
 }
 
 TEST(PivotsValid, RangeAndLayout) {
-    std::vector<std::int32_t> p(3 * 11, 0);
+    std::vector<std::int64_t> p(3 * 11, 0);
     for (int b = 0; b < 3; ++b)
         for (int k = 0; k < 4; ++k) p[b * 11 + 2 * k] = 1 + (k + b) % 5;
-    VectorView<std::int32_t> v(p.data(), 4, 3, 2, 11);
+    VectorView<std::int64_t> v(p.data(), 4, 3, 2, 11);
     EXPECT_TRUE(MV<double>::pivots_valid(v, 5));
     EXPECT_FALSE(MV<double>::pivots_valid(v, 4));
     p[2 * 11 + 2 * 3] = 0;  // last item, last pivot
     EXPECT_FALSE(MV<double>::pivots_valid(v, 5));
+    p[2 * 11 + 2 * 3] = (std::int64_t(1) << 32) + 3;  // 3 if read as int32
+    EXPECT_FALSE(MV<double>::pivots_valid(v, 5));
     p[2 * 11 + 2 * 3] = 3;
-    VectorView<std::int32_t> natural(p.data(), 4, 3, 1, 11);  // inc 1 reads the zero padding
+    VectorView<std::int64_t> natural(p.data(), 4, 3, 1, 11);  // inc 1 reads the zero padding
     EXPECT_FALSE(MV<double>::pivots_valid(natural, 5));
 }
 
@@ -1649,7 +1653,7 @@ template <typename Scalar> struct LuSolveCase {
     Transpose trans;
     int bound_n = n, hot_r = n - 1, hot_c = 0;
     Batched<Scalar> F = Batched<Scalar>::matrix(n, n), X = Batched<Scalar>::matrix(n, nrhs), B0 = Batched<Scalar>::matrix(n, nrhs);
-    std::vector<std::int32_t> piv;
+    std::vector<std::int64_t> piv;
     int pinc = 2, pstride = 2 * n + 3;
     std::vector<std::vector<promoted_t<Scalar>>> M;  // P^T L U per item, column-major
 
@@ -1696,7 +1700,7 @@ template <typename Scalar> struct LuSolveCase {
         X.store();
         B0.store();
     }
-    VectorView<std::int32_t> pview() { return VectorView<std::int32_t>(piv.data(), n, kB, pinc, pstride); }
+    VectorView<std::int64_t> pview() { return VectorView<std::int64_t>(piv.data(), n, kB, pinc, pstride); }
     Batched<Scalar>& out() { return F; }
     double value() { return MV<Scalar>::lu_solve_residual(ctx(), F.mview(), pview(), trans, X.mview(), B0.mview()); }
 };
@@ -1727,7 +1731,7 @@ TYPED_TEST(LuSolveResidual, PerturbedXFails) {
 
 TYPED_TEST(LuSolveResidual, WrongPivotFails) {
     LuSolveCase<TypeParam> c;
-    int& p = c.piv[static_cast<std::size_t>((kB - 1) * c.pstride + 1 * c.pinc)];
+    std::int64_t& p = c.piv[static_cast<std::size_t>((kB - 1) * c.pstride + 1 * c.pinc)];
     p = p == c.n ? 2 : p + 1;
     expect_fails(c);
 }
@@ -1737,6 +1741,8 @@ TYPED_TEST(LuSolveResidual, BadPivotIsNan) {
     c.piv[static_cast<std::size_t>((kB - 1) * c.pstride + 3 * c.pinc)] = c.n + 1;
     EXPECT_TRUE(std::isnan(c.value()));
     c.piv[static_cast<std::size_t>((kB - 1) * c.pstride + 3 * c.pinc)] = 0;
+    EXPECT_TRUE(std::isnan(c.value()));
+    c.piv[static_cast<std::size_t>((kB - 1) * c.pstride + 3 * c.pinc)] = (std::int64_t(1) << 32) + 2;  // 2 if read as int32
     EXPECT_TRUE(std::isnan(c.value()));
 }
 

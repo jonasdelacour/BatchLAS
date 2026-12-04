@@ -58,7 +58,7 @@ bool getrs_perm_gather_fits(int n, std::size_t slm_budget) {
 template <typename Scalar>
 bool getrs_perm_gather_launch(Queue& ctx,
                               Scalar* base, int ld, int stride, int nrhs, int batch,
-                              const int* piv, int piv_stride, int n,
+                              const int64_t* piv, int piv_stride, int n,
                               bool forward,
                               std::size_t slm_budget, int max_wg, const std::uint8_t* mask) {
     if (nrhs <= 0 || batch <= 0 || n <= 0) return true;
@@ -114,10 +114,10 @@ bool getrs_perm_gather_launch(Queue& ctx,
                 int* const idxs = &ints[0];
                 int* const ips = &ints[static_cast<std::size_t>(n)];
                 const auto bm = device::mat_wide(bp + static_cast<std::ptrdiff_t>(b) * stride, n, nrhs, ld);
-                const int* const ip = piv + static_cast<std::ptrdiff_t>(b) * piv_stride;
+                const int64_t* const ip = piv + static_cast<std::ptrdiff_t>(b) * piv_stride;
 
                 device::for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
-                    int p = ip[i] - 1;  // GLOBAL 1-BASED on the wire
+                    int p = static_cast<int>(ip[i]) - 1;  // GLOBAL 1-BASED on the wire
                     // ?GETRF guarantees p in [i, n); clamped anyway, since a bad value
                     // corrupts the index array for the WHOLE item.
                     if (p < 0 || p >= n) p = i;
@@ -239,9 +239,8 @@ Event getrs_blocked_dispatch(Queue& ctx,
             "candidate.");
     }
 
-    // PACKED 1-BASED int32, the format the vendor paths read and a native getrf
-    // writes; native and vendor arms mix freely and must agree bit for bit.
-    auto piv_i32 = pivots.as_span<int>();
+    // 1-BASED int64, the format every getrf route writes; native and vendor arms mix
+    // freely and must agree bit for bit.
 
     const std::size_t local_mem_all = dev.get_property(DeviceProperty::LOCAL_MEM_SIZE);
     const std::size_t slm_budget = (local_mem_all > 4096) ? (local_mem_all - 4096) : 0;
@@ -253,7 +252,7 @@ Event getrs_blocked_dispatch(Queue& ctx,
     auto apply_perm = [&](bool forward) -> Event {
         if (want_gather &&
             getrs_perm_gather_launch<Scalar>(ctx, B.data_ptr(), B.ld(), B.stride(), nrhs,
-                                             batch, piv_i32.data(), /*piv_stride=*/n, n,
+                                             batch, pivots.data(), /*piv_stride=*/n, n,
                                              forward, slm_budget, max_wg, mask)) {
             return ctx.get_event();
         }
@@ -261,7 +260,7 @@ Event getrs_blocked_dispatch(Queue& ctx,
         // two int arrays will not fit local memory; the walk is identical.
         return lu_native::lu_laswp_launch<GetrsLaswpTag, Scalar>(
             ctx, B.data_ptr(), B.ld(), B.stride(), nrhs, batch,
-            piv_i32.data(), /*piv_stride=*/n, /*k0=*/0, /*k1=*/n, forward, mask);
+            pivots.data(), /*piv_stride=*/n, /*k0=*/0, /*k1=*/n, forward, mask);
     };
 
     if (transA == Transpose::NoTrans) {

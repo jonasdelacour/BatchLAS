@@ -511,8 +511,8 @@ TYPED_TEST(GetriCandidates, HeterogeneousBatchHasNoNativeRoute) {
 }
 
 #if BATCHLAS_HAS_HOST_BACKEND
-// GPU backends pack 1-based int32 pivots into the int64
-// span and netlib writes genuine int64, so on a GPU queue a NETLIB getri must never take Blocked.
+// GPU backends once packed 1-based int32 pivots into the int64 span, so on a GPU queue a NETLIB
+// getri still never takes Blocked (a gate a routing follow-up may drop).
 // Without LAPACKE (select::kHostNative) every NETLIB pivot is native: there Blocked is NETLIB's.
 // evidence: docs/perf/lu.md#lu-correctness-findings
 TYPED_TEST(GetriCandidates, NetlibBackendOnAGpuQueueRefusesBlocked) {
