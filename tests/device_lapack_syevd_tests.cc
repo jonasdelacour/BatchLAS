@@ -19,6 +19,8 @@
 //     every item, values against the exact spectrum, residual and orthogonality over all 512
 //   - a tridiagonal scaled into the subnormal range: the same vectors, W with one rounding
 //   - an all-NaN and an all-inf item beside a finite one: no fault, info 1, the finite one accurate
+//   - every case for float, double and their complex types; complex items carry complex data
+//     (complex reflectors, Hermitian random entries, e = i |e| in the subnormal tridiagonal)
 // Deliberate breaks, one per axis, each red on the 4090 (2026-12-03):
 //   rescale with do_rescale = false              -> orthogonality (HardSpectra, Upper, Complex)
 //   laed2's deflation tolerances x 1e-3          -> info 1 (HardSpectra, Upper, Complex), residual
@@ -131,11 +133,15 @@ template <class T> std::vector<std::complex<double>> kind_matrix(int k, int n, s
         }
     return a;
 }
-// A random symmetric matrix of T-representable entries in [-1, 1).
+// A random symmetric (complex T: Hermitian) matrix of T-representable entries in [-1, 1).
 template <class T> std::vector<std::complex<double>> random_sym(int n, std::uint64_t seed) {
     std::vector<std::complex<double>> m(std::size_t(n) * n);
     for (int c = 0; c < n; ++c)
-        for (int r = c; r < n; ++r) m[r + std::size_t(c) * n] = m[c + std::size_t(r) * n] = double(Re<T>(uval(seed * 1000003 + r * n + c)));
+        for (int r = c; r < n; ++r) {
+            const double im = kCplx<T> && r != c ? double(Re<T>(uval(seed * 1000003 + r * n + c + 7777777))) : 0.0;
+            m[r + std::size_t(c) * n] = {double(Re<T>(uval(seed * 1000003 + r * n + c))), im};
+            m[c + std::size_t(r) * n] = std::conj(m[r + std::size_t(c) * n]);
+        }
     return m;
 }
 template <class T> T narrow(std::complex<double> x) {
@@ -223,8 +229,7 @@ template <class T> int pads_touched(const Batch<T>& B, const Out<T>& o) {
 
 // Values against LAPACKE (?syevd / ?heevd on the stored matrix, promoted), residual and
 // orthogonality, for items.
-template <class T> void expect_accurate(Dev& dev, const Batch<T>& B, const Out<T>& o, const std::vector<int>& items, const std::string& tag) {
-    using MV = MatrixView<T, MatrixFormat::Dense>;
+template <class T> void expect_values(const Batch<T>& B, const Out<T>& o, const std::vector<int>& items, const std::string& tag) {
     const int n = B.n;
     using D = std::conditional_t<kCplx<T>, std::complex<double>, double>;
     for (int b : items) {
@@ -241,6 +246,11 @@ template <class T> void expect_accurate(Dev& dev, const Batch<T>& B, const Out<T
         }
         EXPECT_VERIFY(T, Check::values, n, err / scale) << tag << " item " << b;
     }
+}
+template <class T> void expect_accurate(Dev& dev, const Batch<T>& B, const Out<T>& o, const std::vector<int>& items, const std::string& tag) {
+    using MV = MatrixView<T, MatrixFormat::Dense>;
+    const int n = B.n;
+    expect_values(B, o, items, tag);
     T* full = dev.up(B.full);
     const MV A0(full, n, n, n, n * n, B.batch);
     const MV V(o.a, n, n, B.ld, B.ld * n, B.batch);
@@ -264,8 +274,8 @@ protected:
     }
     Dev dev;
 };
-using RealTypes = ::testing::Types<float, double>;
-TYPED_TEST_SUITE(DeviceApiSyevd, RealTypes);
+using SyevdTypes = ::testing::Types<float, double, std::complex<float>, std::complex<double>>;
+TYPED_TEST_SUITE(DeviceApiSyevd, SyevdTypes);
 template <class T> class DeviceApiSyevdComplex : public DeviceApiSyevd<T> {};
 using ComplexTypes = ::testing::Types<std::complex<float>, std::complex<double>>;
 TYPED_TEST_SUITE(DeviceApiSyevdComplex, ComplexTypes);
@@ -293,23 +303,28 @@ std::vector<double> clustered_spectrum(int n) {
     for (int i = 0; i < n; ++i) d[i] = double(i % std::max(1, n / 8)) - double(n / 16);
     return d;
 }
-std::vector<std::complex<double>> clustered_matrix(int n, std::uint64_t seed) {
+template <class T> std::vector<std::complex<double>> clustered_matrix(int n, std::uint64_t seed) {
+    using C = std::complex<double>;
     const auto d = clustered_spectrum(n);
-    std::vector<double> m(std::size_t(n) * n, 0.0), u(n), mu(n);
+    std::vector<C> m(std::size_t(n) * n, 0.0), u(n), mu(n);
     for (int i = 0; i < n; ++i) m[i + std::size_t(i) * n] = d[i];
-    for (int h = 0; h < 2; ++h) {  // M <- H M H, H = I - 2 u u^T / u^T u
+    for (int h = 0; h < 2; ++h) {  // M <- H M H, H = I - 2 u u^H / u^H u (complex u for complex T)
         double uu = 0, umu = 0;
-        for (int i = 0; i < n; ++i) u[i] = uval(seed * 7919 + 2 * i + h), uu += u[i] * u[i];
+        for (int i = 0; i < n; ++i) {
+            u[i] = C(uval(seed * 7919 + 2 * i + h), kCplx<T> ? uval(seed * 7919 + 2 * i + h + 4999999) : 0.0);
+            uu += std::norm(u[i]);
+        }
         for (int r = 0; r < n; ++r) {
             mu[r] = 0;
             for (int c = 0; c < n; ++c) mu[r] += m[r + std::size_t(c) * n] * u[c];
-            umu += u[r] * mu[r];
+            umu += (std::conj(u[r]) * mu[r]).real();
         }
         for (int c = 0; c < n; ++c)
             for (int r = 0; r < n; ++r)
-                m[r + std::size_t(c) * n] += (4.0 * umu / uu * u[r] * u[c] - 2.0 * (u[r] * mu[c] + mu[r] * u[c])) / uu;
+                m[r + std::size_t(c) * n] += (4.0 * umu / uu * u[r] * std::conj(u[c]) - 2.0 * (u[r] * std::conj(mu[c]) + mu[r] * std::conj(u[c]))) / uu;
     }
-    return {m.begin(), m.end()};
+    for (int i = 0; i < n; ++i) m[i + std::size_t(i) * n] = m[i + std::size_t(i) * n].real();
+    return m;
 }
 
 // 512 such items per n, info 0 on every one (the merges once stalled at info 1 on 0.2-3% of
@@ -321,7 +336,7 @@ TYPED_TEST(DeviceApiSyevd, SaturatingClusteredBatchConverges) {
     for (int n : {128, 160, 240}) {
         Dev dev;
         const std::string tag = "clustered n=" + std::to_string(n);
-        const auto B = make_batch<T>(n, kBatch, Uplo::Lower, [&](int b) { return clustered_matrix(n, 1000 + b); });
+        const auto B = make_batch<T>(n, kBatch, Uplo::Lower, [&](int b) { return clustered_matrix<T>(n, 1000 + b); });
         const auto o = run<kV, Uplo::Lower>(dev, B);
         int bad_info = 0;
         for (int b = 0; b < kBatch; ++b) bad_info += o.info[b] != 0;
@@ -378,7 +393,7 @@ TYPED_TEST(DeviceApiSyevd, SaturatingBatchIsBitIdentical) {
 // Items: A, 2^k A, 2^-k A (k = 60 fp32, 500 fp64; random symmetric, no underflow on the way).
 TYPED_TEST(DeviceApiSyevd, PowerOfTwoScaledCopyGivesTheSameVectors) {
     using T = TypeParam;
-    const int k = std::is_same_v<T, float> ? 60 : 500;
+    const int k = std::is_same_v<Re<T>, float> ? 60 : 500;
     for (int n : {33, 65}) {
         const auto m = random_sym<T>(n, 977 + n);
         const double f[3] = {1.0, std::ldexp(1.0, k), std::ldexp(1.0, -k)};
@@ -400,18 +415,22 @@ TYPED_TEST(DeviceApiSyevd, PowerOfTwoScaledCopyGivesTheSameVectors) {
     }
 }
 
-// W21+ with a 2^-6 glue, already tridiagonal (tau = 0, every entry exact), and its copy scaled
+// W21+ with a 2^-6 glue, already tridiagonal (real T: tau = 0; every entry exact), and its copy scaled
 // into the subnormal range (largest entry 10 * 2^-k, k = 140 fp32, 1060 fp64): the same vectors
 // bit for bit and W scaled with one rounding. stedc's 2^-ilogb(max) overflows there.
 TYPED_TEST(DeviceApiSyevd, SubnormalScaledTridiagonalGivesTheSameVectors) {
     using T = TypeParam;
-    const int k = std::is_same_v<T, float> ? 140 : 1060;
+    const int k = std::is_same_v<Re<T>, float> ? 140 : 1060;
     for (int n : {33, 65}) {
         const auto B = make_batch<T>(n, 2, Uplo::Lower, [&](int b) {
             std::vector<std::complex<double>> a(std::size_t(n) * n, 0.0);
+            const std::complex<double> ph = kCplx<T> ? std::complex<double>(0.0, 1.0) : 1.0;  // complex T: e = i |e|
             for (int i = 0; i < n; ++i) {
                 a[i + std::size_t(i) * n] = std::ldexp(double(std::abs(10 - i % 21)), b ? -k : 0);
-                if (i + 1 < n) a[i + 1 + std::size_t(i) * n] = a[i + std::size_t(i + 1) * n] = std::ldexp(i % 21 == 20 ? 0x1p-6 : 1.0, b ? -k : 0);
+                if (i + 1 < n) {
+                    a[i + 1 + std::size_t(i) * n] = ph * std::ldexp(i % 21 == 20 ? 0x1p-6 : 1.0, b ? -k : 0);
+                    a[i + std::size_t(i + 1) * n] = std::conj(a[i + 1 + std::size_t(i) * n]);
+                }
             }
             return a;
         });
@@ -435,7 +454,8 @@ TYPED_TEST(DeviceApiSyevd, NonFiniteInputReportsWithoutFaulting) {
     for (int n : {33, 320}) {
         const auto B = make_batch<T>(n, 3, Uplo::Lower, [&](int b) {
             if (b == 0) return kind_matrix<T>(0, n, 31);
-            return std::vector<std::complex<double>>(std::size_t(n) * n, b == 1 ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity());
+            const double v = b == 1 ? std::numeric_limits<double>::quiet_NaN() : std::numeric_limits<double>::infinity();
+            return std::vector<std::complex<double>>(std::size_t(n) * n, std::complex<double>(v, kCplx<T> ? v : 0.0));
         });
         const auto o = run<kV, Uplo::Lower>(this->dev, B);
         EXPECT_EQ(o.info[0], 0) << "n=" << n;
@@ -460,31 +480,37 @@ TYPED_TEST(DeviceApiSyevd, InfoStraddlesTheSecularCap) {
 }
 
 // J = NoEigenVectors runs syev Blocked's values-only path (xSYEVD with jobz = N calls xSTERF).
+// Complex T checks the values against LAPACKE instead: with the complex syev<kN> kernel in this
+// unit, DPC++'s spir64_x86_64 link segfaults (X86 Execution Dependency Fix, 2026-12-04).
 template <class T> class SyevBlockedValues;
 TYPED_TEST(DeviceApiSyevd, ValuesOnlyIsSyevBlocked) {
     using T = TypeParam;
-    using L = dv::launch<dv::routine::syev<kN, Uplo::Lower>, Tier, T>;
     const int n = 65;
     const auto B = make_batch<T>(n, kKinds, Uplo::Lower, [&](int b) { return kind_matrix<T>(b, n, 23); });
     const auto d = run<kN, Uplo::Lower>(this->dev, B);
-    T* a = this->dev.up(B.a);
-    Re<T>* w = this->dev.up(std::vector<Re<T>>(std::size_t(n) * kKinds, Re<T>(0)));
-    const auto sz = L::buffer_size(n);
-    std::byte* gws = reinterpret_cast<std::byte*>(this->dev.up(std::vector<Re<T>>(sz.global_bytes * kKinds / sizeof(Re<T>) + 1, Re<T>(0))));
-    const int ld = B.ld;
-    this->dev.q().submit([&](sycl::handler& h) {
-        auto slm = dv::local_workspace<L>(h, sz);
-        h.parallel_for<SyevBlockedValues<T>>(L::nd_range(kKinds), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
-            const auto s = L::slot(it, kKinds);
-            (void)dv::syev<kN, Uplo::Lower, Tier>(L::exec(it), dv::mat(a + std::size_t(s.b) * ld * n, n, n, ld), dv::vec(w + std::size_t(s.b) * n, n),
-                                                  L::workspace(it, slm, gws, sz));
-        });
-    }).wait_and_throw();
-    int diff = 0;
-    for (int b = 0; b < kKinds; ++b)
-        for (int i = 0; i < n; ++i) diff += !same_bits(d.w[std::size_t(b) * d.sw + i * kWInc], w[std::size_t(b) * n + i]);
-    EXPECT_EQ(diff, 0);
     for (int b = 0; b < kKinds; ++b) EXPECT_EQ(d.info[b], 0);
+    if constexpr (kCplx<T>) {
+        expect_values(B, d, {0, 1, 2, 3}, "values only");
+    } else {
+        using L = dv::launch<dv::routine::syev<kN, Uplo::Lower>, Tier, T>;
+        T* a = this->dev.up(B.a);
+        Re<T>* w = this->dev.up(std::vector<Re<T>>(std::size_t(n) * kKinds, Re<T>(0)));
+        const auto sz = L::buffer_size(n);
+        std::byte* gws = reinterpret_cast<std::byte*>(this->dev.up(std::vector<Re<T>>(sz.global_bytes * kKinds / sizeof(Re<T>) + 1, Re<T>(0))));
+        const int ld = B.ld;
+        this->dev.q().submit([&](sycl::handler& h) {
+            auto slm = dv::local_workspace<L>(h, sz);
+            h.parallel_for<SyevBlockedValues<T>>(L::nd_range(kKinds), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
+                const auto s = L::slot(it, kKinds);
+                (void)dv::syev<kN, Uplo::Lower, Tier>(L::exec(it), dv::mat(a + std::size_t(s.b) * ld * n, n, n, ld), dv::vec(w + std::size_t(s.b) * n, n),
+                                                      L::workspace(it, slm, gws, sz));
+            });
+        }).wait_and_throw();
+        int diff = 0;
+        for (int b = 0; b < kKinds; ++b)
+            for (int i = 0; i < n; ++i) diff += !same_bits(d.w[std::size_t(b) * d.sw + i * kWInc], w[std::size_t(b) * n + i]);
+        EXPECT_EQ(diff, 0);
+    }
 }
 
 TYPED_TEST(DeviceApiSyevdComplex, HermitianBothTriangles) {
