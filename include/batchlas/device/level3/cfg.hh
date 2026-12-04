@@ -8,8 +8,9 @@
 ///   - `l3::RegGeom<TM, TN, TK, TR, TC, UnrollK, Stages>`: the register-tiled tile geometry.
 ///   - `l3::cfg::RegTiled<T, TM, TN, TK, TR, TC, Stages, UnrollK, Ops>`: a geometry for scalar `T`
 ///     and an arithmetic policy; the `Cfg` every in-group operation takes.
-///   - `l3::cfg::ForWidth<T, W>`: the 32 x 32 x 8 preset with W in {32, 64, 128, 256} items, the
-///     `Alg` that sets a Blocked LAPACK tier's work-group size.
+///   - `l3::cfg::ForWidth<T, W>`: the preset with W in {32, 64, 128, 256} items (32 x 32 x 8, a
+///     narrower tile for complex at small W), the `Alg` that sets a Blocked LAPACK tier's
+///     work-group size.
 ///   - `l3::smem_elems<Cfg>()`, `l3::smem_bytes<Cfg>()`: the local stage an operation takes at the
 ///     start of its workspace's local memory.
 ///
@@ -27,11 +28,17 @@
 #include <batchlas/device/workspace.hh>
 
 namespace batchlas::device::detail {
-// (TR, TC) of the 32 x 32 x 8 tile with W items: 32 * 32 / (TR * TC) == W.
-template <int W> struct width_tile {
+// ForWidth's TM x TN x 8 tile with W items: (TM / TR) * (TN / TC) == W. A complex register tile
+// above 8 (complex<float>) or 16 (complex<double>) elements kept part of it in a stack frame (the
+// unroll is declined), so those narrow the tile instead of growing TR * TC.
+template <class Scalar, int W> struct width_tile {
     static_assert(W == 32 || W == 64 || W == 128 || W == 256, "l3::cfg::ForWidth: W is 32, 64, 128 or 256");
-    static constexpr int tc = W == 256 ? 2 : 4;
-    static constexpr int tr = 32 * 32 / (W * tc);
+    static constexpr bool cf = Arith<Scalar>::is_complex && sizeof(Scalar) == 8;
+    static constexpr bool cd = Arith<Scalar>::is_complex && sizeof(Scalar) == 16;
+    static constexpr int tm = cf && W == 32 ? 16 : 32;
+    static constexpr int tn = (cf && W <= 64) || (cd && W == 32) ? 16 : 32;
+    static constexpr int tc = W == 256 || (cf && W == 64) ? 2 : 4;
+    static constexpr int tr = tm * tn / (W * tc);
 };
 }  // namespace batchlas::device::detail
 
@@ -140,18 +147,26 @@ struct RegTiled : RegGeom<TM, TN, TK, TR, TC, UnrollK_, Stages_> {
     static_assert(UnrollK_ >= 1, "l3::cfg::RegTiled: UnrollK >= 1");
 };
 
-/// @brief The 32 x 32 x 8 register-tiled configuration whose work-group has `W` items, W in
-/// {32, 64, 128, 256}: `RegTiled<Scalar, 32, 32, 8, TR, TC>` with (TR, TC) = (8, 4), (4, 4),
-/// (2, 4), (2, 2).
+/// @brief The register-tiled configuration whose work-group has `W` items, W in
+/// {32, 64, 128, 256}: `RegTiled<Scalar, TM, TN, 8, TR, TC>`.
+///
+/// | W | real | `complex<float>` | `complex<double>` |
+/// | --- | --- | --- | --- |
+/// | 32 | 32 x 32, (8, 4) | 16 x 16, (2, 4) | 32 x 16, (4, 4) |
+/// | 64 | 32 x 32, (4, 4) | 32 x 16, (4, 2) | 32 x 32, (4, 4) |
+/// | 128 | 32 x 32, (2, 4) | 32 x 32, (2, 4) | 32 x 32, (2, 4) |
+/// | 256 | 32 x 32, (2, 2) | 32 x 32, (2, 2) | 32 x 32, (2, 2) |
 ///
 /// Name it as a Blocked tier's `Alg` (`tier::Blocked<NB, l3::cfg::ForWidth<T, W>>`) to run that
 /// tier on a `WorkGroup<W>`; `ForWidth<Scalar, 256>` is the default configuration itself. The
-/// local stage is the same for every W.
+/// local stage (`smem_elems`, 552 elements for 32 x 32) is smaller for the complex 16-wide tiles,
+/// so `buffer_size` of a complex tier at W = 32 (and `complex<float>` at 64) is smaller than at 256.
 /// @ingroup api_device_blas3
 /// @tparam Scalar the element type.
 /// @tparam W the work-group size, 32, 64, 128 or 256.
 template <class Scalar, int W>
-using ForWidth = RegTiled<Scalar, 32, 32, 8, ::batchlas::device::detail::width_tile<W>::tr, ::batchlas::device::detail::width_tile<W>::tc>;
+using ForWidth = RegTiled<Scalar, ::batchlas::device::detail::width_tile<Scalar, W>::tm, ::batchlas::device::detail::width_tile<Scalar, W>::tn, 8,
+                          ::batchlas::device::detail::width_tile<Scalar, W>::tr, ::batchlas::device::detail::width_tile<Scalar, W>::tc>;
 
 /// @brief `true` when `C` is a `RegTiled` configuration.
 /// @ingroup api_device_lowlevel

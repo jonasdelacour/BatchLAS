@@ -580,7 +580,8 @@ template <JobType J, Uplo UL, int N, class Alg, class Scalar> struct tier_info<r
 ///
 /// `wg_size` is `Alg::threads` when `Alg` is an `l3::cfg` preset for `Scalar`
 /// (`l3::cfg::ForWidth<Scalar, W>`, W in {32, 64, 128, 256}), else 256; sytrd, steqr and ormqr all
-/// run at it. `buffer_size(n)` is the same for every W of `ForWidth`.
+/// run at it. `buffer_size(n)` holds the preset's level 3 stage, so it is the same for every W of
+/// a real `ForWidth` and smaller for the complex 16-wide tiles (W = 32; `complex<float>` at 64).
 /// @ingroup api_device_lapack_eig
 template <JobType J, Uplo UL, int NB, class Alg, class Scalar> struct tier_info<routine::syev<J, UL>, tier::Blocked<NB, Alg>, Scalar> {
     static constexpr int wg_size = detail::blocked_cfg<Scalar, Alg>::threads;  // sytrd's, steqr's and ormqr's

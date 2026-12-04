@@ -9,7 +9,9 @@
 // triangle syev must not read holding a large finite value; complex data; both jobs, Lower at
 // every n and Upper once per W; a dead slot (live = false) whose A, W and info keep their input
 // bytes; 1024 items at every W, each bit-identical to item 0 (cross-sub-group SLM races);
-// ForWidth<T, 256> is the default tier's configuration, and buffer_size is the same at every W.
+// ForWidth<T, 256> is the default tier's configuration, and buffer_size follows the preset's stage
+// (smaller for the complex 16-wide tiles). float, double (ormqr_nb 16), complex<float> and
+// complex<double>, each with its own ForWidth tiles.
 #include <tests/device_core_common.hh>
 
 #include <batchlas/device/lapack/syev.hh>
@@ -193,7 +195,7 @@ template <class T, int W> void every_n(Dev& d) {
 }
 
 template <class Scalar> class DeviceApiSyevWidthTest : public DeviceCoreTest<Scalar> {};
-using SyevWidthTypes = ::testing::Types<float, std::complex<double>>;
+using SyevWidthTypes = ::testing::Types<float, double, std::complex<float>, std::complex<double>>;
 TYPED_TEST_SUITE(DeviceApiSyevWidthTest, SyevWidthTypes);
 
 TYPED_TEST(DeviceApiSyevWidthTest, EveryWidthSolvesTheGradedSpectrum) {
@@ -210,7 +212,21 @@ TYPED_TEST(DeviceApiSyevWidthTest, SaturatingBatchIsBitIdenticalAtEveryWidth) {
 }
 
 // ForWidth<T, 256> is the configuration the default tier already uses, so Blocked<32> and
-// Blocked<32, ForWidth<T, 256>> instantiate the same code; no stage of syev has a W term.
+// Blocked<32, ForWidth<T, 256>> instantiate the same code. The global workspace has no W term;
+// the local one is the default's for a 32 x 32 preset and no larger for a 16-wide one, and
+// sytrd's is smaller by exactly the stage difference.
+template <class T, JobType J, int W> void expect_width_plan(int n, const dv::WorkspaceSize& ref) {
+    using C = dv::l3::cfg::ForWidth<T, W>;
+    const auto ws = dv::buffer_size<dv::routine::syev<J, Uplo::Lower>, TierW<T, W>, T>(n);
+    EXPECT_EQ(ws.global_bytes, ref.global_bytes) << "n=" << n << " W=" << W;
+    if constexpr (C::TileM == 32 && C::TileN == 32) EXPECT_EQ(ws, ref) << "n=" << n << " W=" << W;
+    else EXPECT_LE(ws.local_bytes, ref.local_bytes) << "n=" << n << " W=" << W;
+    const auto sy = dv::buffer_size<dv::routine::sytrd<Uplo::Lower>, TierW<T, W>, T>(n);
+    const auto sy_ref = dv::buffer_size<dv::routine::sytrd<Uplo::Lower>, dv::tier::Blocked<32>, T>(n);
+    const std::size_t stage = std::size_t(C::Stages) * ((C::TileM + 1) * C::TileK + (C::TileK + 1) * C::TileN);
+    EXPECT_EQ(sy.global_bytes, sy_ref.global_bytes) << "n=" << n << " W=" << W;
+    EXPECT_EQ(sy_ref.local_bytes - sy.local_bytes, (552 - stage) * sizeof(T)) << "n=" << n << " W=" << W;
+}
 template <class T, JobType J> void expect_width_plans() {
     using R = dv::routine::syev<J, Uplo::Lower>;
     using Default = dv::tier::Blocked<32>;
@@ -224,18 +240,17 @@ template <class T, JobType J> void expect_width_plans() {
     static_assert(dv::tier_info<St, dv::tier::Blocked<1>, real_of<T>>::wg_size == 256);
     for (int n : {1, 33, 1000}) {
         const auto ref = dv::buffer_size<R, Default, T>(n);
-        EXPECT_EQ((dv::buffer_size<R, TierW<T, 32>, T>(n)), ref) << "n=" << n;
-        EXPECT_EQ((dv::buffer_size<R, TierW<T, 64>, T>(n)), ref) << "n=" << n;
-        EXPECT_EQ((dv::buffer_size<R, TierW<T, 128>, T>(n)), ref) << "n=" << n;
+        expect_width_plan<T, J, 32>(n, ref);
+        expect_width_plan<T, J, 64>(n, ref);
+        expect_width_plan<T, J, 128>(n, ref);
         EXPECT_EQ((dv::buffer_size<R, TierW<T, 256>, T>(n)), ref) << "n=" << n;
-        EXPECT_EQ((dv::buffer_size<dv::routine::sytrd<Uplo::Lower>, TierW<T, 32>, T>(n)),
-                  (dv::buffer_size<dv::routine::sytrd<Uplo::Lower>, Default, T>(n)))
-            << "n=" << n;
     }
 }
-TEST(DeviceApiSyevWidthTier, ForWidth256IsTheDefaultAndBufferSizeHasNoWidthTerm) {
+TEST(DeviceApiSyevWidthTier, ForWidth256IsTheDefaultAndBufferSizeFollowsTheStage) {
     expect_width_plans<float, kV>();
     expect_width_plans<float, kN>();
+    expect_width_plans<double, kV>();
+    expect_width_plans<std::complex<float>, kV>();
     expect_width_plans<std::complex<double>, kV>();
     expect_width_plans<std::complex<double>, kN>();
 }

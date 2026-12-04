@@ -8,8 +8,9 @@
 // that must survive; row-permuted inputs whose pivots the oracle fixes with a 4x margin; complex
 // data with nonzero imaginary parts; NoTrans, Trans, ConjTrans; a dead slot (live = false) whose
 // A, pivots, B and info keep their input bytes; 1024 items at every W, each bit-identical to item
-// 0 (cross-sub-group SLM races); ForWidth<T, 256> is the default tier's configuration, and
-// buffer_size is the same at every W.
+// 0 (cross-sub-group SLM races), which runs the complex 16-wide tiles (16 x 16, 32 x 16) past
+// their edges; ForWidth<T, 256> is the default tier's configuration, and buffer_size holds
+// the preset's own stage at every W.
 #include <tests/device_core_common.hh>
 
 #include <batchlas/device/lapack/gesv.hh>
@@ -316,8 +317,13 @@ TYPED_TEST(DeviceApiLuWidthTest, SaturatingBatchIsBitIdenticalAtEveryWidth) {
 }
 
 // ForWidth<T, 256> is the configuration the default tier already uses, so Blocked<32> and
-// Blocked<32, ForWidth<T, 256>> instantiate the same code; the stage (552 elements) has no W term.
-template <class T> void expect_width_plans() {
+// Blocked<32, ForWidth<T, 256>> instantiate the same code. The stage is the preset's: 552
+// elements at 32 x 32, 280 at 16 x 16, 408 at 32 x 16.
+template <class T, int W> constexpr std::size_t stage_elems() {
+    using C = dv::l3::cfg::ForWidth<T, W>;
+    return std::size_t(C::Stages) * ((C::TileM + 1) * C::TileK + (C::TileK + 1) * C::TileN);
+}
+template <class T> void expect_width_plans(const int (&tile_m)[4], const int (&tile_n)[4]) {
     using Default = dv::tier::Blocked<32>;
     static_assert(std::is_same_v<dv::l3::cfg::ForWidth<T, 256>, dv::l3::cfg::RegTiled<T, 32, 32, 8, 2, 2>>);
     static_assert(std::is_same_v<dv::detail::lu_blocked_cfg_t<T, Default>, dv::l3::cfg::ForWidth<T, 256>>);
@@ -325,19 +331,28 @@ template <class T> void expect_width_plans() {
     static_assert(dv::tier_info<dv::routine::getrs<kCT>, TierW<T, 64>, T>::wg_size == 64);
     static_assert(dv::tier_info<dv::routine::gesv, TierW<T, 128>, T>::wg_size == 128);
     static_assert(dv::tier_info<dv::routine::gesv, TierW<T, 256>, T>::wg_size == 256);
+    const int tm[4] = {dv::l3::cfg::ForWidth<T, 32>::TileM, dv::l3::cfg::ForWidth<T, 64>::TileM, dv::l3::cfg::ForWidth<T, 128>::TileM, 32};
+    const int tn[4] = {dv::l3::cfg::ForWidth<T, 32>::TileN, dv::l3::cfg::ForWidth<T, 64>::TileN, dv::l3::cfg::ForWidth<T, 128>::TileN, 32};
+    for (int i = 0; i < 4; ++i) EXPECT_TRUE(tm[i] == tile_m[i] && tn[i] == tile_n[i]) << "W index " << i << ": " << tm[i] << " x " << tn[i];
+    const std::size_t extra = 32 * sizeof(real_of<T>) + 32 * sizeof(int);
     for (int n : {1, 33, 4000}) {
         const auto ref = dv::buffer_size<dv::routine::getrf, Default, T>(n);
-        EXPECT_EQ(ref.local_bytes, 552 * sizeof(T) + 32 * sizeof(real_of<T>) + 32 * sizeof(int));
-        EXPECT_EQ((dv::buffer_size<dv::routine::getrf, TierW<T, 32>, T>(n)), ref);
-        EXPECT_EQ((dv::buffer_size<dv::routine::getrs<kNT>, TierW<T, 64>, T>(n, 9)), ref);
-        EXPECT_EQ((dv::buffer_size<dv::routine::gesv, TierW<T, 128>, T>(n)), ref);
+        EXPECT_EQ(ref.local_bytes, 552 * sizeof(T) + extra);
+        auto expect_stage = [&](const dv::WorkspaceSize& ws, std::size_t elems, int w) {
+            EXPECT_EQ(ws.local_bytes, elems * sizeof(T) + extra) << "n=" << n << " W=" << w;
+            EXPECT_EQ(ws.global_bytes, ref.global_bytes) << "n=" << n << " W=" << w;
+        };
+        expect_stage(dv::buffer_size<dv::routine::getrf, TierW<T, 32>, T>(n), stage_elems<T, 32>(), 32);
+        expect_stage(dv::buffer_size<dv::routine::getrs<kNT>, TierW<T, 64>, T>(n, 9), stage_elems<T, 64>(), 64);
+        expect_stage(dv::buffer_size<dv::routine::gesv, TierW<T, 128>, T>(n), stage_elems<T, 128>(), 128);
         EXPECT_EQ((dv::buffer_size<dv::routine::getrf, TierW<T, 256>, T>(n)), ref);
     }
 }
-TEST(DeviceApiLuWidthTier, ForWidth256IsTheDefaultAndBufferSizeHasNoWidthTerm) {
-    expect_width_plans<float>();
-    expect_width_plans<std::complex<float>>();
-    expect_width_plans<std::complex<double>>();
+TEST(DeviceApiLuWidthTier, ForWidth256IsTheDefaultAndBufferSizeFollowsTheTile) {
+    expect_width_plans<float>({32, 32, 32, 32}, {32, 32, 32, 32});
+    expect_width_plans<double>({32, 32, 32, 32}, {32, 32, 32, 32});
+    expect_width_plans<std::complex<float>>({16, 32, 32, 32}, {16, 16, 32, 32});
+    expect_width_plans<std::complex<double>>({32, 32, 32, 32}, {16, 32, 32, 32});
 }
 
 }  // namespace
