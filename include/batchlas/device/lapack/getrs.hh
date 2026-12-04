@@ -114,9 +114,10 @@ namespace detail {
 
 // getrs's trailing-update configurations, from the tier's Cfg (getrf's) by width and type, not by
 // which preset the caller named. A C tile's empty columns cost the same arithmetic as full ones, so
-// nrhs <= getrs_narrow_nrhs runs on a 16-column tile of the same width (stage no larger, so
-// buffer_size is getrf's); FP32 at W = 128 keeps the wide tile (the 4-per-item narrow one measured
-// slower). Complex runs both on arith::Fma: a complex mac in four fma, Explicit's in six operations.
+// for FP64, where that arithmetic is the bound, nrhs <= getrs_narrow_nrhs runs on a 16-column tile
+// of the same width (stage no larger, so buffer_size is getrf's). FP32 measured no gain, and real
+// double at W = 256 keeps main's code (slower narrow at n <= 32). Complex runs on arith::Fma: a
+// complex mac in four fma, Explicit's in six operations.
 inline constexpr int getrs_narrow_nrhs = 16;
 template <class Scalar, int W> struct getrs_narrow_tile {
     static constexpr bool cf = Arith<Scalar>::is_complex && sizeof(Scalar) == 8;
@@ -133,8 +134,8 @@ template <class Cfg> struct getrs_cfgs {
     using nt = getrs_narrow_tile<T, (W == 32 || W == 64 || W == 128) ? W : 256>;
     using narrow = l3::cfg::RegTiled<T, nt::tm, 16, nt::tk, nt::tr, nt::tc, 1, 1, ops>;
     static constexpr bool fp64 = sizeof(typename Arith<T>::real_t) == 8;
-    static constexpr bool narrows = Cfg::TileN > 16 && (W == 32 || W == 64 || W == 256 || (W == 128 && fp64)) &&
-                                    narrow::threads == W && narrow::smem_elems <= Cfg::smem_elems;
+    static constexpr bool narrows = Cfg::TileN > 16 && fp64 && !(W == 256 && !Arith<T>::is_complex) && narrow::threads == W &&
+                                    narrow::smem_elems <= Cfg::smem_elems;
 };
 
 // B := U^-1 L^-1 B (NoTrans), or op(L)^-1 op(U)^-1 B (Trans, ConjTrans): the two triangles of
@@ -203,7 +204,10 @@ template <Transpose TR, class Scalar> struct tiers<routine::getrs<TR>, Scalar> {
 /// - `tier::Blocked<NB, Alg>`: `ex` a WorkGroup<tier_info::wg_size, 32> (256, or W for
 ///   `Alg = l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}); A n x n and B n x nrhs of
 ///   any size in global memory; `ws.local` >= buffer_size<routine::getrs<TR>, Tier, T>(n) bytes,
-///   no global workspace.
+///   no global workspace. The trailing updates take their tile from the width and type, not from
+///   `Alg`'s geometry: for double and complex<double>, nrhs <= 16 runs on a 16-column tile (not
+///   real double at W = 256); complex runs on fma chains (`arith::Fma`). X differs from the
+///   32-column tile's by rounding.
 /// - `tier::upto<N>`: the first tier of `tiers_t<routine::getrs<TR>, T>` that admits N.
 ///
 /// @pre Collective as getrf(): every item calls with the same arguments; A, B and ipiv visible to

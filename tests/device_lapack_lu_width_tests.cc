@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // device_lapack_lu_width_tests: getrf, getrs and gesv in tier::Blocked<32, l3::cfg::ForWidth<T, W>>
-// at W in {32, 64, 128}, one matrix per WorkGroup<W>, from a user-style kernel, against a
+// at W in {32, 64, 128, 256} for float, double, complex<float> and complex<double>, one matrix
+// per WorkGroup<W>, from a user-style kernel, against a
 // long-double ?GETF2 oracle. A TU of its own so device_lapack_lu_tests keeps its compile time and
 // its SASS (scripts/sass_parity.sh --identical against main).
 // Guards (agent-guide section 8): n straddling NB = 32 and the tiles (1, 31|32|33, 64|65, 129);
@@ -10,7 +11,8 @@
 // A, pivots, B and info keep their input bytes; 1024 items at every W, each bit-identical to item
 // 0 (cross-sub-group SLM races), which runs the complex 16-wide tiles (16 x 16, 32 x 16) past
 // their edges; ForWidth<T, 256> is the default tier's configuration, and buffer_size holds
-// the preset's own stage at every W.
+// the preset's own stage at every W. getrs's tile switch: nrhs 16 (narrow tile for FP64), 17
+// (wide) and 1, and the table of where it narrows.
 #include <tests/device_core_common.hh>
 
 #include <batchlas/device/lapack/gesv.hh>
@@ -300,7 +302,7 @@ template <class T, int W> void run_width(Dev& d, int n, int items, int dead, int
 }
 
 template <class Scalar> class DeviceApiLuWidthTest : public DeviceCoreTest<Scalar> {};
-using LuWidthTypes = ::testing::Types<float, std::complex<float>, std::complex<double>>;
+using LuWidthTypes = ::testing::Types<float, double, std::complex<float>, std::complex<double>>;
 TYPED_TEST_SUITE(DeviceApiLuWidthTest, LuWidthTypes);
 
 template <class T, int W> void every_n(Dev& d) {
@@ -378,11 +380,11 @@ template <class T, int W> void expect_getrs_tile(bool narrows, int tm) {
             << what << " nrhs=" << nrhs;
 }
 TEST(DeviceApiLuWidthTier, GetrsNarrowTileByWidthAndType) {
-    expect_getrs_tile<float, 32>(true, 32), expect_getrs_tile<float, 64>(true, 32), expect_getrs_tile<float, 128>(false, 32), expect_getrs_tile<float, 256>(true, 16);
-    expect_getrs_tile<double, 32>(true, 32), expect_getrs_tile<double, 128>(true, 32), expect_getrs_tile<double, 256>(true, 16);
+    expect_getrs_tile<float, 32>(false, 32), expect_getrs_tile<float, 64>(false, 32), expect_getrs_tile<float, 128>(false, 32), expect_getrs_tile<float, 256>(false, 16);
+    expect_getrs_tile<double, 32>(true, 32), expect_getrs_tile<double, 64>(true, 32), expect_getrs_tile<double, 128>(true, 32), expect_getrs_tile<double, 256>(false, 16);
     using CF = std::complex<float>;
     using CD = std::complex<double>;
-    expect_getrs_tile<CF, 32>(false, 16), expect_getrs_tile<CF, 64>(false, 32), expect_getrs_tile<CF, 128>(false, 32), expect_getrs_tile<CF, 256>(true, 16);
+    expect_getrs_tile<CF, 32>(false, 16), expect_getrs_tile<CF, 64>(false, 32), expect_getrs_tile<CF, 128>(false, 32), expect_getrs_tile<CF, 256>(false, 16);
     expect_getrs_tile<CD, 32>(false, 32), expect_getrs_tile<CD, 64>(true, 32), expect_getrs_tile<CD, 128>(true, 32), expect_getrs_tile<CD, 256>(true, 16);
 }
 TEST(DeviceApiLuWidthTier, ForWidth256IsTheDefaultAndBufferSizeFollowsTheTile) {
