@@ -156,13 +156,31 @@ that follows the tier it replaces (sygst's `Blocked<16>` after `Blocked<32>`). `
 name their tier yourself.
 
 **Work-group width.** A Blocked tier whose `Alg` is an `l3::cfg` preset runs on a
-`WorkGroup<Alg::threads>`. `l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}, is the 32 x 32 x 8
+`WorkGroup<Alg::threads>`. `l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}, is the level 3
 preset with W items, so `tier::Blocked<32, l3::cfg::ForWidth<T, 64>>` runs `getrf` (or `syev`) on
-64-item work-groups. W = 256 is the default configuration itself, and `buffer_size` is the same at
-every W. Set the width this way for `getrf`, `getrs`, `gesv` and `syev` (whose `sytrd`, `steqr`
+64-item work-groups. W = 256 is the default configuration itself. Real types use a 32 x 32 x 8
+tile at every W, with 32 (W = 32) down to 4 (W = 256) elements per item. A complex register tile
+of more than 8 (`complex<float>`) or 16 (`complex<double>`) elements went to a stack frame, so
+complex takes a narrower tile instead: `complex<float>` 16 x 16 at W = 32 and 32 x 16 at 64,
+`complex<double>` 32 x 16 at 32 (the table in `l3::cfg::ForWidth`). Those tiles stage less, so
+`buffer_size` is smaller there; it is the same at every W for real types. Set the width this way
+for `getrf`, `getrs`, `gesv` and `syev` (whose `sytrd`, `steqr`
 and `ormqr` stages run at that W). Name the tier in your own `List` (the default lists hold `Blocked<NB>` at 256). The other Blocked
 tiers have a fixed width ([limitations](#device-guide-known-limitations)). Reductions run in a
 different order at each W, so results at two widths differ by rounding.
+
+Time per matrix in microseconds at n = 128 on an RTX 4090 (FP64 at 1/64 rate), 4096 matrices per
+launch, kernel time only, `getrf` and `syev` with vectors:
+
+| W | getrf float | complex float | double | complex double | syev float | complex float | double | complex double |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 32 | 2.7 | 5.5 | 3.7 | 9.1 | 19 | 47 | 91 | 185 |
+| 64 | 2.1 | 5.0 | 3.2 | 8.5 | 19 | 29 | 94 | 194 |
+| 128 | 1.8 | 3.8 | 2.7 | 8.5 | 20 | 33 | 107 | 221 |
+| 256 | 1.6 | 3.6 | 3.3 | 10.2 | 31 | 71 | 240 | 358 |
+
+Smaller matrices favour smaller W: at n = 32, `syev` at W = 32 is 3.5 to 8 times faster than at
+W = 256 for every type.
 
 `with_tier<Routine, T, List = tiers_t<Routine, T>>(device_or_limits, n, f, name = Routine::name)`
 runs on the host. It calls `f(Tier{})` for the first tier of `List` that admits `n`, fits the
