@@ -89,11 +89,11 @@ TEST(VerifyEmptyBatch, AllChecksReturnZero) {
     constexpr int n = 4;
     std::vector<T> buf(64, T(1.0f, -2.0f));
     std::vector<float> rbuf(64, 1.0f);
-    std::vector<std::int32_t> ibuf(64, 1);
+    std::vector<std::int64_t> ibuf(64, 1);
     const MV<T> A(buf.data(), n, n, n, n * n, 0);
     const batchlas::VectorView<T> v(buf.data(), n, 0);
     const batchlas::VectorView<float> w(rbuf.data(), n, 0);
-    const batchlas::VectorView<std::int32_t> piv(ibuf.data(), n, 0);
+    const batchlas::VectorView<std::int64_t> piv(ibuf.data(), n, 0);
     int ro[n + 1] = {0, 0, 0, 0, 0}, ci[1] = {0};
     const MatrixView<T, MatrixFormat::CSR> S(buf.data(), ro, ci, n, n, batchlas::NonZeros{1}, 1, n + 1, 0);
     const T one(1.0f, 0.0f);
@@ -327,9 +327,9 @@ TEST(VerifyOutOfOrder, SameAsInOrder) {
     auto U = Matrix<T>::Random(n, n, false, batch, 13), Vh = Matrix<T>::Random(n, n, false, batch, 14);
     auto X = Matrix<T>::Random(n, n, false, batch, 15), B0 = Matrix<T>::Random(n, n, false, batch, 16);
     auto tau = Matrix<T>::Random(n, 1, false, batch, 17), s = Matrix<T>::Random(n, 1, false, batch, 18);
-    std::vector<std::int32_t> ipiv(std::size_t(n) * batch);
-    for (std::size_t i = 0; i < ipiv.size(); ++i) ipiv[i] = std::int32_t((i * 7) % n) + 1;
-    const batchlas::VectorView<std::int32_t> piv(ipiv.data(), n, batch);
+    std::vector<std::int64_t> ipiv(std::size_t(n) * batch);
+    for (std::size_t i = 0; i < ipiv.size(); ++i) ipiv[i] = std::int64_t((i * 7) % n) + 1;
+    const batchlas::VectorView<std::int64_t> piv(ipiv.data(), n, batch);
     auto y = Matrix<T>::Random(n, 1, false, batch, 19);
     const batchlas::VectorView<T> tv(tau.data().data(), n, batch), sv(s.data().data(), n, batch), yv(y.data().data(), n, batch);
     std::vector<std::int32_t> ro(std::size_t(n + 1) * batch), ci(std::size_t(n) * batch);
@@ -489,10 +489,10 @@ TEST(Reference, GetrfPivotsOfPermutation) {
     const int p[4] = {2, 0, 3, 1};
     std::vector<double> a(16, 0.0);
     for (int j = 0; j < 4; ++j) a[j * 4 + p[j]] = 1.0;
-    std::vector<std::int32_t> ipiv;
+    std::vector<std::int64_t> ipiv;
     ASSERT_TRUE(batchlas::verify::getrf_pivots(4, 4, a, ipiv));
     ASSERT_EQ(ipiv.size(), 4u);
-    const std::int32_t want[4] = {3, 3, 4, 4};
+    const std::int64_t want[4] = {3, 3, 4, 4};
     for (int i = 0; i < 4; ++i) EXPECT_EQ(ipiv[i], want[i]);
 
     // Rectangular m > n: min(m, n) pivots.
@@ -508,7 +508,7 @@ TEST(Reference, GetrfPivotsOfPermutation) {
 TEST(Reference, GetrfPivotsUseCabs1ForComplex) {
     // Column 0 = (4, 2.7+2.7i): |z| picks row 0 (4 > 3.82), LAPACK's |re|+|im| picks row 1 (5.4 > 4).
     std::vector<cdouble> a = {{4, 0}, {2.7, 2.7}, {1, 0}, {1, 0}};
-    std::vector<std::int32_t> ipiv;
+    std::vector<std::int64_t> ipiv;
     ASSERT_TRUE(batchlas::verify::getrf_pivots(2, 2, a, ipiv));
     EXPECT_EQ(ipiv[0], 2);
     std::vector<cfloat> f = {{4, 0}, {2.7f, 2.7f}, {1, 0}, {1, 0}};
@@ -521,9 +521,9 @@ template <typename T> void getrf_pivots_of_permutation() {
     const int p[4] = {2, 0, 3, 1};
     std::vector<T> a(16, T(0));
     for (int j = 0; j < 4; ++j) a[j * 4 + p[j]] = MV<T>::make(1.0, -1.0);
-    std::vector<std::int32_t> ipiv;
+    std::vector<std::int64_t> ipiv;
     ASSERT_TRUE(batchlas::verify::getrf_pivots(4, 4, a, ipiv));
-    const std::vector<std::int32_t> want{3, 3, 4, 4};
+    const std::vector<std::int64_t> want{3, 3, 4, 4};
     EXPECT_EQ(ipiv, want);
     EXPECT_EQ(a[0], MV<T>::make(1.0, -1.0));
 }
@@ -545,8 +545,8 @@ const float kPivotSplit[9] = {3.0f, 1.0f, 0.0f, 2.0f, 0x1.555556p-1f, 0x1p-40f, 
 
 TEST(Reference, GetrfPivotsOfFloatDataAreSgetrfs) {
     const float* col = kPivotSplit;
-    const std::vector<std::int32_t> single{1, 3, 3}, promoted{1, 2, 3};
-    std::vector<std::int32_t> ipiv;
+    const std::vector<std::int64_t> single{1, 3, 3}, promoted{1, 2, 3};
+    std::vector<std::int64_t> ipiv;
     std::vector<float> f(col, col + 9);
     ASSERT_TRUE(batchlas::verify::getrf_pivots(3, 3, f, ipiv));
     EXPECT_EQ(ipiv, single);
@@ -568,8 +568,8 @@ TEST(Reference, GetrfPivotsOfAViewItemStayInPrecision) {
             buf[stride + j * ld + i] = col[j * 3 + i];
             cbuf[stride + j * ld + i] = col[j * 3 + i];
         }
-    const std::vector<std::int32_t> single{1, 3, 3};
-    std::vector<std::int32_t> ipiv;
+    const std::vector<std::int64_t> single{1, 3, 3};
+    std::vector<std::int64_t> ipiv;
     ASSERT_TRUE(batchlas::verify::getrf_pivots(MV<float>(buf.data(), 3, 3, ld, stride, 2), 1, ipiv));
     EXPECT_EQ(ipiv, single);
     ASSERT_TRUE(batchlas::verify::getrf_pivots(MV<cfloat>(cbuf.data(), 3, 3, ld, stride, 2), 1, ipiv));
@@ -592,12 +592,12 @@ template <typename T> void lu_convention_matches_lapack() {
     const MV<T> A0(a0.data(), n, n, ld, ld * n, 1);
     auto native = A0.template astype<T>();
     std::vector<T> f(native.data().begin(), native.data().end());
-    std::vector<std::int32_t> ipiv;
+    std::vector<std::int64_t> ipiv;
     ASSERT_TRUE(batchlas::verify::getrf_pivots(n, n, f, ipiv));
     int swaps = 0;
     for (int k = 0; k < n; ++k) swaps += ipiv[k] != k + 1;
     ASSERT_GE(swaps, 2) << "no interchanges to pin";
-    const batchlas::VectorView<std::int32_t> p(ipiv.data(), n, 1);
+    const batchlas::VectorView<std::int64_t> p(ipiv.data(), n, 1);
     const double res = MV<T>::lu_solve_residual(ctx, MV<T>(f.data(), n, n, n, n * n, 1), p, batchlas::Transpose::NoTrans,
                                                 MV<T>(eye.data(), n, n, ld, ld * n, 1), A0);
     EXPECT_TRUE(batchlas::verify::within<T>(Check::solve, n, res)) << "residual " << res;
@@ -656,7 +656,7 @@ TEST(Reference, SterfOfKnownTridiagonal) {
 
 TEST(Reference, WithoutLapackeReturnsFalse) {
     std::vector<double> a(4, 1.0), w, d = {1, 2}, e = {0.5};
-    std::vector<std::int32_t> ipiv;
+    std::vector<std::int64_t> ipiv;
     EXPECT_FALSE(batchlas::verify::eigenvalues(2, a, w));
     EXPECT_FALSE(batchlas::verify::singular_values(2, 2, a, w));
     EXPECT_FALSE(batchlas::verify::getrf_pivots(2, 2, a, ipiv));

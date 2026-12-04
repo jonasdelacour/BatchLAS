@@ -604,7 +604,7 @@ int run(const Cfg& c) {
                 within = verify::within<Scalar>(Check::factorization, n, a.residual);
                 // The discriminating oracle: pivots elementwise against host xGETRF.
                 int mism = 0;
-                std::vector<int32_t> hp;
+                std::vector<int64_t> hp;
                 for (int b : items) {
                     if (!verify::getrf_pivots(A0v, b, hp)) { flag(a, "pivot_oracle_unavailable"); break; }
                     // Agreement in the data's own precision rests on fill_lu's dominance margin (no near-ties).

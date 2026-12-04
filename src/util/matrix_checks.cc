@@ -114,36 +114,19 @@ template <typename P, typename E> Matrix<P> column_of(const VectorView<E>& v, in
 }
 
 // 0-based pivots of each item (identity, and nan_items set, for an item with one outside [1, range]).
-std::vector<std::int32_t> pivots(const VectorView<std::int32_t>& piv, std::span<const int> grp, int count, int range,
+std::vector<std::int32_t> pivots(const VectorView<std::int64_t>& piv, std::span<const int> grp, int count, int range,
                                  std::vector<bool>& nan_items) {
     std::vector<std::int32_t> p0;
     nan_items.assign(grp.size(), false);
     for (std::size_t it = 0; it < grp.size(); ++it) {
         for (int k = 0; k < count; ++k) {
-            const int p = piv(k, grp[it]);
+            const std::int64_t p = piv(k, grp[it]);
             if (p < 1 || p > range) { nan_items[it] = true; break; }
         }
-        for (int k = 0; k < count; ++k) p0.push_back(nan_items[it] ? k : piv(k, grp[it]) - 1);
+        for (int k = 0; k < count; ++k) p0.push_back(nan_items[it] ? k : std::int32_t(piv(k, grp[it]) - 1));
     }
     return p0;
 }
-
-// An int64 pivot list as a dense int32 copy (item b at [b size, (b+1) size)) for the int32 checks; a
-// value outside int32 becomes 0, which they reject as out of range.
-struct NarrowPivots {
-    UnifiedVector<std::int32_t> data;
-    VectorView<std::int32_t> view;
-    explicit NarrowPivots(const VectorView<std::int64_t>& piv)
-        : data(std::size_t(piv.size()) * std::size_t(piv.batch_size())),
-          view(data.data(), piv.size(), piv.batch_size(), 1, piv.size()) {
-        for (int b = 0; b < piv.batch_size(); ++b)
-            for (int k = 0; k < piv.size(); ++k) {
-                const std::int64_t v = piv(k, b);
-                const bool fits = v >= std::numeric_limits<std::int32_t>::min() && v <= std::numeric_limits<std::int32_t>::max();
-                data[std::size_t(b) * piv.size() + k] = fits ? std::int32_t(v) : 0;
-            }
-    }
-};
 
 // Row interchanges k <-> piv[k] of each item of M, k in [0, count), in order or reversed.
 template <typename P> void row_swaps(Queue& ctx, const MV<P>& M, const std::vector<std::int32_t>& p0, int count, bool forward) {
@@ -329,7 +312,7 @@ double MatrixView<T, MType>::similarity_residual(Queue& ctx_in, const MatrixView
 }
 
 template <typename T, MatrixFormat MType>
-double MatrixView<T, MType>::getrf_residual(Queue& ctx_in, const MatrixView& A0, const MatrixView& F, const VectorView<std::int32_t>& piv,
+double MatrixView<T, MType>::getrf_residual(Queue& ctx_in, const MatrixView& A0, const MatrixView& F, const VectorView<std::int64_t>& piv,
                                             std::span<const int> items) {
     ::batchlas::detail::refuse_batch_mask("getrf_residual", A0, F, piv);
     Queue& ctx = check_queue(ctx_in);
@@ -359,14 +342,6 @@ double MatrixView<T, MType>::getrf_residual(Queue& ctx_in, const MatrixView& A0,
         for (int it = 0; it < g; ++it) worst = nanmax(worst, nan_items[std::size_t(it)] ? kNaN : quot(nm[it], nm[g + it]));
     }
     return worst;
-}
-
-template <typename T, MatrixFormat MType>
-double MatrixView<T, MType>::getrf_residual(Queue& ctx, const MatrixView& A0, const MatrixView& F, const VectorView<std::int64_t>& piv,
-                                            std::span<const int> items) {
-    ::batchlas::detail::refuse_batch_mask("getrf_residual", A0, F, piv);
-    const NarrowPivots p(piv);
-    return getrf_residual(ctx, A0, F, p.view, items);
 }
 
 template <typename T, MatrixFormat MType>
@@ -569,7 +544,7 @@ double MatrixView<T, MType>::solve_residual(Queue& ctx_in, const MatrixView& A0,
 }
 
 template <typename T, MatrixFormat MType>
-double MatrixView<T, MType>::lu_solve_residual(Queue& ctx_in, const MatrixView& F, const VectorView<std::int32_t>& piv, Transpose ta,
+double MatrixView<T, MType>::lu_solve_residual(Queue& ctx_in, const MatrixView& F, const VectorView<std::int64_t>& piv, Transpose ta,
                                                const MatrixView& X, const MatrixView& B0, std::span<const int> items,
                                                double full_limit) {
     ::batchlas::detail::refuse_batch_mask("lu_solve_residual", F, piv, X, B0);
@@ -599,15 +574,6 @@ double MatrixView<T, MType>::lu_solve_residual(Queue& ctx_in, const MatrixView& 
         worst = nanmax(worst, solve_core<T>(ctx, M, ta, x, b, full_limit, nan_items));
     }
     return worst;
-}
-
-template <typename T, MatrixFormat MType>
-double MatrixView<T, MType>::lu_solve_residual(Queue& ctx, const MatrixView& F, const VectorView<std::int64_t>& piv, Transpose ta,
-                                               const MatrixView& X, const MatrixView& B0, std::span<const int> items,
-                                               double full_limit) {
-    ::batchlas::detail::refuse_batch_mask("lu_solve_residual", F, piv, X, B0);
-    const NarrowPivots p(piv);
-    return lu_solve_residual(ctx, F, p.view, ta, X, B0, items, full_limit);
 }
 
 template <typename T, MatrixFormat MType>
@@ -946,15 +912,6 @@ double MatrixView<T, MType>::pivot_ratio(const MatrixView& F, std::span<const in
 }
 
 template <typename T, MatrixFormat MType>
-bool MatrixView<T, MType>::pivots_valid(const VectorView<std::int32_t>& piv, int n) {
-    ::batchlas::detail::refuse_batch_mask("pivots_valid", piv);
-    for (int b = 0; b < piv.batch_size(); ++b)
-        for (int k = 0; k < piv.size(); ++k)
-            if (piv(k, b) < 1 || piv(k, b) > n) return false;
-    return true;
-}
-
-template <typename T, MatrixFormat MType>
 bool MatrixView<T, MType>::pivots_valid(const VectorView<std::int64_t>& piv, int n) {
     ::batchlas::detail::refuse_batch_mask("pivots_valid", piv);
     for (int b = 0; b < piv.batch_size(); ++b)
@@ -970,8 +927,6 @@ bool MatrixView<T, MType>::pivots_valid(const VectorView<std::int64_t>& piv, int
                                                                        std::span<const int>);                                  \
     template double MatrixView<T, MatrixFormat::Dense>::similarity_residual(Queue&, const MatrixView&, const MatrixView&,       \
                                                                             const MatrixView&, std::span<const int>);         \
-    template double MatrixView<T, MatrixFormat::Dense>::getrf_residual(Queue&, const MatrixView&, const MatrixView&,           \
-                                                                       const VectorView<std::int32_t>&, std::span<const int>); \
     template double MatrixView<T, MatrixFormat::Dense>::getrf_residual(Queue&, const MatrixView&, const MatrixView&,           \
                                                                        const VectorView<std::int64_t>&, std::span<const int>); \
     template double MatrixView<T, MatrixFormat::Dense>::qr_residual(Queue&, const MatrixView&, const MatrixView&,              \
@@ -989,10 +944,6 @@ bool MatrixView<T, MType>::pivots_valid(const VectorView<std::int64_t>& piv, int
                                                                        const MatrixView&, std::span<const int>, double);       \
     template double MatrixView<T, MatrixFormat::Dense>::solve_residual(Queue&, const MatrixView&, const MatrixView&,           \
                                                                        const MatrixView&, std::span<const int>);               \
-    template double MatrixView<T, MatrixFormat::Dense>::lu_solve_residual(Queue&, const MatrixView&,                           \
-                                                                          const VectorView<std::int32_t>&, Transpose,          \
-                                                                          const MatrixView&, const MatrixView&,                \
-                                                                          std::span<const int>, double);                       \
     template double MatrixView<T, MatrixFormat::Dense>::lu_solve_residual(Queue&, const MatrixView&,                           \
                                                                           const VectorView<std::int64_t>&, Transpose,          \
                                                                           const MatrixView&, const MatrixView&,                \
@@ -1027,7 +978,6 @@ bool MatrixView<T, MType>::pivots_valid(const VectorView<std::int64_t>& piv, int
                                                                      const std::vector<std::vector<double>>&, double,          \
                                                                      std::span<const int>);                                    \
     template double MatrixView<T, MatrixFormat::Dense>::pivot_ratio(const MatrixView&, std::span<const int>);                   \
-    template bool MatrixView<T, MatrixFormat::Dense>::pivots_valid(const VectorView<std::int32_t>&, int);                       \
     template bool MatrixView<T, MatrixFormat::Dense>::pivots_valid(const VectorView<std::int64_t>&, int);
 
 BATCHLAS_MATRIX_CHECKS(float)

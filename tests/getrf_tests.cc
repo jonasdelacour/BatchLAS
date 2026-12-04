@@ -64,13 +64,11 @@ template <typename Scalar>
 using MVof = MatrixView<Scalar, MatrixFormat::Dense>;
 
 // The fixtures hold raw pointers at padded ld and odd strides; these hand one item to the library.
-// I: int64_t for the library's pivots, int for a host oracle's.
-template <typename I>
-VectorView<I> pivots_of(const I* ipiv, int count) {
-    return VectorView<I>(const_cast<I*>(ipiv), count, 1);
+VectorView<int64_t> pivots_of(const int64_t* ipiv, int count) {
+    return VectorView<int64_t>(const_cast<int64_t*>(ipiv), count, 1);
 }
-template <typename Scalar, typename I>
-double factor_residual(Queue& ctx, const Scalar* A0, const Scalar* F, const I* ipiv, int m, int n, int ld) {
+template <typename Scalar>
+double factor_residual(Queue& ctx, const Scalar* A0, const Scalar* F, const int64_t* ipiv, int m, int n, int ld) {
     return MVof<Scalar>::getrf_residual(ctx, MVof<Scalar>(const_cast<Scalar*>(A0), m, n, ld), MVof<Scalar>(const_cast<Scalar*>(F), m, n, ld), pivots_of(ipiv, std::min(m, n)));
 }
 template <typename Scalar>
@@ -1123,9 +1121,9 @@ void repanel(Panel<Scalar>& p) {
 }
 
 // The interchange list with piv_base removed, which is what pa_lu_residual's P wants.
-std::vector<int> panel_local_piv(const int64_t* ip, int k, int piv_base) {
-    std::vector<int> v(static_cast<std::size_t>(k), 0);
-    for (int s = 0; s < k; ++s) v[size_t(s)] = int(ip[s]) - piv_base;
+std::vector<int64_t> panel_local_piv(const int64_t* ip, int k, int piv_base) {
+    std::vector<int64_t> v(static_cast<std::size_t>(k), 0);
+    for (int s = 0; s < k; ++s) v[size_t(s)] = ip[s] - piv_base;
     return v;
 }
 
@@ -3126,7 +3124,7 @@ void host_getf2_with_margins(int n, std::vector<Scalar>& a, std::vector<int>& pi
 // oracle for a given cell -- see the note in TinyPivotsMatchLapackeOnUnstructuredData.
 template <typename Scalar>
 double host_factor_residual(Queue& ctx, int n, const std::vector<Scalar>& a0, const std::vector<Scalar>& f,
-                            const std::int32_t* ip) {
+                            const std::int64_t* ip) {
     return factor_residual<Scalar>(ctx, a0.data(), f.data(), ip, n, n, n);
 }
 
@@ -3547,7 +3545,7 @@ TYPED_TEST(LuTest, TinyPivotsMatchLapackeOnUnstructuredData) {
     const double kLapackeTrustTol = 1e-3;
 
     std::vector<T> h, f;
-    std::vector<std::int32_t> hp;
+    std::vector<std::int64_t> hp;
     std::vector<int> ref;
     std::vector<double> margin;
     int asserted_nondiagonal = 0, lapacke_cells = 0, lapacke_dropped = 0;

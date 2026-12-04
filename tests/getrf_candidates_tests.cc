@@ -183,7 +183,7 @@ void expect_rect_factored(Queue& ctx, const Rect<T>& p, const std::string& what,
     for (int b : items) {
         for (int k = 0; k < mn; ++k)
             ASSERT_TRUE(p.ip(b)[k] >= k + 1 && p.ip(b)[k] <= p.m) << what << " item " << b << " pivot " << k;
-        std::vector<std::int32_t> ref;
+        std::vector<std::int64_t> ref;
         if (verify::getrf_pivots(A0, b, ref))
             for (int k = 0; k < mn; ++k) ASSERT_EQ(p.ip(b)[k], ref[k]) << what << " item " << b << ": LAPACKE pivot " << k;
     }
@@ -617,12 +617,10 @@ TYPED_TEST(GetrfVendor, NonSquareFactorsWholeMatrix) {
             for (int b = 0; b < batch; ++b) ASSERT_EQ(info[b], 0) << what << " item " << b;
             for (std::size_t i = std::size_t(mn) * batch; i < piv.size(); ++i)
                 ASSERT_EQ(piv[i], int64_t(-7)) << what << ": pivot written past min(m, n) * batch";
-            UnifiedVector<int32_t> p32(std::size_t(mn) * batch);
-            for (std::size_t i = 0; i < p32.size(); ++i) p32[i] = static_cast<int32_t>(piv[i]);
             UnifiedVector<T> a0buf(a0.size());
             for (std::size_t e = 0; e < a0.size(); ++e) a0buf[e] = a0[e];
             const MVof<T> A0(a0buf.data(), m, n, ld, stride, batch);
-            const VectorView<int32_t> pv(p32.data(), mn, batch, 1, mn);
+            const VectorView<int64_t> pv(piv.data(), mn, batch, 1, mn);
             const double r = MVof<T>::getrf_residual(*this->ctx, A0, MVof<T>(buf.data(), m, n, ld, stride, batch), pv);
             EXPECT_VERIFY(T, verify::Check::factorization, std::max(m, n), r) << what << " residual " << r;
             for (std::size_t e = 0; e < a0.size(); ++e) {
