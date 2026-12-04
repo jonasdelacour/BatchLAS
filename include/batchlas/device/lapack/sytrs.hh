@@ -80,7 +80,7 @@ struct Staged {
     D& operator()(int i, int j) const { return L[i + static_cast<std::ptrdiff_t>(j) * ldt]; }
 };
 
-template <class I> inline int logical_piv(I raw, int n, bool rev) {  // I: int, or int64_t from a host span
+template <class I> inline int logical_piv(I raw, int n, bool rev) {  // I: int or int64_t
     if (raw == 0 || raw < -n || raw > n) return 0;
     const int p = static_cast<int>(raw > 0 ? raw : -raw) - 1;
     const int lp = rev ? n - 1 - p : p;
@@ -167,7 +167,7 @@ template <class Scalar, class ML> BATCHLAS_DEVICE_HELPER void syconv_col(const M
 /// instead. Every item of `ex` calls it with the same arguments.
 /// @param[in]     ex    the executor
 /// @param[in]     S     sytrf()'s factor, any matrix operand; Upper passes the reversed view
-/// @param[in]     piv   `piv(phys_k)` reads LAPACK's ipiv entry (a `Vec<int>`, or any callable)
+/// @param[in]     piv   `piv(phys_k)` reads LAPACK's ipiv entry (a `Vec` of int or std::int64_t, or any callable)
 /// @param[in,out] b     the right-hand side, overwritten with x; Upper passes the reversed view
 /// @param[in]     n     the order
 /// @param[in]     rev   true: `S` and `b` are index-reversed views of an Upper factor
@@ -642,7 +642,7 @@ template <Uplo UL, int NB, class Scalar> struct tier_info<routine::sytrs<UL>, ti
 /// @tparam Tier  `tier::Cta<N>`, `tier::Blocked<NB>` or `tier::upto<N>`
 /// @param[in]     ex    the executor that owns this matrix
 /// @param[in]     A     sytrf()'s factor of the n x n matrix
-/// @param[in]     ipiv  sytrf()'s n pivots (a `Vec<int>`)
+/// @param[in]     ipiv  sytrf()'s n pivots (a `Vec` of int or std::int64_t, such as the host sytrf's span)
 /// @param[in,out] B     the n x nrhs right-hand sides; overwritten with X
 /// @param[in]     ws    this matrix's workspace slice
 /// @return 0 or a negative LAPACK argument number, the same on every item of `ex`. The numbers

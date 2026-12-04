@@ -693,7 +693,7 @@ template <Uplo UL, int NB, class Scalar> struct tier_info<routine::sytrf<UL>, ti
 /// @param[in]     ex    the executor that owns this matrix
 /// @param[in,out] A     the n x n symmetric matrix; its `UL` triangle is overwritten with the
 ///                      factor
-/// @param[out]    ipiv  the n pivots (a `Vec<int>`)
+/// @param[out]    ipiv  the n pivots (a `Vec` of int or std::int64_t)
 /// @param[in]     ws    this matrix's workspace slice
 /// @return LAPACK's info, the same on every item of `ex`. The negative values are LAPACK's
 /// argument numbers (N is 2, LDA is 4), not positions in this call:

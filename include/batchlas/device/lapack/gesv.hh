@@ -78,7 +78,7 @@ template <class Scalar> struct tiers<routine::gesv, Scalar> {
 /// @tparam Tier  `tier::Blocked<NB>` or `tier::upto<N>`
 /// @param[in]     ex    the executor
 /// @param[in,out] a     this matrix; overwritten with L and U
-/// @param[out]    ipiv  this matrix's n pivots, 1-based (a Vec<int>)
+/// @param[out]    ipiv  this matrix's n pivots, 1-based (a Vec of int or std::int64_t)
 /// @param[in,out] b     this matrix's right-hand sides; overwritten with X
 /// @param[in]     ws    this matrix's workspace slice
 /// @param[in]     live  false: a dead matrix of the launch (executor-uniform)

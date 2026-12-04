@@ -251,7 +251,7 @@ BATCHLAS_DEVICE_INLINE int getf2(const Ex& ex, const MA& a, int kmax, const PV& 
 /// @param[in]     ex         the executor
 /// @param[in,out] A          the panel
 /// @param[in]     kmax       the number of steps
-/// @param[out]    piv_item   `kmax` pivots, 1-based, plus `piv_base` (int, or int64_t for a host span)
+/// @param[out]    piv_item   `kmax` pivots, 1-based, plus `piv_base` (int or int64_t)
 /// @param[in]     piv_base   added to every pivot and to info
 /// @param[in,out] info_item  the info cell (the leader reads and writes it)
 /// @param[in]     rval       local slots for the pivot exchange (values)
@@ -575,7 +575,7 @@ template <class Scalar> struct tiers<routine::getrf, Scalar> {
 /// @tparam Tier  `tier::Reg<N>`, `tier::Cta<N>`, `tier::Blocked<NB>` or `tier::upto<N>`
 /// @param[in]     ex    the executor
 /// @param[in,out] a     this matrix (any operand: Mat, ItemMat, ...); overwritten with L and U
-/// @param[out]    ipiv  this matrix's min(m, n) pivots, 1-based (a Vec<int>: vec(ipiv + b * n, n))
+/// @param[out]    ipiv  this matrix's min(m, n) pivots, 1-based (a Vec of int or std::int64_t: vec(ipiv + b * n, n))
 /// @param[in]     ws    this matrix's workspace slice
 /// @param[in]     live  false: a dead matrix of the launch (see the tiers)
 /// @return LAPACK's info, uniform across `ex`:

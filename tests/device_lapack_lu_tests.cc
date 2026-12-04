@@ -318,8 +318,8 @@ template <class Tr, class Scalar> void device_getrf(Dev& d, const DevBatch<Scala
         if (b != dead && ex.leader()) info[b] = r;
     });
 }
-// getrs<TR> on ItemMat operands.
-template <Transpose TR, class Scalar> void device_getrs(Dev& d, const DevBatch<Scalar>& a, const DevBatch<Scalar>& b, const std::int32_t* piv) {
+// getrs<TR> on ItemMat operands; P: the pivot list's int32 or int64 elements.
+template <Transpose TR, class Scalar, class P> void device_getrs(Dev& d, const DevBatch<Scalar>& a, const DevBatch<Scalar>& b, const P* piv) {
     const auto av = a.kview(), bv = b.kview();
     const int n = a.cols;
     launch<batchlas::device::routine::getrs<TR>, Tier, Scalar>(d, a.items, n, nullptr, [=](const auto& ex, int q, const batchlas::device::Workspace& w) {
@@ -327,7 +327,7 @@ template <Transpose TR, class Scalar> void device_getrs(Dev& d, const DevBatch<S
                                                 batchlas::device::item(bv, q), w);
     });
 }
-template <class Scalar> void device_getrs(Dev& d, Transpose tr, const DevBatch<Scalar>& a, const DevBatch<Scalar>& b, const std::int32_t* piv) {
+template <class Scalar, class P> void device_getrs(Dev& d, Transpose tr, const DevBatch<Scalar>& a, const DevBatch<Scalar>& b, const P* piv) {
     if (tr == kNT) device_getrs<kNT>(d, a, b, piv);
     else if (tr == kTr) device_getrs<kTr>(d, a, b, piv);
     else device_getrs<kCT>(d, a, b, piv);
@@ -341,7 +341,7 @@ template <class Scalar> void device_gesv(Dev& d, const DevBatch<Scalar>& a, cons
     });
 }
 // getri on l3::Global operands.
-template <class Scalar> void device_getri(Dev& d, const DevBatch<Scalar>& a, const DevBatch<Scalar>& c, const std::int32_t* piv, std::int32_t* info) {
+template <class Scalar, class P> void device_getri(Dev& d, const DevBatch<Scalar>& a, const DevBatch<Scalar>& c, const P* piv, std::int32_t* info) {
     const int n = a.cols;
     launch<batchlas::device::routine::getri, Tier, Scalar>(d, a.items, n, nullptr, [=](const auto& ex, int q, const batchlas::device::Workspace& w) {
         const int r = batchlas::device::getri<Tier>(ex, a.global(q), batchlas::device::vec(piv + std::ptrdiff_t(q) * n, n), c.global(q), w);
@@ -579,6 +579,55 @@ TYPED_TEST(DeviceApiLuTest, GetriBlockedMatchesTheHostBlockedRoute) {
         EXPECT_VERIFY(T, Check::solve, n, batchlas::verify::nanmax(inverse_residual(A0, CH, 0), inverse_residual(A0, CH, 2)))
             << "getri n=" << n << " (host)";
     }
+}
+
+// The host getrf's int64 span handed straight to device getrs (every op(A)) and getri as a
+// Vec<std::int64_t>: the solve and inverse bounds hold, and each result is bit-identical to the
+// same call on that list narrowed to int32. ld = n + 3, padded strides, 1029 items.
+TYPED_TEST(DeviceApiLuTest, HostInt64PivotsDriveDeviceGetrsAndGetri) {
+    using T = TypeParam;
+    auto& d = this->dev;
+    const int n = 37, nrhs = 3, items = kSaturating + 5;
+    const std::size_t np = std::size_t(n) * items;
+    Batch<T> A0(n, n, items), B0(n, nrhs, items), C0(n, n, items);
+    fill_lu(A0, 0x8000u + n, false);
+    fill_vals(B0, 0x9000u + n);
+    const auto a = to_dev(d, A0);
+    std::int64_t* piv = d.template alloc<std::int64_t>(np, -1);
+    std::int32_t* info = d.template alloc<std::int32_t>(items, -12345);
+    (void)batchlas::getrf(*d.ctx, a.view(), Span<std::int64_t>(piv, np), Span<std::int32_t>(info, items));
+    d.ctx->wait();
+    const auto I = d.down(info, items);
+    ASSERT_EQ(std::count(I.begin(), I.end(), 0), items) << "host getrf info";
+    const auto P64 = d.down(piv, np);
+    int moved = 0;
+    for (std::size_t e = 0; e < np; ++e) moved += P64[e] != std::int64_t(e % std::size_t(n)) + 1;
+    ASSERT_GT(moved, items) << "host getrf: the pivots must interchange rows";
+    const std::int32_t* piv32 = d.up(down32(d, piv, np));
+    const int checked[] = {0, 1, 2, items - 1};
+    for (Transpose tr : {kNT, kTr, kCT}) {
+        const auto b = to_dev(d, B0), b32 = to_dev(d, B0);
+        device_getrs(d, tr, a, b, static_cast<const std::int64_t*>(piv));
+        device_getrs(d, tr, a, b32, piv32);
+        const Batch<T> X = downloaded(d, B0, b.p), X32 = downloaded(d, B0, b32.p);
+        const std::string what = "getrs tr=" + std::to_string(int(tr)) + " on the host's int64 pivots";
+        EXPECT_EQ(std::memcmp(X.h.data(), X32.h.data(), sizeof(T) * X.h.size()), 0) << what << ": not the int32 list's solve";
+        EXPECT_EQ(pads_changed(B0, X), 0) << what;
+        double worst = 0;
+        for (int q : checked) worst = batchlas::verify::nanmax(worst, solve_residual(A0, X, B0, q, tr));
+        EXPECT_VERIFY(T, Check::solve, n, worst) << what;
+    }
+    const auto c = to_dev(d, C0), c32 = to_dev(d, C0);
+    std::int32_t* infoc = d.template alloc<std::int32_t>(items, -12345);
+    std::int32_t* infoc32 = d.template alloc<std::int32_t>(items, -12345);
+    device_getri(d, a, c, static_cast<const std::int64_t*>(piv), infoc);
+    device_getri(d, a, c32, piv32, infoc32);
+    const Batch<T> C = downloaded(d, C0, c.p), C32 = downloaded(d, C0, c32.p);
+    EXPECT_EQ(std::memcmp(C.h.data(), C32.h.data(), sizeof(T) * C.h.size()), 0) << "getri: not the int32 list's inverse";
+    EXPECT_EQ(d.down(infoc, items), I) << "getri info";
+    double worst = 0;
+    for (int q : checked) worst = batchlas::verify::nanmax(worst, inverse_residual(A0, C, q));
+    EXPECT_VERIFY(T, Check::solve, n, worst) << "getri on the host's int64 pivots";
 }
 
 // inv is getrf on a copy in the global workspace, then getri: bit-identical to that composition
