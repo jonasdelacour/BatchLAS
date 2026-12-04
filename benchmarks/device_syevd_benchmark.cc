@@ -8,8 +8,8 @@
 //   3 stedc<EigenVectors, Blocked<1>> alone   4 steqr<EigenVectors, Blocked<1>> alone (Z = I)
 //   5 syevd Blocked, whole   6, 7 stedc alone with 8- and 16-wide secular partitions (32 is arm 3)
 //   8 syevd's driver with a Z = I step (sytrd, the lift, ormqr, the sort and copy-out)
-//   9 syevd values only   10 syev values only   11 the complex lift alone (Z := S Zr)
-//   12 the values-only driver with stedc<NoEigenVectors> in place of steqr
+//   9 syevd values only (stedc<NoEigenVectors>)   10 syev values only (the QL sweep)
+//   11 the complex lift alone (Z := S Zr)
 // Arms 2, 3, 4, 6, 7 are real only, 11 complex only.
 // "Time (ms) / matrix" is the per-problem time Avery's d&c reports.
 #include <batchlas/util/minibench.hh>
@@ -61,18 +61,6 @@ template <class R> struct IdentityStep {
         for (int j = 0; j < d.size(); ++j) dv::for_each_owned(ex, d.size(), [&](int i) BATCHLAS_DEVICE_BODY { z(i, j) = i == j ? S(1) : S(0); });
         ex.barrier(dv::Mem::Global);
         return 0;
-    }
-};
-
-// The values-only driver with stedc<NoEigenVectors> (its Z in the workspace) in place of steqr.
-template <class R> struct StedcValuesStep {
-    static constexpr bool real_z = false;
-    static constexpr dv::WorkspaceSize buffer_size(int n) {
-        return dv::buffer_size<dv::routine::stedc<JobType::NoEigenVectors>, dv::tier::Blocked<1>, R>(n);
-    }
-    template <int WG, class D, class E, class Z>
-    BATCHLAS_DEVICE_INLINE int run(const dv::WorkGroup<WG>& ex, const D& d, const E& e, const Z&, const dv::Workspace& ws) const {
-        return dv::stedc<JobType::NoEigenVectors, dv::tier::Blocked<1>>(ex, d, e, d, ws, dv::StedcOptions<R>{50});
     }
 };
 
@@ -206,14 +194,11 @@ template <JobType J, bool D, class T> sycl::event launch_whole(sycl::queue sq, T
 }
 
 // Mode 0 (arm 8): syevd's driver around IdentityStep; 1 (arm 11): its lift loop alone on syevd's
-// plan; 2 (arm 12): the values-only driver around StedcValuesStep.
-template <class T> dv::WorkspaceSize values_stedc_size(int n) {
-    return dv::detail::syev_blocked_plan<false, 32, T, StedcValuesStep<dv::real_t<T>>>(n).plan.size();
-}
+// plan.
 template <int Mode, class T> sycl::event launch_driver(sycl::queue sq, T* a, int ld, long stride, dv::real_t<T>* w, std::byte* gws, int n, int batch) {
     using L = SyevdL<T>;
     using Re = dv::real_t<T>;
-    const auto sz = Mode == 2 ? values_stedc_size<T>(n) : L::buffer_size(n);
+    const auto sz = L::buffer_size(n);
     return sq.submit([&](sycl::handler& h) {
         auto slm = dv::local_workspace<L>(h, sz);
         h.parallel_for(L::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
@@ -223,8 +208,6 @@ template <int Mode, class T> sycl::event launch_driver(sycl::queue sq, T* a, int
             const dv::l3::Global<T> g{a + s.b * stride, ld, n, n};
             if constexpr (Mode == 0) {
                 (void)dv::detail::syev_blocked_run<true, Uplo::Lower, 32>(ex, g, dv::vec(w + long(s.b) * n, n), ws, IdentityStep<Re>{});
-            } else if constexpr (Mode == 2) {
-                (void)dv::detail::syev_blocked_run<false, Uplo::Lower, 32>(ex, g, dv::vec(w + long(s.b) * n, n), ws, StedcValuesStep<Re>{});
             } else {
                 const dv::detail::syev_blocked_plan<true, 32, T, dv::detail::StedcStep<Re>> plan(n);
                 const T* const sp = dv::carve_global(ws, plan.s);
@@ -287,7 +270,7 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
     const int arm = static_cast<int>(state.range(2));
     const int kind = static_cast<int>(state.range(3));
     const bool real_arm = arm == 2 || arm == 3 || arm == 4 || arm == 6 || arm == 7;
-    if ((kCplx<T> && real_arm) || (!kCplx<T> && arm == 11) || arm < 0 || arm > 12 || kind < 0 || kind > 3)
+    if ((kCplx<T> && real_arm) || (!kCplx<T> && arm == 11) || arm < 0 || arm > 11 || kind < 0 || kind > 3)
         throw std::invalid_argument("device_syevd_benchmark: arm " + std::to_string(arm) + " / input " + std::to_string(kind) + " not for this type");
 
     auto q = std::make_shared<Queue>(Device("gpu"), B, /*in_order=*/true);
@@ -313,7 +296,7 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
     std::size_t gbytes = SyevL<T>::buffer_size(n).global_bytes;
     gbytes = std::max(gbytes, SyevdL<T>::buffer_size(n).global_bytes);
     gbytes = std::max(gbytes, SyevJL<JobType::NoEigenVectors, T>::buffer_size(n).global_bytes);
-    gbytes = std::max(gbytes, values_stedc_size<T>(n).global_bytes);
+    gbytes = std::max(gbytes, SyevdJL<JobType::NoEigenVectors, T>::buffer_size(n).global_bytes);
     if constexpr (!kCplx<T>) {
         gbytes = std::max(gbytes, StedcL<T>::buffer_size(n).global_bytes);
         gbytes = std::max(gbytes, SteqrL<T>::buffer_size(n).global_bytes);
@@ -368,7 +351,6 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
             case 8: ev = launch_driver<0, T>(sq, a, ld, stride, w, gws, n, batch); break;
             case 9: ev = launch_whole<kN, true, T>(sq, a, ld, stride, w, gws, n, batch); break;
             case 10: ev = launch_whole<kN, false, T>(sq, a, ld, stride, w, gws, n, batch); break;
-            case 12: ev = launch_driver<2, T>(sq, a, ld, stride, w, gws, n, batch); break;
             default:
                 if constexpr (kCplx<T>) {
                     ev = launch_driver<1, T>(sq, a, ld, stride, w, gws, n, batch);
