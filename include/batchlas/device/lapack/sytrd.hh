@@ -8,8 +8,9 @@
 /// \f$A = Q T Q^H\f$, with the reflectors in A in LAPACK's packing. Two tiers:
 /// - `tier::Cta<N>`, N in {4, 8, 16, 32}: the unblocked xSYTD2 on a tile in local memory, n <= N,
 ///   one matrix per `SgpPartition<N>`, either triangle.
-/// - `tier::Blocked<NB>`: `Uplo::Lower` only, any n, one matrix per `WorkGroup<256>` with A in
-///   global memory (xLATRD panels and the in-group her2k trailing update).
+/// - `tier::Blocked<NB, Alg>`: `Uplo::Lower` only, any n, one matrix per `WorkGroup<256>` with A
+///   in global memory (xLATRD panels and the in-group her2k trailing update);
+///   `Alg = l3::cfg::ForWidth<T, W>` runs it on a `WorkGroup<W>`, W in {32, 64, 128, 256}.
 ///
 /// Both tiers need 32-wide sub-groups (`tier_info::sg_size` is 32). The tile-level `sytd2` the
 /// Cta tier runs is in @ref api_device_lowlevel.
@@ -408,19 +409,27 @@ template <class Scalar> struct ColView {
     BATCHLAS_DEVICE_INLINE int ld() const { return ld_; }
 };
 
-// The trailing update's tile: the in-group L3 preset the device_lapack_l3 tests cover (256 items).
-template <class Scalar> using blocked_cfg = l3::cfg::RegTiled<Scalar, 32, 32, 8, 2, 2>;
+// The trailing update's tile: the tier's Alg when it is an l3 preset (its threads are the
+// work-group), else the preset the device_lapack_l3 tests cover (256 items).
+template <class Scalar, class Alg> struct sytrd_cfg_of {
+    using type = l3::cfg::RegTiled<Scalar, 32, 32, 8, 2, 2>;
+};
+template <class Scalar, l3::Config Alg> struct sytrd_cfg_of<Scalar, Alg> {
+    static_assert(std::is_same_v<typename Alg::value_type, Scalar>, "sytrd: the tier's l3 Cfg is for another scalar type");
+    using type = Alg;
+};
+template <class Scalar, class Alg = alg::Default> using blocked_cfg = typename sytrd_cfg_of<Scalar, Alg>::type;
 
 // The Blocked tier's workspace: W (n x NB, ld n), v and wcol (n each) in global memory; vip, wip
 // (NB each) and the L3 stage in local memory. O(NB) local bytes, so any n fits.
-template <int NB, class Scalar> struct sytrd_blocked_plan {
+template <int NB, class Scalar, class Cfg = blocked_cfg<Scalar>> struct sytrd_blocked_plan {
     Plan plan{};
     WsSlot<Scalar> w{}, v{}, wc{}, vip{}, wip{}, smem{};
     constexpr explicit sytrd_blocked_plan(int n)
         : w(plan.take<Scalar>(WsSpace::Global, static_cast<std::size_t>(n) * NB)), v(plan.take<Scalar>(WsSpace::Global,
                                                                                                        n)),
           wc(plan.take<Scalar>(WsSpace::Global, n)), vip(plan.take<Scalar>(WsSpace::Local, NB)), wip(plan.take<Scalar>(WsSpace::Local, NB)),
-          smem(plan.take<Scalar>(WsSpace::Local, l3::smem_elems<blocked_cfg<Scalar>>())) {}
+          smem(plan.take<Scalar>(WsSpace::Local, l3::smem_elems<Cfg>())) {}
 };
 
 // xSYTRD UPLO = 'L' on one n x n matrix per work-group (the host sytrd_blocked's panel loop): per
@@ -428,13 +437,14 @@ template <int NB, class Scalar> struct sytrd_blocked_plan {
 // the in-group her2k (Lower triangle only, Im(diag) := 0); finally d(i) = A(i,i) and e(i) back
 // into A(i+1, i) and A(i, i+1) = conj(e(i)) (the host restore_tridiag_lower). Im(diag) of the
 // input is dropped first. The strictly upper triangle past the superdiagonal is not referenced.
-template <int NB, int WG, class Scalar, class DV, class EV, class TV>
+template <int NB, class Cfg, int WG, class Scalar, class DV, class EV, class TV>
 BATCHLAS_DEVICE_INLINE void sytrd_blocked_run(const WorkGroup<WG>& ex, const l3::Global<Scalar>& a, const DV& d, const EV& e, const TV& tau,
                                            const Workspace& ws) {
-    using Cfg = blocked_cfg<Scalar>;
+    static_assert(WG == Cfg::threads, "sytrd: tier::Blocked runs on a WorkGroup of its l3 Cfg's threads");
+    static_assert(NB <= WG, "sytrd: tier::Blocked<NB> needs NB <= the work-group size (latrd's vip / wip load)");
     using Ar = Arith<Scalar>;
     const int n = a.m, lda = a.ld;
-    const sytrd_blocked_plan<NB, Scalar> plan(n);
+    const sytrd_blocked_plan<NB, Scalar, Cfg> plan(n);
     Scalar* const wp = carve_global(ws, plan.w);
     Scalar* const vp = carve_global(ws, plan.v);
     Scalar* const wcp = carve_global(ws, plan.wc);
@@ -500,20 +510,24 @@ template <Uplo UL, int N, class Alg, class Scalar> struct tier_info<routine::syt
     static constexpr bool admits(int n) { return n >= 1 && n <= N; }
     static constexpr WorkspaceSize buffer_size(int) { return detail::sytrd_cta_plan<N, Scalar>{}.plan.size(); }
 };
-/// @brief The `tier::Blocked<NB>` tier of `sytrd`, `Uplo::Lower` only: any n >= 1, one matrix per
-/// `WorkGroup<256>` (`wg_size` 256, `sg_size` 32), global and local workspace.
+/// @brief The `tier::Blocked<NB, Alg>` tier of `sytrd`, `Uplo::Lower` only: any n >= 1, one
+/// matrix per `WorkGroup<wg_size>` (`sg_size` 32), global and local workspace.
+///
+/// `wg_size` is `Alg::threads` when `Alg` is an `l3::cfg` preset for `Scalar` (e.g.
+/// `l3::cfg::ForWidth<Scalar, W>`, W in {32, 64, 128, 256}), else 256. NB <= `wg_size`.
 ///
 /// Mirror an Upper input into the lower triangle first, with
 /// `mirror<Uplo::Upper, Transpose::ConjTrans>`, as the Blocked tier of `syev` does.
 /// @ingroup api_device_lapack_eig
 // The host sytrd_blocked's restriction.
 template <int NB, class Alg, class Scalar> struct tier_info<routine::sytrd<Uplo::Lower>, tier::Blocked<NB, Alg>, Scalar> {
-    static constexpr int wg_size = detail::blocked_cfg<Scalar>::threads;  // 256: the her2k tile's items
+    using cfg = detail::blocked_cfg<Scalar, Alg>;
+    static constexpr int wg_size = cfg::threads;  // the her2k tile's items
     static constexpr int sg_size = 32;
     using executor = WorkGroup<wg_size, sg_size>;
     static constexpr int per_group = 1;
     static constexpr bool admits(int n) { return n >= 1; }
-    static constexpr WorkspaceSize buffer_size(int n) { return detail::sytrd_blocked_plan<NB, Scalar>(n).plan.size(); }
+    static constexpr WorkspaceSize buffer_size(int n) { return detail::sytrd_blocked_plan<NB, Scalar, cfg>(n).plan.size(); }
 };
 /// @brief The tiers `with_tier` tries for `sytrd`, smallest first: `tier::Cta<4>` to
 /// `tier::Cta<32>`, then `tier::Blocked<32>` for `Uplo::Lower` only.
@@ -532,8 +546,8 @@ template <Uplo UL, class Scalar> struct tiers<routine::sytrd<UL>, Scalar> {
 /// - `tier::Cta<N>` (unblocked, xSYTD2): n <= N, one matrix per `SgpPartition<N>`. A leaves in
 ///   LAPACK's packing with both triangles written: the reflectors in UL and the conjugate mirror
 ///   in the other. Local workspace only.
-/// - `tier::Blocked<NB>`: `Uplo::Lower`, any n, one matrix in global memory per
-///   `WorkGroup<256>`. A leaves in LAPACK's lower packing plus A(i, i+1) = conj(e(i)); the rest of
+/// - `tier::Blocked<NB, Alg>`: `Uplo::Lower`, any n, one matrix in global memory per
+///   `WorkGroup<tier_info::wg_size>` (256, or `Alg::threads` for an `l3::cfg` preset). A leaves in LAPACK's lower packing plus A(i, i+1) = conj(e(i)); the rest of
 ///   the upper triangle is not referenced. `ws.global` is this matrix's slice.
 ///
 /// COLLECTIVE over the executor; both tiers run at sub-group size 32.
@@ -560,11 +574,11 @@ BATCHLAS_DEVICE_INLINE int sytrd(const Ex& ex, const MA& A, const DV& d, const E
     static_assert(HasTier<R, Tr, T>, "sytrd: the routine has no such tier (tier::Cta<N>; tier::Blocked<NB> for Uplo::Lower)");
     if constexpr (tier::is_blocked_v<Tr>) {
         constexpr int WG = tier_info<R, Tr, T>::wg_size;
-        static_assert(std::is_same_v<Ex, WorkGroup<WG>>, "sytrd: tier::Blocked<NB> runs on device::WorkGroup<256> (one matrix per work-group)");
+        static_assert(std::is_same_v<Ex, WorkGroup<WG>>, "sytrd: tier::Blocked<NB> runs on device::WorkGroup<tier_info::wg_size> (one matrix per work-group)");
         if (!live) return 0;  // one matrix per work-group: the whole group is dead
         const auto a = l3::global_of(A);
         if (a.m < 1 || a.n != a.m) return -2;
-        detail::sytrd_blocked_run<Tr::nb>(ex, a, d, e, tau, ws);
+        detail::sytrd_blocked_run<Tr::nb, typename tier_info<R, Tr, T>::cfg>(ex, a, d, e, tau, ws);
         return 0;
     } else {
         constexpr int N = Tr::n_max;
