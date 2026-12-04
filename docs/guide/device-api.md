@@ -215,8 +215,9 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
 
 Scalars are `float`, `double`, `std::complex<float>`, `std::complex<double>` and any plain
 `{re, im}` struct such as `Cx<R>`, all through `Arith<T>`. `std::complex` arithmetic goes through
-`Arith`, never the Annex G `operator*` (no `__mulsc3` in device code). Pivots are 1-based `int32`
-(the host routines' span is `int64_t`).
+`Arith`, never the Annex G `operator*` (no `__mulsc3` in device code). Pivots are 1-based, in a
+`Vec` of `int` or `std::int64_t`: the host routines' `int64_t` span passes straight in, and `int`
+keeps a kernel's own pivot scratch narrow.
 
 | Routine | Scalar types | `info > 0` |
 | --- | --- | --- |
@@ -329,7 +330,7 @@ preset instead of a tier; it fixes the executor (`WorkGroup<Cfg::threads>`) and 
 
 ### LU {#device-guide-family-lu}
 
-@ref api_device_lapack_lu. `ipiv` is a `Vec<int>`, 1-based.
+@ref api_device_lapack_lu. `ipiv` is a `Vec` of `int` or `std::int64_t`, 1-based.
 
 | Routine | Tiers |
 | --- | --- |

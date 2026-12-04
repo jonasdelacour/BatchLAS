@@ -117,7 +117,7 @@ the replaced code and the accepted exceptions are on @ref perf_device_la.
   `tier::upto` do not compile for them; the caller names the tier.
 - Where the headers do not yet follow the conventions (each change is a codegen gate, so it waits for one):
   C5: the `gebrd` Cta tier takes the `nd_item` beside `ex`. C4: `geqr2_reg` (`Real*`, `D*` scratch),
-  `larfb_from_panel` (`T*` tau and buffers), `getf2_panel_device` (`int*` pivots and info), `laed2` /
+  `larfb_from_panel` (`T*` tau and buffers), `getf2_panel_device` (raw pivot and `int*` info pointers), `laed2` /
   `laed3` (accessor callables, `std::int64_t` / `std::int32_t` sizes). C7: the in-group Level 3 has no
   routine tag, so `buffer_size<routine::gemm<TA, TB>, Cfg, T>()` does not exist; size its stage with
   `l3::smem_bytes<Cfg>()` and build the `Workspace` by hand (`gemm_group.cc`). C8: `BdsdcOptions` and

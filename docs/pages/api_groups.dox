@@ -277,7 +277,8 @@ the workspace; `potri`, `trtri` and `lauum` return -2 for `A` and -3 for the wor
 @brief LU factorization with partial pivoting, the solve with its factors, the combined driver,
 the inverse from the factors, and the copy-preserving inverse `inv`.
 
-Pivots are 1-based int32, as in LAPACK. These routines check no arguments and return no
+Pivots are 1-based, as in LAPACK, in a `Vec` of `int` or `std::int64_t` (the host getrf's span
+passes straight in). These routines check no arguments and return no
 negative `info`: `getrf`, `gesv`, `getri` and `inv` return 0 or `k > 0` for the first exactly
 zero \f$U_{kk}\f$, and `getrs` always returns 0 (the host getrs has no info). Include
 `<batchlas/device/lapack/getrf.hh>` (or `getrs.hh`, `gesv.hh`, `getri.hh`, `inv.hh`), or
