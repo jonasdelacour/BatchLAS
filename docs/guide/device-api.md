@@ -307,15 +307,34 @@ the device has fp64) it runs potrf on `Reg<16>` (with a dead slot), `Cta<64>` an
 It also runs syev on the packed `Cta<8>` with default and given options, sytrf and sytrs, and
 gesvd at 40 x 33 and 33 x 40 through `sized<>`, and checks that a caller-owned `GlobalWorkspace`,
 grown and reused, gives the blocking form's results. `tests/device_easy_batch_tests.cc` does the
-same for `BatchMat` items, `rhs`, `BatchVec` and `BatchCsr` items. Under DPC++/CUDA the body
-captured by `for_each_matrix` is passed to the kernel as one by-value aggregate, which can cost a
-few straight-line instructions outside any loop (the header cites potrf `Reg<8>`, 3 SASS
-instructions). Outside the kernel, the blocking `for_each_matrix` adds a workspace allocation, a
-free and a wait per call; the `GlobalWorkspace` overloads allocate only when a shape needs more and
+same for `BatchMat` items, `rhs`, `BatchVec` and `BatchCsr` items. Under DPC++/CUDA a kernel
+receives any captured aggregate (the body of `for_each_matrix`, a `BatchMat` or `BatchCsr` view) as
+one by-value parameter, where the hand-written frame's scalar captures are separate parameters, so
+the generated SASS is not always the hand-written kernel's:
+
+| Kernel (sm_89, run-time `n` and batch) | SASS against the hand-written frame |
+| --- | --- |
+| potrf `Cta<128>` and `Blocked<32>`, getrf + getrs `Blocked<32>` with `a.rhs`, sytrf + sytrs (`float`; `double` on `Blocked<1>`), gemm through `l3::launch` | identical |
+| potrf `Reg<8>` | 3 more instructions, no loop; the same with any captured aggregate, the middle layer with batch views included |
+| getrf + getrs with `x[k.b]` in place of `a.rhs(x, k.b)` | 3 more instructions |
+| sytrf + sytrs, `double`, `Cta<32>` | 1 more parameter load, outside loops |
+| syev `Cta<8>` | the same count; one compare has another form, inside a loop |
+| spmm with `batch_csr` | 10 more instructions (`float`), 7 (`double`), some inside loops |
+
+The middle layer with scalar and pointer captures only, as the hand-written frame has them, gives
+the hand-written kernel in every case. Outside the kernel, the blocking `for_each_matrix` waits for
+the launch and reads the device's limits on every call, and allocates and frees a global workspace
+when the routine has one; the `GlobalWorkspace` overloads allocate only when a shape needs more and
 do not wait.
 
 <!-- COST-EVIDENCE -->
-Run time against the hand-written frame is not recorded on this page yet.
+Timed against the hand-written frame on an RTX 4090 (DPC++/CUDA, `float`, 2026-12-04; 16 rounds of
+alternating order at a saturating batch and at batch 16), no kernel above showed a device-time
+difference the measurement could resolve, in the blocking form, the `GlobalWorkspace` form or the
+middle layer, and every output was bit-identical; spmm was slightly faster. The getrf + getrs and
+sytrf + sytrs `Cta<32>` timings were bimodal from run to run in every spelling, so there a
+difference of a few percent is not excluded. The allocation of the blocking form's global workspace
+was not timed on that device.
 
 ## Conventions {#device-guide-conventions}
 

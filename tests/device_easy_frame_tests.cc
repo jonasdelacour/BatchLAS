@@ -146,7 +146,7 @@ static_assert(picks<rt::iluk_factorize, 3, C<dv::BasedVec<const F>>, C<dv::IlukP
 static_assert(picks<rt::iluk_apply, 3, C<dv::IlukFactor<F>>, C<V>, C<V>>);
 // A tag without a probe is known = false, and Frame::run refuses it (static_assert).
 struct unprobed_tag {
-    static constexpr const char* name = "unprobed";
+    [[maybe_unused]] static constexpr const char* name = "unprobed";
 };
 static_assert(!dv::frame_probe<unprobed_tag>::known);
 // The shape table refuses operands out of order or missing before the routine is instantiated.

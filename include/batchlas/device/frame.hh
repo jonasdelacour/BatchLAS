@@ -881,8 +881,9 @@ template <class R, class T, class List> constexpr bool sized_by_n_alone() {
 /// at compile time): views and pointers, not owners or containers (a static_assert refuses a body
 /// that is not device-copyable). Dead slots: every item calls every routine; never branch on
 /// `k.live` or on a per-matrix value around `k.run` on a packed tier, and write per-matrix results
-/// only through `k.store_info` or under `if (k.live)` (Frame). DPC++/CUDA passes the captured body as
-/// one by-value aggregate, which can cost a few straight-line instructions (potrf Reg<8>: +3 SASS, no loop).
+/// only through `k.store_info` or under `if (k.live)` (Frame). DPC++/CUDA passes any captured
+/// aggregate (the body, a batch view) as one by-value parameter, so a kernel's SASS can differ by a
+/// few instructions from one capturing scalars (potrf Reg<8>: +3); the guide's cost section has the cases.
 /// @tparam Routine a routine tag from device::routine
 /// @tparam T the scalar type
 /// @tparam List the tiers to try, in order (default: the routine's tiers_t)
