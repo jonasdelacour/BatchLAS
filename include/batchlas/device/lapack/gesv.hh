@@ -68,9 +68,11 @@ template <class Scalar> struct tiers<routine::gesv, Scalar> {
 ///
 /// As the host blocked route, the solve runs whatever info says: for info > 0, X is not
 /// meaningful (Inf / NaN from the zero pivot). No argument is checked.
-/// - `tier::Blocked<NB>`: `ex` a WorkGroup<tier_info::wg_size, 32>; A n x n and B n x nrhs of
+/// - `tier::Blocked<NB, Alg>`: `ex` a WorkGroup<tier_info::wg_size, 32> (256, or W for
+///   `Alg = l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}); A n x n and B n x nrhs of
 ///   any size in global memory; ipiv in memory every item reads; `ws.local` >=
-///   buffer_size<routine::gesv, Tier, T>(n) bytes, no global workspace.
+///   buffer_size<routine::gesv, Tier, T>(n) bytes, no global workspace. The solve is getrs()'s,
+///   with its nrhs-dependent tile.
 /// - `tier::upto<N>`: the first tier of `tiers_t<routine::gesv, T>` that admits N.
 ///
 /// @pre Collective as getrf(): every item calls with the same arguments; A and B visible to all

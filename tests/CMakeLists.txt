@@ -54,6 +54,7 @@ set(TEST_TARGETS
     device_lapack_launch-run_tests
     device_lapack_larft-orgqr-ormqr_tests
     device_lapack_lu_tests
+    device_lapack_lu_width_tests
     device_lapack_potrf_tests
     device_lapack_potri_tests
     device_lapack_qr_tests
@@ -65,6 +66,7 @@ set(TEST_TARGETS
     device_lapack_svd_tests
     device_lapack_sy2sb_tests
     device_lapack_syev_tests
+    device_lapack_syev_width_tests
     device_lapack_syevx_tests
     device_lapack_sygst_tests
     device_lapack_sytrd_tests
@@ -281,6 +283,7 @@ set(BATCHLAS_TEST_LABELS_blas
     device_lapack_getrf_tests
     device_lapack_l3_tests
     device_lapack_lu_tests
+    device_lapack_lu_width_tests
     device_lapack_potrf_tests
     device_lapack_qr_tests
     device_lapack_sparse_tests
@@ -381,7 +384,7 @@ set(BATCHLAS_TEST_LABELS_tridiag
     sytrd_cta_tests sytrd_blocked_tests)
 set(BATCHLAS_TEST_LABELS_eig
     syev_tests syevx_tests syevx_range_tests syev_cta_tests syev_jacobi_cta_tests
-    syev_cta_fused_tests syev_blocked_tests syev_two_stage_tests device_lapack_syev_tests
+    syev_cta_fused_tests syev_blocked_tests syev_two_stage_tests device_lapack_syev_tests device_lapack_syev_width_tests
     lanczos_tests ritz_values_tests gesvd_tests gesvdj_cta_tests bdsqr_tests bdsdc_tests
     gesvd_candidates_tests syev_candidates_tests
     syev_align_tests syfn_tests sygvd_tests syev_mask_tests sygvd_mask_tests gesvd_mask_tests syevx_mask_tests)
@@ -463,6 +466,7 @@ list(APPEND BATCHLAS_HEAVY_TESTS norm_mask_tests ortho_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS steqr_mask_tests tridiag_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS stedc_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS device_lapack_chol_tests)
+list(APPEND BATCHLAS_HEAVY_TESTS device_lapack_lu_width_tests device_lapack_syev_width_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS sygvd_mask_tests syev_mask_tests syevx_mask_tests getrs_mask_tests
     getrf_mask_tests)
 
