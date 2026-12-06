@@ -526,7 +526,8 @@ template <int N, class Scalar> struct tier_info<routine::getrf, tier::Cta<N>, Sc
 /// matrix left in global memory.
 ///
 /// The executor is `WorkGroup<wg_size, 32>`, `wg_size` the level 3 configuration's item count
-/// (256 by default; `Alg` may name an `l3::cfg` preset for the trailing updates). `admits(n)` is
+/// (256 by default; `Alg` may name an `l3::cfg` preset for the trailing updates, e.g.
+/// `l3::cfg::ForWidth<Scalar, W>` for a `WorkGroup<W>`, W in {32, 64, 128, 256}). `admits(n)` is
 /// n >= 1. `buffer_size(n)` does not depend on n and is local memory only (the level 3 stages and
 /// 32 pivot-search slots); no global workspace.
 template <int NB, class Alg, class Scalar> struct tier_info<routine::getrf, tier::Blocked<NB, Alg>, Scalar> {
@@ -564,7 +565,8 @@ template <class Scalar> struct tiers<routine::getrf, Scalar> {
 /// - `tier::Blocked<NB>`: `ex` a WorkGroup<tier_info::wg_size, 32>; A m x n of any size in
 ///   global memory (Mat over T*, ItemMat or l3::Global), factored in place by NB-wide panels;
 ///   ipiv in memory every item reads; `ws.local` >= buffer_size<routine::getrf, Tier, T>(n) bytes, no
-///   global workspace; `live` executor-uniform. Alg: an l3::cfg preset for the trailing updates.
+///   global workspace; `live` executor-uniform. Alg: an l3::cfg preset for the trailing updates,
+///   whose `threads` is the work-group size (`l3::cfg::ForWidth<T, W>`: W items).
 /// - `tier::upto<N>`: the first tier of tiers_t<routine::getrf, T> that admits N.
 ///
 /// Workspace: `ws` is this matrix's slice of `buffer_size<routine::getrf, Tier, T>(n)`, local

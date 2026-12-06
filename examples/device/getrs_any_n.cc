@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // docs/guide/device-api.md#device-guide-example-getrs: a user kernel that solves
 // A X = B for a batch of n x n matrices, any n, by device::getrf then device::getrs in one kernel
-// (getrs's tiers share getrf's executor and local plan). Exit 0 when every residual
+// (getrs's tiers share getrf's executor and local plan), on work-groups of kW items: the tier's
+// Alg l3::cfg::ForWidth<T, kW> sets it (256 or 64 here). Exit 0 when every residual
 // max |A X - B| / (n max|A| max|X|) is small and every info is 0, else 1.
 #include <batchlas/device/lapack.hh>
 
@@ -12,7 +13,7 @@
 using namespace batchlas;
 using T = float;
 
-int run(sycl::queue& q, int n, int nrhs, int batch) {
+template <int kW> int run(sycl::queue& q, int n, int nrhs, int batch) {
     const int lda = n + 3, ldb = n + 1;
     const long sa = long(lda) * n, sb = long(ldb) * nrhs;
     std::vector<T> ha(std::size_t(sa) * batch, T(0)), hb(std::size_t(sb) * batch, T(0));
@@ -32,7 +33,8 @@ int run(sycl::queue& q, int n, int nrhs, int batch) {
 
     // [device-guide-getrs] begin: the frame docs/guide/device-api.md quotes
     using GetrsRoutine = device::routine::getrs<Transpose::NoTrans>;
-    device::with_tier<GetrsRoutine, T>(q.get_device(), n, [&]<class Tier>(Tier) {
+    using Tiers = device::tier::list<device::tier::Blocked<32, device::l3::cfg::ForWidth<T, kW>>>;  // WorkGroup<kW>
+    device::with_tier<GetrsRoutine, T, Tiers>(q.get_device(), n, [&]<class Tier>(Tier) {
         using Getrs = device::launch<GetrsRoutine, Tier, T>;
         using Getrf = device::launch<device::routine::getrf, Tier, T>;  // the same executor and plan
         const auto sz = Getrs::buffer_size(n);
@@ -78,13 +80,13 @@ int run(sycl::queue& q, int n, int nrhs, int batch) {
             }
         worst = std::fmax(worst, rmax / (n * amax * xmax));
     }
-    std::printf("getrs_any_n: n=%-4d nrhs %d batch %-4d residual %.2e\n", n, nrhs, batch, worst);
+    std::printf("getrs_any_n: W=%-3d n=%-4d nrhs %d batch %-4d residual %.2e\n", kW, n, nrhs, batch, worst);
     return worst < 64 * 1.2e-7 ? 0 : 1;
 }
 
 int main() {
     sycl::queue q;
     int bad = 0;
-    for (int n : {5, 40, 100}) bad += run(q, n, 3, 128);
+    for (int n : {5, 40, 100}) bad += run<256>(q, n, 3, 128) + run<64>(q, n, 3, 128);
     return bad == 0 ? 0 : 1;
 }

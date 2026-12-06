@@ -7,8 +7,9 @@
 /// e(i) couples d(i) and d(i+1). Two tiers:
 /// - `tier::Cta<N>`, N in {4, 8, 16, 32}: n <= N, one problem per `SgpPartition<N>`; lane i holds
 ///   d(i), e(i) and row i of Q, with Q in local memory.
-/// - `tier::Blocked<1>`: any n, one problem per `WorkGroup<256>` (the host steqr_wg algorithm),
-///   the rotations and the block table in global memory.
+/// - `tier::Blocked<1, Alg>`: any n, one problem per `WorkGroup<256>` (the host steqr_wg
+///   algorithm), the rotations and the block table in global memory; an `l3::cfg` preset `Alg`
+///   (`l3::cfg::ForWidth<T, W>`) runs it on a `WorkGroup<Alg::threads>`.
 ///
 /// Both tiers need 32-wide sub-groups (`tier_info::sg_size` is 32).
 /// @ingroup api_device_lapack_eig
@@ -28,6 +29,7 @@
 #include <batchlas/device.hh>
 #include <batchlas/device/sg_partition.hh>
 #include <batchlas/device/detail/sg_partition/sg_partition.hh>
+#include <batchlas/device/level3/cfg.hh>
 
 namespace batchlas::device {
 
@@ -967,6 +969,10 @@ struct WgBlock {
     std::int32_t lo, hi, qr, run, rot;
 };
 
+// The Blocked tier's work-group: an l3 preset Alg's threads (the width syev's sytrd runs at), else 256.
+template <class Alg> inline constexpr int steqr_blocked_wg = 256;
+template <l3::Config Alg> inline constexpr int steqr_blocked_wg<Alg> = Alg::threads;
+
 // The Blocked tier's workspace, all global: one sweep's rotations (n - 1, with vectors) and the
 // block table (at most n / 2 + 1 blocks of length >= 2).
 template <bool Vecs, class Real> struct wg_plan {
@@ -1115,16 +1121,17 @@ template <JobType J, int N, class Alg, class Real> struct tier_info<routine::ste
         return detail::steqr_cta_plan<J == JobType::EigenVectors, N, Real>{}.plan.size();
     }
 };
-/// @brief The `tier::Blocked<1>` tier of `steqr`: real data, any n >= 1, one problem per
-/// `WorkGroup<256>` (`wg_size` 256, `sg_size` 32), global workspace.
+/// @brief The `tier::Blocked<1, Alg>` tier of `steqr`: real data, any n >= 1, one problem per
+/// `WorkGroup<wg_size>` (`sg_size` 32), global workspace.
 ///
-/// NB must be 1: the chase is serial per block, with the rows of Z updated in parallel, so there
+/// `wg_size` is `Alg::threads` when `Alg` is an `l3::cfg` preset (`l3::cfg::ForWidth<T, W>`; its
+/// scalar may be the complex type whose tridiagonal this is), else 256. NB must be 1: the chase is serial per block, with the rows of Z updated in parallel, so there
 /// is no panel.
 /// @ingroup api_device_lapack_eig
 template <JobType J, int NB, class Alg, class Real> struct tier_info<routine::steqr<J>, tier::Blocked<NB, Alg>, Real> {
     static_assert(NB == 1, "steqr: tier::Blocked<1> (the work-group solver has no panel width)");
     static_assert(!Arith<Real>::is_complex, "steqr: d and e are real");
-    static constexpr int wg_size = 256;  // one problem per work-group, the size sytrd's Blocked tier runs at
+    static constexpr int wg_size = detail::steqr_blocked_wg<Alg>;  // the size sytrd's Blocked tier runs at
     static constexpr int sg_size = 32;
     using executor = WorkGroup<wg_size, sg_size>;
     static constexpr int per_group = 1;
@@ -1146,7 +1153,7 @@ template <JobType J, class Real> struct tiers<routine::steqr<J>, Real> {
 /// (`syev` sorts them; so does the host route, in a separate pass).
 /// - `tier::Cta<N>`: n <= N, one problem per `SgpPartition<N>`. COLLECTIVE over the whole
 ///   sub-group: every lane calls, each with its own partition's problem. Local workspace.
-/// - `tier::Blocked<1>`: any n, one problem per `WorkGroup<256>`, COLLECTIVE over the
+/// - `tier::Blocked<1>`: any n, one problem per `WorkGroup<tier_info::wg_size>`, COLLECTIVE over the
 ///   work-group; the host steqr_wg algorithm (same sweep body, same pass order). z may be complex
 ///   (the rotations are real). Global workspace.
 ///
@@ -1177,7 +1184,7 @@ BATCHLAS_DEVICE_INLINE int steqr(const Ex& ex, const D& d, const E& e, const Z& 
     constexpr bool kVecs = J == JobType::EigenVectors;
     if constexpr (tier::is_blocked_v<Tr>) {
         constexpr int WG = tier_info<R, Tr, T>::wg_size;
-        static_assert(std::is_same_v<Ex, WorkGroup<WG>>, "steqr: tier::Blocked<1> runs on device::WorkGroup<256> (one problem per work-group)");
+        static_assert(std::is_same_v<Ex, WorkGroup<WG>>, "steqr: tier::Blocked<1> runs on device::WorkGroup<tier_info::wg_size> (one problem per work-group)");
         if (!live) return 0;  // one problem per work-group: the whole group is dead
         const int n = d.size();
         if (n < 1) return -2;
