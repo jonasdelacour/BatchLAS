@@ -151,9 +151,9 @@ caller's USM, written in place.
   `solve`, `solve_spd`, `inv`, the full `eigvalsh`) waits before returning.
 - `MatmulOptions` is not `GemmOptions`. `matmul` allocates `C`, so a caller `beta` would read
   uninitialised memory, and the field is left out.
-- `eigh`, `svd`, `solve` and `solve_spd` call the positional spellings: `SyevOptions` and
-  `GesvdOptions` have no `info` field, `gesv` and `posv` have no option overload. `eigh` keeps the
-  squareness check that the positional spelling would otherwise lose.
+- `svd`, `solve` and `solve_spd` call the positional spellings: `GesvdOptions` has no `info`
+  field, `gesv` and `posv` have no option overload. `eigh` calls the positional `syev` too, and
+  keeps the squareness check that spelling would otherwise lose.
 - Option structs are reused, not mirrored: `solve_triangular` takes `TrsmOptions`, `svd` takes
   `GesvdOptions`, the subset `eigh` takes `SyevxParams`.
 

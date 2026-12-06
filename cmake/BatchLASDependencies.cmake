@@ -15,10 +15,10 @@ function(batchlas_find_nvidia_libs)
     find_package(CUDAToolkit QUIET)
 
     if(TARGET CUDA::cublas)
-        message(STATUS "Found cuBLAS: ${CUDA_cublas_LIBRARY}")
         # The CUDA device family follows "the toolkit has cuBLAS", vendor-free builds included.
         set(BATCHLAS_HAS_CUDA_BACKEND TRUE PARENT_SCOPE)
         if(BATCHLAS_ENABLE_VENDOR_BLAS)
+            message(STATUS "Found cuBLAS: ${CUDA_cublas_LIBRARY}")
             set(BATCHLAS_HAS_CUBLAS TRUE PARENT_SCOPE)
         endif()
     else()
@@ -173,8 +173,10 @@ function(batchlas_find_netlib_libs)
     endif()
 
     if(LAPACKE_LIBRARY AND CBLAS_LIBRARY)
-        message(STATUS "Found LAPACKE: ${LAPACKE_LIBRARY}")
-        message(STATUS "Found CBLAS: ${CBLAS_LIBRARY}")
+        if(BATCHLAS_ENABLE_VENDOR_BLAS)
+            message(STATUS "Found LAPACKE: ${LAPACKE_LIBRARY}")
+            message(STATUS "Found CBLAS: ${CBLAS_LIBRARY}")
+        endif()
         set(BATCHLAS_NETLIB_LINK_LIBRARIES "${LAPACKE_LIBRARY};${CBLAS_LIBRARY}" PARENT_SCOPE)
         set(BATCHLAS_HAS_HOST_BACKEND TRUE PARENT_SCOPE)
         # Headers are searched next to the libraries actually found, so a
@@ -238,6 +240,9 @@ if(BATCHLAS_DETECTED_AMD_GPU OR BATCHLAS_ENABLE_ROCM)
 endif()
 
 batchlas_find_netlib_libs()
+if(NOT BATCHLAS_ENABLE_VENDOR_BLAS)
+    message(STATUS "Vendor BLAS: OFF (no cuBLAS/cuSOLVER/cuSPARSE, roc* or LAPACKE/CBLAS call)")
+endif()
 
 # A host queue with no netlib to call runs the native kernels instead (src/select/vendor.hh,
 # native_backend). That needs a host backend and a CPU SYCL target, and costs the GPU-only kernel

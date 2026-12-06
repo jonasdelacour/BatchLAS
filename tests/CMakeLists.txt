@@ -54,6 +54,7 @@ set(TEST_TARGETS
     device_lapack_launch-run_tests
     device_lapack_larft-orgqr-ormqr_tests
     device_lapack_lu_tests
+    device_lapack_lu_width_tests
     device_lapack_potrf_tests
     device_lapack_potri_tests
     device_lapack_qr_tests
@@ -65,6 +66,7 @@ set(TEST_TARGETS
     device_lapack_svd_tests
     device_lapack_sy2sb_tests
     device_lapack_syev_tests
+    device_lapack_syev_width_tests
     device_lapack_syevx_tests
     device_lapack_sygst_tests
     device_lapack_sytrd_tests
@@ -191,7 +193,8 @@ set(TEST_TARGETS
 )
 
 # Extra translation units of one test binary, <binary>=<source>: the former device-BLAS suites
-# folded into device_lapack_<r> (decision D10 of the #250 cleanup), each in its own namespace.
+# folded into device_lapack_<r> (decision D10 of the #250 cleanup), each in its own namespace, and
+# the global-names probe, which must own :: and so cannot share a TU with `using namespace batchlas`.
 set(BATCHLAS_TEST_SUITE_SOURCES
     device_core_lapack_aux_tests=device_core_elementwise-glue_suite.cc
     device_lapack_getrf_tests=device_lapack_getrf_suite.cc
@@ -201,6 +204,7 @@ set(BATCHLAS_TEST_SUITE_SOURCES
     device_lapack_stedc_tests=device_lapack_stedc_suite.cc
     device_lapack_sygst_tests=device_lapack_sygst-sygvd-syfn_suite.cc
     device_lapack_sytrf_tests=device_lapack_sytrf-sytrs_suite.cc
+    util_device_queue_tests=util_global-names_suite.cc
 )
 
 set(BATCHLAS_SMOKE_TEST_TARGETS
@@ -281,6 +285,7 @@ set(BATCHLAS_TEST_LABELS_blas
     device_lapack_getrf_tests
     device_lapack_l3_tests
     device_lapack_lu_tests
+    device_lapack_lu_width_tests
     device_lapack_potrf_tests
     device_lapack_qr_tests
     device_lapack_sparse_tests
@@ -381,7 +386,7 @@ set(BATCHLAS_TEST_LABELS_tridiag
     sytrd_cta_tests sytrd_blocked_tests)
 set(BATCHLAS_TEST_LABELS_eig
     syev_tests syevx_tests syevx_range_tests syev_cta_tests syev_jacobi_cta_tests
-    syev_cta_fused_tests syev_blocked_tests syev_two_stage_tests device_lapack_syev_tests
+    syev_cta_fused_tests syev_blocked_tests syev_two_stage_tests device_lapack_syev_tests device_lapack_syev_width_tests
     lanczos_tests ritz_values_tests gesvd_tests gesvdj_cta_tests bdsqr_tests bdsdc_tests
     gesvd_candidates_tests syev_candidates_tests
     syev_align_tests syfn_tests sygvd_tests syev_mask_tests sygvd_mask_tests gesvd_mask_tests syevx_mask_tests)
@@ -463,6 +468,7 @@ list(APPEND BATCHLAS_HEAVY_TESTS norm_mask_tests ortho_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS steqr_mask_tests tridiag_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS stedc_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS device_lapack_chol_tests)
+list(APPEND BATCHLAS_HEAVY_TESTS device_lapack_lu_width_tests device_lapack_syev_width_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS sygvd_mask_tests syev_mask_tests syevx_mask_tests getrs_mask_tests
     getrf_mask_tests)
 
@@ -1013,7 +1019,7 @@ endif()
 # examples/device/: the device API guide's worked examples (docs/guide/device-api.md), each a
 # smoke ctest that exits 0 when its numbers check out. Label 'blas' with the device_lapack_* tests.
 if(BATCHLAS_TEST_TARGET_SET STREQUAL "all")
-    foreach(_example potrf_any_n getrs_any_n syev_any_n gemm_group geqrf_orgqr sytrf_sytrs gesvd_any_n spmm_csr)
+    foreach(_example potrf_any_n potrf_own_kernel getrs_any_n syev_any_n gemm_group geqrf_orgqr sytrf_sytrs gesvd_any_n spmm_csr)
         add_executable(device_example_${_example} "${PROJECT_SOURCE_DIR}/examples/device/${_example}.cc")
         batchlas_configure_binary_target(device_example_${_example})
         batchlas_gpu_test_command(_example_cmd device_example_${_example})
@@ -1027,7 +1033,7 @@ endif()
 # SYCL flags a consumer would pass: the header-only device API (examples/device_header_only_test.sh).
 if(BATCHLAS_TEST_TARGET_SET STREQUAL "all" AND BATCHLAS_BASH_PROGRAM)
     if(BATCHLAS_SYCL_IMPL_ACPP)
-        set(_header_only_flags ${BATCHLAS_SYCL_CONSUMER_OPTIONS})
+        set(_header_only_flags ${BATCHLAS_SYCL_OWN_BUILD_OPTIONS})
     else()
         set(_header_only_flags -fsycl)
         if(BATCHLAS_SYCL_TARGETS_STRING)

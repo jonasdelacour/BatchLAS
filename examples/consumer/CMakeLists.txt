@@ -19,9 +19,12 @@
 cmake_minimum_required(VERSION 3.21)
 project(batchlas_consumer CXX)
 
-# C++20 is the floor of the public headers; -DCMAKE_CXX_STANDARD=23 builds the consumer as C++23
-# (the ci.yml acpp-cuda-consumer job does).
-if(NOT DEFINED CMAKE_CXX_STANDARD)
+# C++20 is the floor of the public headers; -DCMAKE_CXX_STANDARD=23 builds the consumer as C++23.
+# BATCHLAS_CONSUMER_STD_FLAG=-std=c++23 instead puts the flag on the target with no
+# CMAKE_CXX_STANDARD, as projects that pass -std by hand do: the package must not add a second one
+# (acpp rejects two). The ci.yml acpp-cuda-consumer job builds both ways.
+set(BATCHLAS_CONSUMER_STD_FLAG "" CACHE STRING "A -std flag for the target instead of CMAKE_CXX_STANDARD")
+if(NOT DEFINED CMAKE_CXX_STANDARD AND NOT BATCHLAS_CONSUMER_STD_FLAG)
     set(CMAKE_CXX_STANDARD 20)
 endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -35,6 +38,9 @@ message(STATUS "BatchLAS package version ${BatchLAS_VERSION} (${BatchLAS_DIR})")
 
 add_executable(hello_batched_gemm main.cc)
 target_link_libraries(hello_batched_gemm PRIVATE BatchLAS::batchlas)
+if(BATCHLAS_CONSUMER_STD_FLAG)
+    target_compile_options(hello_batched_gemm PRIVATE ${BATCHLAS_CONSUMER_STD_FLAG})
+endif()
 
 # BatchLAS's SYCL compile/link flags are build-tree-only ($<BUILD_INTERFACE:>),
 # so a consumer that submits its own kernels has to ask for them itself. The

@@ -8,9 +8,11 @@
 /// - `tier::Cta<N>`, N in {4, 8, 16, 32}: n <= N, one matrix per `SgpPartition<N>` (32 / N
 ///   matrices per 32-item work-group) from load to store: the unblocked tridiagonal reduction,
 ///   steqr and the QL back-transform, with the tile in local memory only.
-/// - `tier::Blocked<NB>`: any n, one matrix per `WorkGroup<256>` with A in global memory:
-///   `sytrd<Uplo::Lower, tier::Blocked<NB>>`, `steqr<J, tier::Blocked<1>>` and `ormqr` on this
-///   matrix's global workspace slice (an Upper input is mirrored into the lower triangle first).
+/// - `tier::Blocked<NB, Alg>`: any n, one matrix per `WorkGroup<256>` with A in global memory:
+///   `sytrd<Uplo::Lower, tier::Blocked<NB, Alg>>`, `steqr<J, tier::Blocked<1, Alg>>` and `ormqr`
+///   on this matrix's global workspace slice (an Upper input is mirrored into the lower triangle
+///   first). `Alg = l3::cfg::ForWidth<T, W>` runs all three on a `WorkGroup<W>`, W in
+///   {32, 64, 128, 256}.
 ///
 /// Both tiers need 32-wide sub-groups (`tier_info::sg_size` is 32): launch the kernel with
 /// `BATCHLAS_REQD_SG_SIZE(L::sg_size)`; `with_tier` skips a tier the device cannot run. The
@@ -366,12 +368,12 @@ BATCHLAS_DEVICE_INLINE void syev_cta_run(const SubGroupPartition<P, M>& part, co
 // ---- tier::Blocked<NB>: one problem per work-group, A in global memory --------------------------
 
 template <class Scalar> constexpr int ormqr_nb = larfb_default_nb<Scalar>();
-template <class Scalar> using ormqr_tier = tier::Blocked<ormqr_nb<Scalar>>;
+template <class Scalar, class Alg = alg::Default> using ormqr_tier = tier::Blocked<ormqr_nb<Scalar>, Alg>;
 
 // The Blocked tier's workspace: d, e, tau (A's scalar type), the real tridiagonal and the phase
 // chain S (complex), Z (n x n, vectors), the rank of each eigenvalue, then ONE slice the stages
 // take in turn (sytrd, steqr, ormqr: max of their global and of their local bytes).
-template <bool V, int NB, class Scalar> struct syev_blocked_plan {
+template <bool V, int NB, class Alg, class Scalar> struct syev_blocked_plan {
     using R = real_t<Scalar>;
     static constexpr bool kCplx = Arith<Scalar>::is_complex;
     Plan plan{};
@@ -391,9 +393,9 @@ template <bool V, int NB, class Scalar> struct syev_blocked_plan {
         z = plan.take<Scalar>(WsSpace::Global, V ? un * un : 0);
         rank = plan.take<int>(WsSpace::Global, un);
         constexpr JobType J = V ? JobType::EigenVectors : JobType::NoEigenVectors;
-        const WorkspaceSize s1 = buffer_size<routine::sytrd<Uplo::Lower>, tier::Blocked<NB>, Scalar>(n);
-        const WorkspaceSize s2 = buffer_size<routine::steqr<J>, tier::Blocked<1>, R>(n);
-        const WorkspaceSize s3 = V && n > 1 ? buffer_size<routine::ormqr<Side::Left, Transpose::NoTrans>, ormqr_tier<Scalar>, Scalar>(n - 1, n) : WorkspaceSize{};
+        const WorkspaceSize s1 = buffer_size<routine::sytrd<Uplo::Lower>, tier::Blocked<NB, Alg>, Scalar>(n);
+        const WorkspaceSize s2 = buffer_size<routine::steqr<J>, tier::Blocked<1, Alg>, R>(n);
+        const WorkspaceSize s3 = V && n > 1 ? buffer_size<routine::ormqr<Side::Left, Transpose::NoTrans>, ormqr_tier<Scalar, Alg>, Scalar>(n - 1, n) : WorkspaceSize{};
         sub_g = plan.take<std::byte>(WsSpace::Global, mx(s1.global_bytes, mx(s2.global_bytes, s3.global_bytes)));
         sub_l = plan.take<std::byte>(WsSpace::Local, mx(s1.local_bytes, mx(s2.local_bytes, s3.local_bytes)));
     }
@@ -404,14 +406,14 @@ template <bool V, int NB, class Scalar> struct syev_blocked_plan {
 // similarity S (item 0); steqr<J, Blocked<1>> on Z = I; Z := S Z; Z(1:, :) := Q Z by ormqr on
 // sytrd's reflectors A(1:, 0:n-1). The eigenvalues leave ascending (NaN last, ties by index) in W,
 // column j of Z in column rank(j) of A. Returns steqr's info (uniform).
-template <bool V, Uplo UL, int NB, int WG, class Scalar, class WV>
+template <bool V, Uplo UL, int NB, class Alg, int WG, class Scalar, class WV>
 BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::Global<Scalar>& a, const WV& W, const Workspace& ws,
                                          const SteqrOptions& opts) {
     using R = real_t<Scalar>;
     using Ar = Arith<Scalar>;
     constexpr JobType J = V ? JobType::EigenVectors : JobType::NoEigenVectors;
     const int n = a.m, nm1 = n - 1, lda = a.ld;
-    const syev_blocked_plan<V, NB, Scalar> plan(n);
+    const syev_blocked_plan<V, NB, Alg, Scalar> plan(n);
     Scalar* const dp = carve_global(ws, plan.d);
     Scalar* const ep = carve_global(ws, plan.e);
     Scalar* const tp = carve_global(ws, plan.tau);
@@ -426,7 +428,7 @@ BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::G
             });
         ex.barrier(Mem::Global);
     }
-    (void)sytrd<Uplo::Lower, tier::Blocked<NB>>(ex, mat(a.p, n, n, lda), vec(dp, n), vec(ep, nm1), vec(tp, nm1), sub);
+    (void)sytrd<Uplo::Lower, tier::Blocked<NB, Alg>>(ex, mat(a.p, n, n, lda), vec(dp, n), vec(ep, nm1), vec(tp, nm1), sub);
 
     R* drp;
     R* erp;
@@ -447,7 +449,7 @@ BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::G
             for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY { z(i, j) = i == j ? Ar::one() : Ar::zero(); });
         ex.barrier(Mem::Global);
     }
-    const int info = steqr<J, tier::Blocked<1>>(ex, vec(drp, n), vec(erp, nm1), z, sub, opts);
+    const int info = steqr<J, tier::Blocked<1, Alg>>(ex, vec(drp, n), vec(erp, nm1), z, sub, opts);
     ex.barrier(Mem::Global);
     if constexpr (V) {
         if constexpr (Ar::is_complex) {
@@ -457,7 +459,7 @@ BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::G
             ex.barrier(Mem::Global);
         }
         if (n > 1)
-            (void)ormqr<Side::Left, Transpose::NoTrans, ormqr_tier<Scalar>>(ex, mat(a.p + 1, nm1, nm1, lda), vec(tp, nm1), mat(zp + 1, nm1, n, n), sub);
+            (void)ormqr<Side::Left, Transpose::NoTrans, ormqr_tier<Scalar, Alg>>(ex, mat(a.p + 1, nm1, nm1, lda), vec(tp, nm1), mat(zp + 1, nm1, n, n), sub);
         ex.barrier(Mem::Global);
     }
     for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
@@ -472,7 +474,10 @@ BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::G
         rk[i] = r;
     });
     ex.barrier(Mem::Global);
-    for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY { W(rk[i]) = drp[i]; });
+    for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
+        if constexpr (std::is_pointer_v<WV>) W[rk[i]] = drp[i];
+        else W(rk[i]) = drp[i];
+    });
     if constexpr (V) {
         for (int j = 0; j < n; ++j) {
             const int dst = rk[j];
@@ -573,17 +578,22 @@ template <JobType J, Uplo UL, int N, class Alg, class Scalar> struct tier_info<r
     static constexpr bool admits(int n) { return n >= 1 && n <= N; }
     static constexpr WorkspaceSize buffer_size(int) { return detail::syev_cta_plan<J == JobType::EigenVectors, N, Scalar>{}.plan.size(); }
 };
-/// @brief The `tier::Blocked<NB>` tier of `syev`: any n >= 1, one matrix per `WorkGroup<256>`
-/// (`wg_size` 256, `sg_size` 32), global and local workspace.
+/// @brief The `tier::Blocked<NB, Alg>` tier of `syev`: any n >= 1, one matrix per
+/// `WorkGroup<wg_size>` (`sg_size` 32), global and local workspace.
+///
+/// `wg_size` is `Alg::threads` when `Alg` is an `l3::cfg` preset for `Scalar`
+/// (`l3::cfg::ForWidth<Scalar, W>`, W in {32, 64, 128, 256}), else 256; sytrd, steqr and ormqr all
+/// run at it. `buffer_size(n)` holds the preset's level 3 stage, so it is the same for every W of
+/// a real `ForWidth` and smaller for the complex 16-wide tiles (W = 32; `complex<float>` at 64).
 /// @ingroup api_device_lapack_eig
 template <JobType J, Uplo UL, int NB, class Alg, class Scalar> struct tier_info<routine::syev<J, UL>, tier::Blocked<NB, Alg>, Scalar> {
-    static constexpr int wg_size = detail::blocked_cfg<Scalar>::threads;  // 256: sytrd's, steqr's and ormqr's
+    static constexpr int wg_size = detail::blocked_cfg<Scalar, Alg>::threads;  // sytrd's, steqr's and ormqr's
     static constexpr int sg_size = 32;
     using executor = WorkGroup<wg_size, sg_size>;
     static constexpr int per_group = 1;
     static constexpr bool admits(int n) { return n >= 1; }
     static constexpr WorkspaceSize buffer_size(int n) {
-        return detail::syev_blocked_plan<J == JobType::EigenVectors, NB, Scalar>(n).plan.size();
+        return detail::syev_blocked_plan<J == JobType::EigenVectors, NB, Alg, Scalar>(n).plan.size();
     }
 };
 /// @brief The tiers `with_tier` tries for `syev`, smallest first: `tier::Cta<4>`, `<8>`, `<16>`,
@@ -603,7 +613,7 @@ template <JobType J, Uplo UL, class Scalar> struct tiers<routine::syev<J, UL>, S
 ///
 /// - `tier::Cta<N>`: n <= N, one matrix per `SgpPartition<N>`. COLLECTIVE over the whole
 ///   sub-group: every lane calls, each with its own partition's matrix. Local workspace only.
-/// - `tier::Blocked<NB>`: any n, one matrix per `WorkGroup<256>`, COLLECTIVE over the
+/// - `tier::Blocked<NB, Alg>`: any n, one matrix per `WorkGroup<tier_info::wg_size>`, COLLECTIVE over the
 ///   work-group. `ws.global` is this matrix's slice; only `opts.max_sweeps` is read.
 ///
 /// Both tiers run at sub-group size 32 (`BATCHLAS_REQD_SG_SIZE(L::sg_size)` on the kernel).
@@ -636,11 +646,11 @@ BATCHLAS_DEVICE_INLINE int syev(const Ex& ex, const MA& A, const WV& W, const Wo
     constexpr bool kVecs = J == JobType::EigenVectors;
     if constexpr (tier::is_blocked_v<Tr>) {
         constexpr int WG = tier_info<R, Tr, T>::wg_size;
-        static_assert(std::is_same_v<Ex, WorkGroup<WG>>, "syev: tier::Blocked<NB> runs on device::WorkGroup<256> (one matrix per work-group)");
+        static_assert(std::is_same_v<Ex, WorkGroup<WG>>, "syev: tier::Blocked<NB> runs on device::WorkGroup<tier_info::wg_size> (one matrix per work-group)");
         if (!live) return 0;  // one matrix per work-group: the whole group is dead
         const auto a = l3::global_of(A);
         if (a.m < 1 || a.n != a.m) return -2;
-        return detail::syev_blocked_run<kVecs, UL, Tr::nb>(ex, a, W, ws, SteqrOptions{opts.max_sweeps, opts.shift});
+        return detail::syev_blocked_run<kVecs, UL, Tr::nb, typename Tr::alg_type>(ex, a, W, ws, SteqrOptions{opts.max_sweeps, opts.shift});
     } else {
         constexpr int N = Tr::n_max;
         constexpr std::size_t P = N;

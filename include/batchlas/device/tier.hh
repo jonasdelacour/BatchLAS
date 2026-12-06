@@ -215,6 +215,17 @@ template <class Routine, class T, class Tier> using resolve_tier_t = typename re
 extern "C" int batchlas_acpp_slm_optin_bytes(int cuda_ordinal);
 #endif
 
+namespace detail {
+// acpp 25.10.0 has no sycl::backend::metal (its develop branch has), and a header-only consumer's
+// config cannot say which acpp it has: the enumerator is looked up, never named directly.
+template <class B, class = void> struct has_metal_backend : std::false_type {};
+template <class B> struct has_metal_backend<B, std::void_t<decltype(B::metal)>> : std::true_type {};
+template <class B> constexpr bool is_metal_backend(B b) {
+    if constexpr (has_metal_backend<B>::value) return b == B::metal;
+    else return false;
+}
+}  // namespace detail
+
 /// @brief The bytes of local memory each work-item of a launch costs before the kernel's own: 8 on
 /// AdaptiveCpp's Metal backend, 0 elsewhere.
 /// @ingroup api_device_lowlevel
@@ -223,7 +234,7 @@ extern "C" int batchlas_acpp_slm_optin_bytes(int cuda_ordinal);
 // evidence: docs/design/sycl-implementations.md#sycl-impl-slm-budget
 inline std::size_t local_mem_scratch_per_item([[maybe_unused]] const sycl::device& d) {
 #if BATCHLAS_SYCL_IMPL_ACPP && BATCHLAS_HAS_SYCL_BACKEND
-    return d.get_backend() == sycl::backend::metal ? std::size_t{8} : std::size_t{0};
+    return detail::is_metal_backend(d.get_backend()) ? std::size_t{8} : std::size_t{0};
 #else
     return 0;
 #endif

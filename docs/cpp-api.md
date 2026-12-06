@@ -30,9 +30,11 @@ int main() {
 }
 ```
 
-Everything is in namespace `batchlas`. The headers also re-export `Queue`, `Device`, `Event`,
-`Span`, `UnifiedVector` and `BumpAllocator` at global scope, a transitional shim that
-`BATCHLAS_NO_GLOBAL_NAMES` turns off. `Matrix` and `MatrixView` default to
+Everything is in namespace `batchlas`, and nothing is declared at global scope. Defining
+`BATCHLAS_GLOBAL_NAMES` before the first BatchLAS include re-exports `Queue`, `Device`, `Event`,
+`Span`, `UnifiedVector`, `BumpAllocator` and their neighbours at global scope, for code written
+against the 1.0 default (the migration note is in the [changelog](changelog.md));
+`BATCHLAS_NO_GLOBAL_NAMES` is still accepted and wins. `Matrix` and `MatrixView` default to
 `<float, MatrixFormat::Dense>`; spell the format only when it is not `Dense`.
 
 ### Building and installing BatchLAS
@@ -63,10 +65,17 @@ Every option and preset: @ref guide_build.
 
 ### Building against BatchLAS
 
-**Configure the whole consuming project with the compiler BatchLAS was built with.** A mismatch
-compiles, then fails at link with undefined references to `batchlas::Matrix<...>` constructors.
-The package warns when `CMAKE_CXX_COMPILER` differs from the recorded one;
-`-DBATCHLAS_REQUIRE_MATCHING_COMPILER=ON` makes that an error.
+**Configure the whole consuming project with the compiler BatchLAS was built with.** GCC and
+clang < 16 compile the headers, then fail at link with undefined references to
+`batchlas::Matrix<...>` constructors (they mangle C++20 requires-clauses differently). A
+translation unit that writes no kernels may use another clang >= 16 instead (`clang++` 20 and 21
+were checked; @ref consumer_example). The package warns for GCC and clang < 16, prints one status
+line for another clang >= 16 (host calls link; kernels of your own still need the build's
+compiler), and `-DBATCHLAS_REQUIRE_MATCHING_COMPILER=ON` makes any mismatch an error.
+
+The package sets no C++ standard: pick C++20 or later yourself, with `CMAKE_CXX_STANDARD` or a
+`-std` flag (never both: AdaptiveCpp rejects two `-std` flags). A `CMAKE_CXX_STANDARD` below 20 is
+a configure error.
 
 ```cmake
 cmake_minimum_required(VERSION 3.21)
@@ -89,16 +98,20 @@ Without CMake, the install's `lib/pkgconfig/batchlas.pc` gives the compiler and 
 
 ```bash
 export PKG_CONFIG_PATH=<prefix>/lib/pkgconfig
-$(pkg-config --variable=cxx batchlas) main.cc $(pkg-config --cflags --libs batchlas) -o my_app
+$(pkg-config --variable=cxx batchlas) -std=c++20 main.cc $(pkg-config --cflags --libs batchlas) -o my_app
 ./my_app
 ```
 
-Unlike the CMake package, its `Cflags`/`Libs` carry `-std=c++20`, the SYCL flags and the device
-targets the library was built with (your own kernels then run on the same devices; a later
-`-std=c++23` wins), and an rpath to `<prefix>/lib` and the DPC++ runtime. DPC++ still loads its
-device adapters (`libur_adapter_cuda.so`) from `LD_LIBRARY_PATH`: without
+Unlike the CMake package, its `Cflags`/`Libs` carry the SYCL flags and the device targets the
+library was built with (your own kernels then run on the same devices), and an rpath to
+`<prefix>/lib` and the DPC++ runtime. They carry no `-std`: name C++20 or later yourself, once.
+DPC++ still loads its device adapters (`libur_adapter_cuda.so`) from `LD_LIBRARY_PATH`: without
 `LD_LIBRARY_PATH=/opt/dpcpp-cuda/lib` the program starts and finds no device. AdaptiveCpp needs
 neither variable.
+
+For AdaptiveCpp multipass CUDA (`cuda:sm_XX`) neither the `.pc` nor `BatchLAS_SYCL_COMPILE_OPTIONS`
+names the CUDA toolkit the library was built with: your acpp uses its configured
+`default-cuda-path`, or the `--acpp-cuda-path=<12.x toolkit>` you pass.
 
 - `BatchLAS::batchlas` is the only target. On Linux it propagates `-Wl,--no-as-needed`; keep it if
   you override the link line.
@@ -207,6 +220,12 @@ Queue sibling(ctx, /*in_order=*/true);                   // ctx's SYCL context a
   ([Synchronisation and threading](#synchronisation-and-threading)).
 - In-order is the default and is what makes an arena-backed workspace free; on an out-of-order
   queue pass your own workspace spans.
+- **The first call costs about half a second, once per process.** Which call pays depends on the
+  build and the route. On an RTX 4090 at batch 128, a DPC++ build's first cuBLAS `gemm` took
+  570 ms and later ones 0.3 ms. A vendor-free AdaptiveCpp build's first blocked `potrf` took
+  620 ms, and its first `Queue` 70 ms; a second `Queue` cost nothing. Only `gemm` and `potrf` were
+  measured, so treat any op's first call as possibly slow. Make one representative call before you time
+  anything or enter a latency-bound loop.
 
 ## What the operations compute
 
@@ -452,6 +471,8 @@ with_backend(ctx, [&](auto Back) {
 });
 ```
 
+- A `*_buffer_size` query reads only shapes: a view over a null pointer, built before the
+  operands are allocated, sizes the same as the real one.
 - The arena keeps its peak; `ctx.trim_workspace()` frees it when no lease is outstanding.
 - Pass your own span on an out-of-order queue or a sibling queue; never one backed by a local
   `UnifiedVector` that dies before the kernels run.

@@ -3,6 +3,8 @@
 #include <batchlas/util/sycl-vector.hh>
 #include <batchlas/util/sycl-span.hh>
 
+using namespace batchlas;
+
 TEST(UnifiedVectorTest, DefaultConstruction) {
     UnifiedVector<int> vec;
     EXPECT_EQ(vec.size(), 0);

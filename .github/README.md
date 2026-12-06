@@ -69,9 +69,12 @@ make check                           # optional: build and run an outside consum
 `make` wraps the CMake presets (`make help`; the [building guide](../docs/guide/build.md) has the
 plain `cmake` route). It prints the compiler and SYCL targets it found: the line must name your GPU
 (`nvidia_gpu_sm_89`); `spir64_x86_64` alone means a CPU-only build. Consume the install **with the
-same compiler**, from CMake:
+same compiler** (`g++` compiles against it and then fails to link; a translation unit that writes no
+kernels may use `clang++` 20 or 21, see [examples/consumer/](../examples/consumer/README.md)), from
+CMake:
 
 ```cmake
+set(CMAKE_CXX_STANDARD 20)   # or newer; the install does not choose one for you
 find_package(BatchLAS CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE BatchLAS::batchlas)
 ```
@@ -80,7 +83,7 @@ or from anything else through pkg-config:
 
 ```bash
 export PKG_CONFIG_PATH="$HOME/inst/lib/pkgconfig"
-$(pkg-config --variable=cxx batchlas) main.cc $(pkg-config --cflags --libs batchlas) -o my_app
+$(pkg-config --variable=cxx batchlas) -std=c++20 main.cc $(pkg-config --cflags --libs batchlas) -o my_app
 LD_LIBRARY_PATH=/opt/dpcpp-cuda/lib ./my_app   # DPC++ finds its device adapters there; acpp needs nothing
 ```
 

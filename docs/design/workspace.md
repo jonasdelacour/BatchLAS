@@ -135,5 +135,6 @@ size_t foo_buffer_size(Queue& ctx, /* ... */) {
 A layout function is pure with respect to the workspace: it reads the caller's views but never
 workspace memory, never launches a kernel, and asks nested size queries about the caller's views only.
 
-`workspace_bytes` takes only a lambda, so ADL cannot find it from another namespace; the
-`BATCHLAS_NO_GLOBAL_NAMES` shim re-exports it (and `BumpAllocator`) at global scope.
+`workspace_bytes` takes only a lambda, so ADL cannot find it from another namespace: spell it
+`batchlas::workspace_bytes`. The opt-in `BATCHLAS_GLOBAL_NAMES` shim re-exports it (and
+`BumpAllocator`) at global scope.

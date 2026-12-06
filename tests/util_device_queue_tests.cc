@@ -28,6 +28,8 @@
 #include <cuda_runtime_api.h>
 #endif
 
+using namespace batchlas;
+
 TEST(DeviceTest, DefaultConstruction) {
     Device device;
     EXPECT_EQ(device.idx, 0);
@@ -650,6 +652,48 @@ TEST(QueueTest, OutOfOrderEnqueueOrdersLaterSubmissionsWithoutAHostWait) {
     }
     sycl::free(gate, sq);
     sycl::free(out, sq);
+}
+
+// enqueue() of a temporary (`q.enqueue(event_from_sycl(ev))`) and of a const Event: neither bound
+// to enqueue(Event&). Both must order later work after the held SYCL event without a host wait.
+class EnqueueTemporaryReader;
+TEST(QueueTest, EnqueueTakesATemporaryAndAConstEvent) {
+    std::optional<Queue> ooo;
+    try {
+        ooo.emplace(Device("cpu"), false);
+    } catch (const std::exception&) {
+        GTEST_SKIP() << "no cpu device";
+    }
+    Queue gate_q(*ooo, true);
+    sycl::queue& sq = batchlas::sycl_queue(*ooo);
+    int* cell = sycl::malloc_host<int>(3, sq);
+    cell[0] = 0;   // gate
+    cell[1] = 0;   // marker, set by the held task
+    cell[2] = -1;  // what the reader saw
+    std::atomic_ref<int> open(cell[0]);
+    sycl::event held = gate_q->single_task([=] {
+        sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::system> flag(cell[0]);
+        while (flag.load() == 0) {
+        }
+        cell[1] = 1;
+    });
+    std::thread watchdog([&] {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (open.load() == 0 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        open.store(1);
+    });
+    ooo->enqueue(batchlas::event_from_sycl(held));
+    const Event done = batchlas::event_from_sycl(held);
+    ooo->enqueue(done);
+    const bool enqueue_waited = open.load() != 0;
+    (*ooo)->single_task<EnqueueTemporaryReader>([=] { cell[2] = cell[1]; });
+    open.store(1);
+    watchdog.join();
+    ooo->wait();
+    gate_q.wait();
+    EXPECT_FALSE(enqueue_waited) << "enqueue() waited on the host";
+    EXPECT_EQ(cell[2], 1) << "the reader ran before the enqueued temporary event";
+    sycl::free(cell, sq);
 }
 
 // queue_from_sycl: a root Queue inside the caller's context, so the caller's malloc_shared USM is
