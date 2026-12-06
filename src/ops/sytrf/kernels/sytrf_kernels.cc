@@ -91,7 +91,7 @@ Span<int32_t> info_layout(Queue& ctx, BumpAllocator& pool, Span<int32_t> info_ou
 // work-group has one sub-group per right-hand side (at most kSytrsCtaMaxSg), which then solve in
 // parallel with sytrs `cta`'s converted solve (device::detail::sytrs_cols).
 template <typename Scalar>
-Event cta_launch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, int* piv, int32_t* info,
+Event cta_launch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, int64_t* piv, int32_t* info,
                  const MatrixView<Scalar, MatrixFormat::Dense>* B, const std::uint8_t* mask) {
     using D = Dev<Scalar>;
     using R = Real<Scalar>;
@@ -128,7 +128,7 @@ Event cta_launch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, U
                 const device::SubGroup<kSytrfCtaWg> g{sg};  // sub-group 0 factors
                 const Tile<D> G = rev_mat(ap + b * stra, lda, n, upper);
                 const Tile<D> S = rev_mat(tp, kLdt, n, false);
-                int* const gp = piv + b * n;
+                int64_t* const gp = piv + b * n;
                 device::detail::sytrf_cta_run(
                     all, g, sgid == 0, G, S, n, upper, device::argmax_slots<device::Mem::Global, true>(&red[0], &redi[0]),
                     [&](int k, int v) {
@@ -168,7 +168,7 @@ Event sytrf_cta_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     check_device(ctx, "sytrf_cta");
     BumpAllocator pool(workspace);
     auto info = info_layout<Scalar>(ctx, pool, info_out, static_cast<int>(A.batch_size()));
-    return cta_launch<Scalar>(ctx, A, uplo, pivots.as_span<int>().data(), info.data(), nullptr,
+    return cta_launch<Scalar>(ctx, A, uplo, pivots.data(), info.data(), nullptr,
                               detail::mask_ptr(detail::call_mask("sytrf_cta", A)));
 }
 
@@ -184,7 +184,7 @@ Event sysv_cta_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
     check_device(ctx, "sysv_cta");
     BumpAllocator pool(workspace);
     auto info = info_layout<Scalar>(ctx, pool, info_out, static_cast<int>(A.batch_size()));
-    return cta_launch<Scalar>(ctx, A, uplo, pivots.as_span<int>().data(), info.data(), &B,
+    return cta_launch<Scalar>(ctx, A, uplo, pivots.data(), info.data(), &B,
                               detail::mask_ptr(detail::call_mask("sysv_cta", A, B)));
 }
 
@@ -200,7 +200,7 @@ Event sytrf_wg_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
     const int wg = group_width(ctx, n);
     BumpAllocator pool(workspace);
     int32_t* const info = info_layout<Scalar>(ctx, pool, info_out, batch).data();
-    int* const piv = pivots.as_span<int>().data();
+    int64_t* const piv = pivots.data();
     const bool upper = uplo == Uplo::Upper;
     D* const ap = reinterpret_cast<D*>(A.data_ptr());
     const std::ptrdiff_t lda = A.ld(), stra = A.stride();
@@ -216,7 +216,7 @@ Event sytrf_wg_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
                 if (mask != nullptr && mask[b] == 0) return;
                 const device::RtGroup<> g(it);
                 const Tile<D> G = rev_mat(ap + b * stra, lda, n, upper);
-                int* const gp = piv + b * n;
+                int64_t* const gp = piv + b * n;
                 const int st = device::sytf2(g, G, n, upper, device::argmax_slots<device::Mem::Global, true>(&red[0], &redi[0]),
                                              [&](int k, int v) { gp[k] = v; });
                 if (lid == 0) info[b] = st;
@@ -240,7 +240,7 @@ Event sytrs_native_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::D
     const int nrhs = static_cast<int>(B.cols());
     if (nrhs < 1) return ctx.create_event_after_external_work();
     const int wg = group_width(ctx, n);
-    const int* const piv = pivots.as_span<int>().data();
+    const int64_t* const piv = pivots.data();
     const bool upper = uplo == Uplo::Upper;
     D* const ap = reinterpret_cast<D*>(A.data_ptr());
     D* const bp = reinterpret_cast<D*>(B.data_ptr());
@@ -259,8 +259,8 @@ Event sytrs_native_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::D
                 const device::RtGroup<> g(it);
                 const Tile<D> G = rev_mat(ap + b * stra, lda, n, upper);
                 const Vec<D> x{bp + b * strb + c * ldb, n, upper};
-                const int* const gp = piv + b * n;
-                device::sytrs_col(g, G, [&](int k) { return gp[k]; }, x, n, upper,
+                const int64_t* const gp = piv + b * n;
+                device::sytrs_col(g, G, [&](int k) { return static_cast<int>(gp[k]); }, x, n, upper,
                                   device::detail::SumScratch<R>{&red[0], &red[wg / 32]});
             });
     });
@@ -308,7 +308,7 @@ int blocked_chunk(Queue& ctx, int n, int batch) {
 template <typename Scalar>
 void blocked_step(Queue& ctx, Scalar* a, int lda, int stra, Scalar* w, int n, int cb, bool upper, int wg, int k0,
                   bool tail,
-                  int* state, int* piv, int32_t* info, const std::uint8_t* mask) {
+                  int* state, int64_t* piv, int32_t* info, const std::uint8_t* mask) {
     using D = Dev<Scalar>;
     using R = Real<Scalar>;
     constexpr int nb = kSytrfBlockedNb;
@@ -327,12 +327,12 @@ void blocked_step(Queue& ctx, Scalar* a, int lda, int stra, Scalar* w, int n, in
                 const auto am = device::argmax_slots<device::Mem::Global, true>(&red[0], &redi[0]);
                 D* const item = ap + b * stra;
                 const Tile<D> S = rev_mat(item, lda, n, upper);
-                int* const gp = piv + b * n;
+                int64_t* const gp = piv + b * n;
                 const int first = state[2 * b], end = state[2 * b + 1];
                 int st = info[b];
                 device::sync<device::Scope::Group>(g, device::Mem::Global);
                 device::lasyf_undo(g, S, first, end, [&](int j, bool& two) {
-                    const int raw = gp[upper ? n - 1 - j : j];
+                    const int raw = static_cast<int>(gp[upper ? n - 1 - j : j]);
                     two = raw < 0;
                     const int p = (raw < 0 ? -raw : raw) - 1;
                     return upper ? n - 1 - p : p;
@@ -438,7 +438,7 @@ Event sytrf_blocked_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;
         Scalar* const a = A.data_ptr() + static_cast<std::ptrdiff_t>(b0) * stra;
-        int* const piv = pivots.as_span<int>().data() + static_cast<std::ptrdiff_t>(b0) * n;
+        int64_t* const piv = pivots.data() + static_cast<std::ptrdiff_t>(b0) * n;
         int32_t* const info = info_requested ? info_out.data() + b0 : ws.info.data();
         // The drop hazard: every view and pointer below is rebuilt from data_ptr, so each part
         // carries its own slice of the mask.

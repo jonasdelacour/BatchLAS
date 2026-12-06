@@ -178,7 +178,7 @@ template <Uplo UL, int NB, class Scalar> struct tier_info<routine::sysv<UL>, tie
 /// @param[in]     ex    the executor that owns this matrix
 /// @param[in,out] A     the n x n symmetric matrix; its `UL` triangle is overwritten with the
 ///                      factor
-/// @param[out]    ipiv  the n pivots (a `Vec<int>`), as sytrf()'s
+/// @param[out]    ipiv  the n pivots (a `Vec` of int or std::int64_t), as sytrf()'s
 /// @param[in,out] B     the n x nrhs right-hand sides; overwritten with X when info is 0
 /// @param[in]     ws    this matrix's workspace slice
 /// @return sytrf()'s info or a negative LAPACK argument number, the same on every item of `ex`.

@@ -10,8 +10,8 @@
 ///
 /// Ownership is the executor's cyclic layout (2-D: flat column-major, as `for_each_owned_2d`),
 /// so operations on the same executor compose without a barrier unless one reads an element
-/// another item wrote; each operation says when that happens. Pivots are 1-based `int32`, as in
-/// LAPACK. Included by `<batchlas/device.hh>`.
+/// another item wrote; each operation says when that happens. Pivots are 1-based, as in LAPACK,
+/// of int or std::int64_t (the host routines' width). Included by `<batchlas/device.hh>`.
 /// @ingroup api_device_lapack_aux
 
 #include <cstddef>
@@ -249,7 +249,7 @@ enum class Direct { Forward, Backward };
 /// @tparam Dir `Direct::Forward` (default, ascending `k`) or `Direct::Backward`.
 /// @param ex the executor.
 /// @param[in,out] a the matrix.
-/// @param ipiv the pivots, 1-based `int32` (LAPACK's convention), read at `[k1, k2)`.
+/// @param ipiv the pivots, 1-based int or std::int64_t (LAPACK's convention), read at `[k1, k2)`.
 /// @param k1 the first interchange.
 /// @param k2 one past the last interchange.
 template <Direct Dir = Direct::Forward, class Ex, class MA, class P>
@@ -338,10 +338,12 @@ BATCHLAS_DEVICE_INLINE void lapmr(const Ex& ex, const MA& a, const K& k, const M
 /// @brief The pivot sink of a panel factorization: step `k`'s 0-based row is stored 1-based plus `base`.
 ///
 /// With `base` the panel's first global row, a panel writes global pivots with no fix-up pass.
+/// `P` is the stored width: int, or int64_t (the host routes' span and a device `Vec<std::int64_t>`).
 /// @ingroup api_device_lowlevel
+template <class P = int>
 struct IpivSink {
     /// The pivot array.
-    int* p;
+    P* p;
     /// The offset added to every pivot.
     int base;
     /// @brief `p[k] := base + row + 1`.
@@ -349,6 +351,7 @@ struct IpivSink {
     /// @param row the step's 0-based pivot row within the panel.
     BATCHLAS_DEVICE_INLINE void set(int k, int row) const { p[k] = base + row + 1; }
 };
+template <class P> IpivSink(P*, int) -> IpivSink<P>;
 
 // ---- plane rotations ----------------------------------------------------------------------------
 namespace alg {

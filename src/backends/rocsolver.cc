@@ -9,6 +9,7 @@
 #include <batchlas/blas/linalg.hh>
 #include <src/util/template-instantiations.hh>
 #include <src/util/batch_mask.hh>
+#include <src/backends/pivot_width.hh>
 
 #include <batchlas/blas/functions/syev.hh>
 #include <batchlas/blas/functions/ormqr.hh>
@@ -233,7 +234,8 @@ Event getrf_vendor(Queue& ctx,
     BumpAllocator pool(workspace);
     // See potrf above (issue #73).
     auto info = detail::info_target(ctx, pool, info_out, static_cast<size_t>(A.batch_size()));
-    auto ipiv = pivots.as_span<int>();
+    const int64_t mn = std::min(A.rows(), A.cols());
+    auto ipiv = ::batchlas::detail::pivot_scratch(ctx, pool, mn, A.batch_size());  // int32, widened below
     impl::run_native<impl::Native::Hip>(*ctx, [=](auto stream) mutable {
         handle.setStream(stream);
         if (A.batch_size() == 1) {
@@ -253,7 +255,7 @@ Event getrf_vendor(Queue& ctx,
                                                                A.batch_size());
         }
     });
-    return ctx.create_event_after_external_work();
+    return ::batchlas::detail::widen_pivots(ctx, ipiv, pivots, mn, A.batch_size());
 }
 
 }  // namespace backend
@@ -263,7 +265,10 @@ namespace backend {
 template <Backend B, typename Scalar>
 size_t getrf_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A) {
-    return BumpAllocator::allocation_size<int>(ctx, A.batch_size());
+    return workspace_bytes([&](BumpAllocator& p) {  // info_target's scratch, then the int32 pivots
+        (void)::batchlas::detail::info_target(ctx, p, Span<int32_t>{}, static_cast<size_t>(A.batch_size()));
+        return ::batchlas::detail::pivot_scratch(ctx, p, std::min(A.rows(), A.cols()), A.batch_size());
+    });
 }
 
 }  // namespace backend
@@ -278,9 +283,10 @@ Event getrs_vendor(Queue& ctx,
             Span<int64_t> pivots,
             Span<std::byte> workspace) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::getrs, "getrs_vendor", Back, A, B);
-    (void)workspace;
     static LinalgHandle<Back> handle;
-    auto ipiv = pivots.as_span<int>();
+    BumpAllocator pool(workspace);
+    auto ipiv = ::batchlas::detail::pivot_scratch(ctx, pool, A.rows(), A.batch_size());
+    ::batchlas::detail::narrow_pivots(ctx, pivots, ipiv, A.rows(), A.batch_size());
     impl::run_native<impl::Native::Hip>(*ctx, [=](auto stream) mutable {
         handle.setStream(stream);
         if (A.batch_size() == 1) {
@@ -317,11 +323,11 @@ size_t getrs_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A,
                          const MatrixView<Scalar, MatrixFormat::Dense>& B,
                          Transpose transA) {
-    (void)ctx;
-    (void)A;
     (void)B;
     (void)transA;
-    return 0;
+    return workspace_bytes([&](BumpAllocator& p) {
+        return ::batchlas::detail::pivot_scratch(ctx, p, A.rows(), A.batch_size());
+    });
 }
 
 }  // namespace backend
@@ -340,7 +346,8 @@ Event getri_vendor(Queue& ctx,
     BumpAllocator pool(workspace);
     // See potrf above (issue #73).
     auto info = detail::info_target(ctx, pool, info_out, static_cast<size_t>(A.batch_size()));
-    auto ipiv = pivots.as_span<int>();
+    auto ipiv = ::batchlas::detail::pivot_scratch(ctx, pool, A.rows(), A.batch_size());
+    ::batchlas::detail::narrow_pivots(ctx, pivots, ipiv, A.rows(), A.batch_size());
     // ld- and stride-aware (a no-op when C aliases A, which rocsolver_?getri runs in place).
     (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(ctx, C, A);
     if (!ctx.in_order()) ctx.wait();
@@ -371,7 +378,10 @@ namespace backend {
 template <Backend B, typename Scalar>
 size_t getri_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A) {
-    return BumpAllocator::allocation_size<int>(ctx, A.batch_size());
+    return workspace_bytes([&](BumpAllocator& p) {  // info_target's scratch, then the int32 pivots
+        (void)::batchlas::detail::info_target(ctx, p, Span<int32_t>{}, static_cast<size_t>(A.batch_size()));
+        return ::batchlas::detail::pivot_scratch(ctx, p, A.rows(), A.batch_size());
+    });
 }
 
 }  // namespace backend

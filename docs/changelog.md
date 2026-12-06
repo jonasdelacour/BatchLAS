@@ -53,6 +53,8 @@ short hexadecimal ids are commits of the 1.0 release branch.
 - Quieter configure: a vendor-free build prints `Vendor BLAS: OFF` instead of `Found cuBLAS` and
   `Found LAPACKE`, and a consumer on another clang >= 16 gets one status line instead of the
   compiler-mismatch warning.
+- Pivots are 1-based `int64_t` on every backend and at every public boundary (no packed int32);
+  the device API takes `int` or `std::int64_t` pivot vectors.
 
 ### Fixed {#changelog-unreleased-fixed}
 

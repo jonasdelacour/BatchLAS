@@ -10,8 +10,8 @@ and `dsysv` (gfn2). Complex is symmetric, not Hermitian (`csytrf`).
 
 - **Storage.** Only the `uplo` triangle is read and written; it receives \f$D\f$ and the multipliers of \f$L\f$
   (Lower) or \f$U\f$ (Upper) as LAPACK stores them.
-- **Pivots.** LAPACK's `ipiv`, 1-based int32 packed into the first half of the int64 span, item \f$b\f$ at
-  `as_span<int>()[b n + k]` (getrf's packing). `ipiv[k] > 0`: \f$1 \times 1\f$ block, \f$k\f$ and `ipiv[k] - 1`
+- **Pivots.** LAPACK's `ipiv`, 1-based int64, item \f$b\f$ at
+  `pivots[b n + k]` (getrf's layout). `ipiv[k] > 0`: \f$1 \times 1\f$ block, \f$k\f$ and `ipiv[k] - 1`
   interchanged. Lower `ipiv[k] = ipiv[k+1] = -p`: \f$2 \times 2\f$ block at \f$(k, k+1)\f$, rows \f$k+1\f$ and \f$p-1\f$
   interchanged. Upper `ipiv[k-1] = ipiv[k] = -p`: \f$2 \times 2\f$ block at \f$(k-1, k)\f$, rows \f$k-1\f$ and \f$p-1\f$.
 - **info.** Per item: 0, or \f$i > 0\f$ when \f$D(i,i)\f$ (1-based) is exactly zero, `?sytf2`'s rule (the first

@@ -225,6 +225,15 @@ template <class Scalar>
     return ::testing::AssertionSuccess();
 }
 
+// The host routes' int64 pivots as the device API's int32 list, in USM a kernel reads; an entry
+// that does not fit int32 (a half-written slot) becomes INT32_MIN, which no list holds.
+UnifiedVector<int32_t> piv32(const UnifiedVector<int64_t>& p) {
+    UnifiedVector<int32_t> out(p.size());
+    for (std::size_t e = 0; e < p.size(); ++e)
+        out[e] = p[e] == int64_t(int32_t(p[e])) ? int32_t(p[e]) : std::numeric_limits<int32_t>::min();
+    return out;
+}
+
 // Every item of work-group b returned the same value, equal to want[b] (want null: 0).
 ::testing::AssertionResult uniform_returns(const UnifiedVector<int32_t>& r, int wg, const int32_t* want) {
     const int batch = static_cast<int>(r.size() / std::size_t(wg));
@@ -451,7 +460,8 @@ protected:
         UnifiedVector<int32_t> dp(std::size_t(n) * kBatch, kPivSentinel), ret(std::size_t(kBatch) * wg, -12345);
         UnifiedVector<unsigned char> can(std::size_t(kBatch) * kCanary, 0);
         dev_sytrf<UL, Tier, WG>(q(), ad, dp.data(), Outs{ret.data(), can.data()}, wg);
-        const int32_t* hpi = reinterpret_cast<const int32_t*>(hp.data());
+        const auto hp32 = piv32(hp);
+        const int32_t* hpi = hp32.data();
         EXPECT_TRUE(same_storage(ah, ad, "A")) << "n " << n;
         EXPECT_TRUE(same_ints(hpi, dp.data(), std::size_t(n) * kBatch, "ipiv")) << "n " << n;
         EXPECT_TRUE(uniform_returns(ret, wg, hi.data())) << "n " << n;
@@ -478,7 +488,8 @@ protected:
         }));
         UnifiedVector<int32_t> ret(std::size_t(kBatch) * wg, -12345);
         UnifiedVector<unsigned char> can(std::size_t(kBatch) * kCanary, 0);
-        dev_sytrs<UL, Tier, WG>(q(), a, bd, reinterpret_cast<const int32_t*>(hp.data()), Outs{ret.data(), can.data()}, wg);
+        const auto hp32 = piv32(hp);
+        dev_sytrs<UL, Tier, WG>(q(), a, bd, hp32.data(), Outs{ret.data(), can.data()}, wg);
         EXPECT_TRUE(same_storage(bh, bd, "B")) << "n " << n;
         EXPECT_TRUE(same_storage(a0, a, "A (read only)")) << "n " << n;
         EXPECT_TRUE(uniform_returns(ret, wg, nullptr)) << "n " << n;
@@ -507,7 +518,8 @@ protected:
         UnifiedVector<int32_t> dp(std::size_t(n) * kBatch, kPivSentinel), ret(std::size_t(kBatch) * wg, -12345);
         UnifiedVector<unsigned char> can(std::size_t(kBatch) * kCanary, 0);
         dev_sysv<UL, Tier, WG>(q(), ad, bd, dp.data(), Outs{ret.data(), can.data()}, wg);
-        const int32_t* hpi = reinterpret_cast<const int32_t*>(hp.data());
+        const auto hp32 = piv32(hp);
+        const int32_t* hpi = hp32.data();
         EXPECT_TRUE(same_storage(ah, ad, "A")) << "n " << n;
         EXPECT_TRUE(same_storage(bh, bd, "B")) << "n " << n;
         EXPECT_TRUE(same_ints(hpi, dp.data(), std::size_t(n) * kBatch, "ipiv")) << "n " << n;
@@ -580,7 +592,8 @@ protected:
         UnifiedVector<unsigned char> can(std::size_t(batch) * kCanary, 0);
         GlobalWs gw(device::buffer_size<device::routine::sytrf<UL>, Tier, T>(n).global_bytes, batch);
         dev_sytrf<UL, Tier, wg>(q(), ad, dp.data(), Outs{ret.data(), can.data()}, wg, 0, gw.view());
-        const int32_t* hpi = reinterpret_cast<const int32_t*>(hp.data());
+        const auto hp32 = piv32(hp);
+        const int32_t* hpi = hp32.data();
         EXPECT_TRUE(uniform_returns(ret, wg, hi.data())) << "n " << n;
         EXPECT_TRUE(forced_parity(dp.data(), hi.data(), n, batch, UL, "device")) << "n " << n;
         EXPECT_TRUE(forced_parity(hpi, hi.data(), n, batch, UL, "host blocked")) << "n " << n;
@@ -589,7 +602,7 @@ protected:
         EXPECT_TRUE(ts::unwritten_outside<T>(ad, Live::triangle(UL))) << "n " << n;
         // The device factor solves: sytrs `wg` (Blocked<1>'s twin) on it, residual vs the full A.
         UnifiedVector<int64_t> dp64(std::size_t(n) * batch, 0);
-        std::copy(dp.data(), dp.data() + dp.size(), reinterpret_cast<int32_t*>(dp64.data()));
+        std::copy(dp.data(), dp.data() + dp.size(), dp64.data());
         Matrix<T> x = rhs<T>(n, 2, 9000u + unsigned(n), batch);
         const Matrix<T> b0 = x.clone();
         {
@@ -615,8 +628,9 @@ protected:
             const select::ScopedPin<ops::sytrf::SytrfChoice> pin("sytrf", ops::sytrf::SytrfChoice{ops::sytrf::Wg{}});
             host_sytrf(a, UL, hp, hi);
         }
-        int32_t* const hpi = reinterpret_cast<int32_t*>(hp.data());
-        std::fill(hpi + n, hpi + 2 * n, 0);  // item 1: a list sytrf cannot write
+        std::fill(hp.data() + n, hp.data() + 2 * n, int64_t(0));  // item 1: a list sytrf cannot write
+        const auto hp32 = piv32(hp);
+        const int32_t* const hpi = hp32.data();
         const Matrix<T> a0 = a.clone();
         Matrix<T> bh = rhs<T>(n, nrhs, 7000u + unsigned(n), batch), bd = bh.clone();
         const Matrix<T> b0 = bh.clone();

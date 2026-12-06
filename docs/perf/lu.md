@@ -173,7 +173,7 @@ Traps: a harness that shrinks the batch cannot ask the routing question; the two
 ## LU: correctness findings
 
 - The `info` zero-fill raced the panel on an out-of-order queue; fixed with `if (!ctx.in_order()) ctx.wait();` (`LuTest.InfoFillIsOrderedAheadOfThePanelOnAnOutOfOrderQueue`).
-- Native kernels write packed 1-based int32 pivots; NETLIB writes int64. Every native `can_run` carries `B != Backend::NETLIB`, else NETLIB on a GPU queue returned a wrong inverse with `info == 0`.
+- Every route writes 1-based int64 pivots; the int32 vendor calls (cuBLAS, rocSOLVER, LAPACKE) run on workspace scratch and widen or narrow around it. Every native `can_run` still carries `B != Backend::NETLIB`: it dates from packed int32 pivots, when NETLIB on a GPU queue returned a wrong inverse with `info == 0`, and dropping it is a routing change.
 - cuBLAS pivots complex on the modulus, LAPACK and this library on `cabs1`; elementwise native-vs-vendor pivot comparison is wrong for complex (`PivotSelectionUsesCabs1AndNotTheModulus`).
 - `info` is structural: non-zero exactly when \f$\lvert U_{ii}\rvert\f$ is a binary zero.
 - `getrs_fused_max_rhs_elems` must not floor-divide: `getrs_hole_padded` is not monotone.
@@ -388,7 +388,7 @@ The pivot lane stores its row as 16-byte vectors to a per-partition local buffer
 
 ## getrf non-square (m x n)
 
-An \f$m \times n\f$ `getrf` is LAPACK `?GETRF`: `min(m, n)` packed 1-based int32 pivots per item at stride `min(m, n)`. cuBLAS is square-only, so CUDA Auto takes the first runnable native.
+An \f$m \times n\f$ `getrf` is LAPACK `?GETRF`: `min(m, n)` 1-based int64 pivots per item at stride `min(m, n)`. cuBLAS is square-only, so CUDA Auto takes the first runnable native.
 
 - **cta**: `?GETF2` runs `min(m, n)` steps over all n columns; admission `getrf_cta_fits_rect<T>(m, n, budget)`.
 - **blocked**: `min(m, n)` panels of `m - j0` rows; a wide A's last panel produces `U(:, m:n)`. A tall A takes the deferred left walk, since the gather stages only `n - k0` rows.

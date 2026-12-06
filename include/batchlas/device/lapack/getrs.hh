@@ -216,7 +216,7 @@ template <Transpose TR, class Scalar> struct tiers<routine::getrs<TR>, Scalar> {
 /// @tparam Tier  `tier::Blocked<NB>` or `tier::upto<N>`
 /// @param[in]     ex    the executor
 /// @param[in]     a     getrf's L and U of this matrix
-/// @param[in]     ipiv  getrf's n pivots, 1-based (a Vec<int>)
+/// @param[in]     ipiv  getrf's n pivots, 1-based (a Vec of int or std::int64_t, such as the host getrf's span)
 /// @param[in,out] b     this matrix's right-hand sides; overwritten with X
 /// @param[in]     ws    this matrix's workspace slice
 /// @param[in]     live  false: a dead matrix of the launch (executor-uniform)

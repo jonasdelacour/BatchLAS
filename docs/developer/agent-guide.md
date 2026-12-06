@@ -327,7 +327,8 @@ ledgers and staleness: @ref design_tuning_data.
   and never test `ws.data() != nullptr` (sizing mode hands out unbacked pointers).
 - The workspace arena belongs to the `Queue`: never a per-call `Queue`. Leak long-lived SYCL
   objects held in statics (destruction after the runtime hangs).
-- Pivots are packed 1-based int32 everywhere; `cusolverDnXgetrs` wants int64.
+- Host pivots are 1-based int64 on every backend and route; int32 vendor calls go through
+  `src/backends/pivot_width.hh`. Device-API pivot operands are a `Vec` of `int` or `std::int64_t`.
 - In-kernel `batchlas::device` ops follow the conventions C1-C11 of @ref guide_device_api (netlib
   name and argument order, ws then opts then live, `int info`, one `buffer_size<R, Tier, T>`);
   write a call from its launch frame and the checked programs in `examples/device/`, and read

@@ -67,8 +67,8 @@ struct GetrsProblem {
         q.wait();
     }
     std::pair<double, int> verify() {
-        const VectorView<std::int32_t> p32(reinterpret_cast<std::int32_t*>(piv.data()), n, batch, 1, n);
-        return {MV::lu_solve_residual(q, Av, p32, Transpose::NoTrans, Xv, B0v), 0};
+        const VectorView<std::int64_t> pv(piv.data(), n, batch, 1, n);
+        return {MV::lu_solve_residual(q, Av, pv, Transpose::NoTrans, Xv, B0v), 0};
     }
 };
 

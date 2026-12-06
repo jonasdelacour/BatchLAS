@@ -70,8 +70,8 @@ struct Sys {
     UnifiedVector<int32_t> info;
 
     int batch() const { return a.batch_size(); }
-    const int* ipiv(int item) const { return reinterpret_cast<const int*>(piv.data()) + size_t(item) * n; }
-    int* ipiv(int item) { return reinterpret_cast<int*>(piv.data()) + size_t(item) * n; }
+    const int64_t* ipiv(int item) const { return piv.data() + size_t(item) * n; }
+    int64_t* ipiv(int item) { return piv.data() + size_t(item) * n; }
     bool stored(int i, int j) const { return Live::triangle(uplo).contains(i, j, n, n); }
 };
 
@@ -135,10 +135,10 @@ void zero_item(Sys<Scalar>& p, int s) {
 // Returns {1 x 1 interchanges, 2 x 2 blocks}, or {-1, -1} for a malformed list.
 template <typename Scalar>
 std::pair<int, int> pivot_kinds(const Sys<Scalar>& p, int item) {
-    const int* ip = p.ipiv(item);
+    const int64_t* ip = p.ipiv(item);
     int swaps = 0, blocks = 0;
     for (int k = 0; k < p.n;) {
-        const int v = ip[k];
+        const int64_t v = ip[k];
         if (v == 0 || std::abs(v) > p.n) return {-1, -1};
         if (v > 0) { swaps += v != k + 1; ++k; continue; }
         if (k + 1 >= p.n || ip[k + 1] != v) return {-1, -1};
@@ -152,8 +152,8 @@ std::pair<int, int> pivot_kinds(const Sys<Scalar>& p, int item) {
 // n-1-i for Upper): k = nb - 1 is a block across the first blocked-panel boundary.
 template <typename Scalar>
 bool block_at(const Sys<Scalar>& p, int item, int k) {
-    const int* ip = p.ipiv(item);
-    auto lp = [&](int i) { return ip[p.uplo == Uplo::Upper ? p.n - 1 - i : i]; };
+    const int64_t* ip = p.ipiv(item);
+    auto lp = [&](int i) { return int(ip[p.uplo == Uplo::Upper ? p.n - 1 - i : i]); };
     for (int j = 0; j < p.n;) {
         if (lp(j) > 0) { ++j; continue; }
         if (j == k) return true;
@@ -183,7 +183,7 @@ template <typename Scalar>
 int block_partner(const Sys<Scalar>& p, int item, int k) {
     if (!block_at(p, item, k)) return -1;
     auto phys = [&](int i) { return p.uplo == Uplo::Upper ? p.n - 1 - i : i; };
-    return phys(-p.ipiv(item)[phys(k)] - 1);
+    return phys(-int(p.ipiv(item)[phys(k)]) - 1);
 }
 
 // A 2 x 2 block forced at logical step k of item s of a dominant system: diagonals k and r (default

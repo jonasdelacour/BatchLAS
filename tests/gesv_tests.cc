@@ -217,7 +217,7 @@ TYPED_TEST(GesvTest, TinySolveResidualMatchesHostReference) {
                 EXPECT_EQ(p.info[item], 0) << "n=" << n << " nrhs=" << nrhs;
                 bool moved = n == 1;
                 for (int k = 0; k < n; ++k)
-                    moved |= reinterpret_cast<const int*>(p.piv.data())[size_t(item) * n + k] != k + 1;
+                    moved |= p.piv[size_t(item) * n + k] != k + 1;
                 EXPECT_TRUE(moved) << "n=" << n << ": identity interchanges, so a dropped row swap would go unseen";
                 const double r = solve_residual(*this->ctx, p, item);
                 EXPECT_VERIFY(T, Check::solve, n, r)

@@ -271,7 +271,7 @@ Deliberate breaks, one per axis (agent guide section 8, rule 1):
   The unmasked `sg_left` instances keep base's registers and stack on all 44 kernels.
 - **W4b, sytrf, sytrs, sysv** (`tests/sytrf_mask_tests.cc`; NETLIB every scalar, Metal float and
   complex float, 2026-10-28): sytrf `cta`, `wg`, `blocked`, sytrs `cta`, `wg`, sysv `cta`, `compose`
-  and LAPACKE's sytrf and sytrs host loops run a masked batch; A, the packed ipiv, `info` and B of an
+  and LAPACKE's sytrf and sytrs host loops run a masked batch; A, the ipiv, `info` and B of an
   inactive item keep every byte, a singular item included. `blocked` slices the mask per part, on
   its kernels and its gemm views (the chunk patterns at \f$n = 45\f$ and \f$170\f$). sytrs `blocked` refuses
   until trsm honours the mask; cuSOLVER's sytrf refuses permanently.

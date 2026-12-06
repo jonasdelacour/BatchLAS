@@ -23,7 +23,7 @@ template <typename D, int NB, typename SxAcc, typename ValAcc, typename IdxAcc>
 [[gnu::always_inline]] inline void getf2_panel_reg_device(sycl::nd_item<1> it,
                                                           D* a, int ld,
                                                           int m, int ncols, int kmax,
-                                                          int* piv_item, int piv_base,
+                                                          int64_t* piv_item, int piv_base,
                                                           int32_t* info_item,
                                                           SxAcc sx, ValAcc rval,
                                                           IdxAcc ridx) {

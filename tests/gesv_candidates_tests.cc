@@ -124,10 +124,10 @@ double residual(Queue& ctx, const Sys<Scalar>& p) {
                               MV(const_cast<Scalar*>(p.b0.data()), p.n, p.nrhs, p.ldb, p.strb, p.batch), items);
 }
 
-// The GPU arms pack 1-based int32 pivots into the int64 span (docs/developer/agent-guide.md §9).
+// Every arm writes 1-based int64 pivots (docs/developer/agent-guide.md §9).
 template <typename Scalar>
-int32_t piv32(const Sys<Scalar>& p, int it, int i) {
-    return reinterpret_cast<const int32_t*>(p.piv.data())[size_t(it) * p.n + i];
+int64_t piv_at(const Sys<Scalar>& p, int it, int i) {
+    return p.piv[size_t(it) * p.n + i];
 }
 
 // info, the residual of the first and last item, a valid nontrivial pivot list, and every
@@ -140,7 +140,7 @@ void expect_solved(Queue& ctx, const Sys<T>& p, const std::vector<int32_t>& info
     for (int it : {0, p.batch - 1}) {
         bool moved = false;
         for (int i = 0; i < p.n; ++i) {
-            const int32_t pv = piv32(p, it, i);
+            const int64_t pv = piv_at(p, it, i);
             ASSERT_TRUE(pv >= i + 1 && pv <= p.n) << what << " item " << it << " pivot " << i << " = " << pv;
             moved |= pv != i + 1;
         }
@@ -394,7 +394,7 @@ TYPED_TEST(GesvCandidates, SaturatingBatchIsBitIdentical) {
                         << what << ": the factor of item " << it << " differs from item 0";
                 }
             for (int i = 0; i < k.n; ++i)
-                ASSERT_EQ(piv32(p, it, i), piv32(p, 0, i)) << what << " pivot of item " << it;
+                ASSERT_EQ(piv_at(p, it, i), piv_at(p, 0, i)) << what << " pivot of item " << it;
         }
     }
 }
@@ -744,7 +744,7 @@ TEST(GesvTranscribedTable, RowsHoldTheTranscribedWindowOnSm89) {
 
 #if BATCHLAS_HAS_HOST_BACKEND
 // With netlib the typed suite skips NETLIB (CPU queue). Tiny refuses the NETLIB backend even on a
-// GPU device: netlib getrf writes true int64 pivots where the kernel packs int32. Blocked solves on
+// GPU device, a gate kept from the old packed-int32 pivots. Blocked solves on
 // the CPU. A vendor-free build (select::kHostNative) has only native pivots: there Tiny runs under
 // NETLIB on either device, and Blocked solves on the CPU through the native children.
 TEST(GesvNetlib, TinyRefusedBlockedSolves) {

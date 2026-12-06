@@ -66,14 +66,12 @@ struct Problem {
     UnifiedVector<std::int64_t> piv;
     UnifiedVector<std::int32_t> info;
     std::vector<Scalar> lu;                 ///< A's LU factors (getrs, getri inputs), one unmasked getrf
-    std::vector<std::int64_t> lu_piv;  ///< and their pivots, in this backend's format
+    std::vector<std::int64_t> lu_piv;  ///< and their pivots
 
     Problem(Queue& queue, const Shape& shape)
         : q(queue), s(shape), A(test_support::padded<Scalar>(s.n, s.n, s.batch)),
           Bm(test_support::padded<Scalar>(s.n, s.nrhs, s.batch)), C(test_support::padded<Scalar>(s.n, s.n, s.batch)),
           piv(std::size_t(s.n) * s.batch), info(std::size_t(s.batch)) {}
-
-    static constexpr bool kInt64Pivots = B == Backend::NETLIB && !select::kHostNative;  // vendor-free: natives
 
     void fill(Matrix<Scalar>& M, int cols, int salt, bool singular) {
         Scalar* p = M.data_ptr();
@@ -107,9 +105,7 @@ struct Problem {
     }
     mc::Output pivots() const {
         const std::size_t n = std::size_t(s.n);
-        if constexpr (kInt64Pivots) return mc::Output::span<std::int64_t>("pivots", {piv.data(), piv.size()}, n);
-        return mc::Output::span<std::int32_t>("pivots", {reinterpret_cast<const std::int32_t*>(piv.data()), n * s.batch},
-                                              n);
+        return mc::Output::span<std::int64_t>("pivots", {piv.data(), piv.size()}, n);
     }
     mc::Output infos() const { return mc::Output::span<std::int32_t>("info", {info.data(), info.size()}, 1); }
     mc::Case base_case() {

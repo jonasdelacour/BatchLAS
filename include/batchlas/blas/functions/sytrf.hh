@@ -109,8 +109,8 @@ inline void sytrs_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 /// - Upper, `ipiv[k-1] = ipiv[k] = -p < 0`: \f$D_{k-1:k,\,k-1:k}\f$ is a \f$2 \times 2\f$ block and
 ///   rows/columns \f$k-1\f$ and \f$p-1\f$ were interchanged.
 ///
-/// Pivots are int32, packed into the first half of the int64 span as getrf()'s are: item \f$b\f$'s
-/// entries are `pivots.as_span<int>()[b * n + k]`.
+/// Pivots are int64 on every backend, as getrf()'s are: item \f$b\f$'s entries are
+/// `pivots[b * n + k]`, negative for a \f$2 \times 2\f$ block.
 ///
 /// Asynchronous: A, @p pivots and @p info are readable after the returned event is waited on.
 /// @tparam Back  backend; the backend-deducing overload takes it from `ctx.backend()`
@@ -119,7 +119,7 @@ inline void sytrs_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 /// @param[in,out] A           batch of \f$n \times n\f$ symmetric matrices; the @p uplo triangle is
 ///                            overwritten with \f$D\f$ and \f$L\f$ (or \f$U\f$)
 /// @param[in]     uplo        triangle of A that is read and receives the factor
-/// @param[out]    pivots      pivot output, at least `n * batch` int64 entries (int32 packed, see above)
+/// @param[out]    pivots      pivot output, at least `n * batch` int64 entries (see above)
 /// @param[out]    work_space  device-accessible scratch of at least sytrf_buffer_size() bytes; contents
 ///                            undefined on return
 /// @param[out]    info        per-item status: 0 on success, \f$i > 0\f$ if \f$D_{i,i}\f$ (1-based) is
@@ -148,7 +148,7 @@ BATCHLAS_API size_t sytrf_buffer_size(Queue& ctx, const MatrixView<Scalar, Matri
 /// @param[in,out] A           batch of \f$n \times n\f$ symmetric matrices; the @p uplo triangle is
 ///                            overwritten with \f$D\f$ and \f$L\f$ (or \f$U\f$)
 /// @param[in]     uplo        triangle of A that is read and receives the factor
-/// @param[out]    pivots      pivot output, at least `n * batch` int64 entries (int32 packed)
+/// @param[out]    pivots      pivot output, at least `n * batch` int64 entries
 /// @param[out]    work_space  device-accessible scratch of at least sytrf_buffer_size() bytes; contents
 ///                            undefined on return
 /// @return event of the last enqueued kernel
@@ -207,7 +207,7 @@ namespace batchlas::backend {
 /// @param[in,out] A           batch of \f$n \times n\f$ symmetric matrices; the @p uplo triangle is
 ///                            overwritten with \f$D\f$ and \f$L\f$ (or \f$U\f$)
 /// @param[in]     uplo        triangle of A that is read and receives the factor
-/// @param[out]    pivots      pivot output, at least `n * batch` int64 entries (int32 packed)
+/// @param[out]    pivots      pivot output, at least `n * batch` int64 entries
 /// @param[out]    work_space  scratch of at least sytrf_vendor_buffer_size() bytes; contents undefined
 ///                            on return
 /// @param[out]    info        per-item status as sytrf()'s; written only when it holds at least one

@@ -2,7 +2,7 @@
 // cuSOLVER sytrf, the vendor arm of the sytrf op. cuSOLVER 13.2 offers the legacy cusolverDn<t>sytrf
 // (int32 ipiv, LAPACK's convention, one matrix per call) and the 64-bit cusolverDnXsytrs (int64 ipiv);
 // there is no Xsytrf and no batched sytrf, so this is a per-item loop on one stream with one shared
-// work buffer. evidence: docs/perf/sytrf.md#sytrf-vendor
+// work buffer, into int32 scratch widened after (pivot_width.hh). evidence: docs/perf/sytrf.md#sytrf-vendor
 
 #include <src/linalg-impl.hh>
 #include <src/queue.hh>
@@ -10,6 +10,7 @@
 #include <batchlas/blas/functions/sytrf.hh>
 #include <src/util/template-instantiations.hh>
 #include <src/util/batch_mask.hh>
+#include <src/backends/pivot_width.hh>
 
 #include <complex>
 
@@ -32,6 +33,7 @@ template <typename Scalar>
 struct SytrfVendorLayout {
     Span<Scalar> work;
     Span<int32_t> info;
+    Span<int32_t> piv;
 };
 
 template <Backend B, typename Scalar>
@@ -42,6 +44,7 @@ SytrfVendorLayout<Scalar> sytrf_vendor_layout(Queue& ctx, BumpAllocator& pool, c
     l.work = pool.allocate<Scalar>(ctx, static_cast<size_t>(sytrf_lwork<B, Scalar>(ctx, A)));
     const auto batch = static_cast<size_t>(A.batch_size());
     l.info = info_out.size() >= batch ? info_out : pool.allocate<int32_t>(ctx, batch);
+    l.piv = ::batchlas::detail::pivot_scratch(ctx, pool, static_cast<size_t>(A.rows()), batch);
     return l;
 }
 
@@ -61,7 +64,7 @@ Event sytrf_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     BumpAllocator pool(workspace);
     const auto l = sytrf_vendor_layout<B, Scalar>(ctx, pool, A, info_out);
     const int lwork = static_cast<int>(l.work.size());
-    int* const piv = pivots.as_span<int>().data();
+    int* const piv = l.piv.data();
     const auto view = A;
     impl::run_native<impl::Native::Cuda>(*ctx, [=](auto stream) mutable {
         handle.setStream(stream);
@@ -74,7 +77,8 @@ Event sytrf_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
                                                               l.work.data(), lwork, l.info.data() + b);
         }
     });
-    return ctx.create_event_after_external_work();
+    return ::batchlas::detail::widen_pivots(ctx, l.piv, pivots, static_cast<size_t>(A.rows()),
+                                            static_cast<size_t>(A.batch_size()));
 }
 
 // ONLY `backend::*_vendor` rows. evidence: docs/design/runtime-internals.md#runtime-internals-vendor-tus-instantiate-only-vendor-symbols
