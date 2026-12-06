@@ -24,6 +24,15 @@ short hexadecimal ids are commits of the 1.0 release branch.
   (included by `<batchlas/device/lapack.hh>`), the sparse ones in
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
+- `Queue::enqueue(const Event&)`: `q.enqueue(batchlas::event_from_sycl(ev))` and a `const Event`
+  compile; `enqueue(Event&)` stays.
+- `SyevOptions::info`: the option-struct `syev` reports per-item convergence status like the
+  positional `info` span, so reading it no longer needs a hard-coded `Backend`.
+- `device::workspace(local, global)` builds a routine's `Workspace` from memory a caller's own
+  kernel owns (its `local_accessor` arena and an optional global slice); a DPC++ debug build
+  asserts the 16-byte alignment. The device API guide's new
+  [Your own kernel and arena](guide/device-api.md#device-guide-own-kernel) section and
+  `examples/device/potrf_own_kernel.cc` show the recipe and how to choose a tier for a run-time n.
 - `device::syevd<J, UL, tier::Blocked<32>>` (`<batchlas/device/lapack/syevd.hh>`): xSYEVD /
   xHEEVD in one work-group, `syev`'s `sytrd` and `ormqr` around the in-group `stedc`. Its global
   workspace is about \f$3n^2\f$ elements per matrix (`syev` Blocked: about \f$1.2n^2\f$). Without
@@ -32,6 +41,25 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ### Changed {#changelog-unreleased-changed}
 
+- **The global-scope names are opt-in.** The headers no longer re-export `Device`, `DeviceType`,
+  `DeviceProperty`, `Event`, `EventImpl`, `Queue`, `QueueImpl`, `Policy`, `Vendor`,
+  `str_to_vendor`, `Span`, `is_std_array`, `UnifiedVector`, `BumpAllocator` and
+  `workspace_bytes` at global scope by default; they collided with consumers that own a `::Device`.
+  Migration: spell the names `batchlas::Queue` (or add `using namespace batchlas;`, or
+  `using batchlas::Queue;`, in your own source), or define `BATCHLAS_GLOBAL_NAMES` before the
+  first BatchLAS include to get the 1.0 behaviour back. `BATCHLAS_NO_GLOBAL_NAMES` is still
+  accepted, and wins when both are defined.
+- The installed package no longer sets a C++ standard: `batchlas.pc` drops `-std=c++20` and
+  `BatchLAS::batchlas` drops its `cxx_std_20` compile feature, so a project that passes `-std=c++23`
+  itself builds with AdaptiveCpp (which rejects two `-std` flags). Name C++20 or later yourself;
+  `find_package(BatchLAS)` fails on a `CMAKE_CXX_STANDARD` below 20.
+- An AdaptiveCpp `cuda:sm_XX` install no longer exports `--acpp-cuda-path` in
+  `BatchLAS_SYCL_COMPILE_OPTIONS` or `batchlas.pc`: the consumer's acpp picks its CUDA toolkit.
+- Quieter configure: a vendor-free build prints `Vendor BLAS: OFF` instead of `Found cuBLAS` and
+  `Found LAPACKE`, and a consumer on another clang >= 16 gets one status line instead of the
+  compiler-mismatch warning.
+- Pivots are 1-based `int64_t` on every backend and at every public boundary (no packed int32);
+  the device API takes `int` or `std::int64_t` pivot vectors.
 - `device::stedc` (and with it `device::bdsdc`) runs LAPACK's tree: (d, e) scaled by a power of two,
   leaves of at most 32 solved by `steqr<Cta<32>>`, the merges level by level. Its eigenvalues and
   vectors change in the last bits, its `buffer_size` changes, and `info` is also 1 when a leaf does
@@ -39,6 +67,12 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- The `*_buffer_size` queries no longer reject a view whose data pointer is null: they read only
+  shapes, so a caller can size a workspace before allocating the operands.
+- Device `syev` in `tier::Blocked<NB>` accepts `W` as a bare `Real*`, as documented; it did not
+  compile.
+- The installed consumer example (`examples/consumer/main.cc`) no longer discards an `Event`, so it
+  builds without the `[[nodiscard]]` warning.
 - `stedc` (the host route and `device::stedc`) returned `info` 1, with tridiagonal residuals up to
   \f$6 \cdot 10^{-12}\f$, on 0.2-3% of matrices with an exactly repeated spectrum, and on the fp64 glued
   Wilkinson matrix at \f$n = 511, 512\f$. `laed2` now uses xLAED2's deflation test, \f$|t c s| \le

@@ -536,7 +536,6 @@ inline Eigh<Scalar> eigh(Queue& ctx,
     (void)detail::ordered(ctx, [&](Queue& q) {
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, V, A);
         (void)V.hermitize(q, uplo);
-        // Positional because SyevOptions has no `info` field.
         auto lease = q.workspace(
             syev_buffer_size(q, V, W.to_span(), JobType::EigenVectors, uplo));
         return syev(q, V, W.to_span(), JobType::EigenVectors, uplo, lease.span(),

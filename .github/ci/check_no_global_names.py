@@ -30,15 +30,15 @@ WHAT IS FLAGGED
     `struct`.
 
 THE ONE SANCTIONED EXCEPTION
-    A compatibility shim at the end of a moved header:
+    An opt-in compatibility shim at the end of a moved header:
 
-        #ifndef BATCHLAS_NO_GLOBAL_NAMES
+        #if defined(BATCHLAS_GLOBAL_NAMES) && !defined(BATCHLAS_NO_GLOBAL_NAMES)
         using batchlas::Queue;
         #endif
 
-    A using-declaration naming the same entity as a `using namespace batchlas;`
-    is not ambiguous, so in-tree code compiles either way while a consumer gets
-    an opt-out. Declarations inside such a block are allowed -- but ONLY
+    It is off unless the consumer asks for it, so a consumer that owns `::Device`
+    is never broken by default. The old default-on `#ifndef
+    BATCHLAS_NO_GLOBAL_NAMES` form is no longer an exception. Declarations inside such a block are allowed -- but ONLY
     `using batchlas::Something;`. Anything else (a struct definition, a
     `using namespace batchlas;`, an alias to a non-batchlas entity) is reported,
     because a shim that can hold arbitrary declarations is not an exception, it
@@ -72,8 +72,11 @@ INCLUDE_ROOT = os.path.join(REPO, "include")
 
 HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".inc", ".ipp")
 
-# The macro whose #ifndef opens the sanctioned shim block.
-SHIM_MACRO = "BATCHLAS_NO_GLOBAL_NAMES"
+# The opt-in macro that opens the sanctioned shim block; the opt-out one still wins.
+SHIM_MACRO = "BATCHLAS_GLOBAL_NAMES"
+OPT_OUT_MACRO = "BATCHLAS_NO_GLOBAL_NAMES"
+SHIM_IF = re.compile(r"defined\s*\(\s*%s\s*\)\s*&&\s*!\s*defined\s*\(\s*%s\s*\)"
+                     % (SHIM_MACRO, OPT_OUT_MACRO))
 
 # Declaration introducers reported at brace depth 0. `enum class` is covered by
 # `enum`: the scan reports on the first keyword and then stops treating the rest
@@ -152,8 +155,8 @@ def strip_directives(text):
     Blanking is not optional: macro bodies carry unbalanced braces and would
     desynchronise the depth counter for the rest of the file.
 
-    The returned ranges are the 1-based inclusive line spans over which
-    `#ifndef BATCHLAS_NO_GLOBAL_NAMES` is in effect. Nesting is tracked so an
+    The returned ranges are the 1-based inclusive line spans over which the
+    opt-in shim condition (SHIM_IF) is in effect. Nesting is tracked so an
     unrelated #ifdef inside a shim does not close it, and an #else flips the
     branch back out of the shim (the else-branch is the *defined* one).
     """
@@ -175,11 +178,7 @@ def strip_directives(text):
             name = (m.group(1) or "") if m else ""
             rest = (m.group(2) or "").strip() if m else ""
             if name in ("if", "ifdef", "ifndef"):
-                is_shim = bool(
-                    (name == "ifndef" and rest.split()[:1] == [SHIM_MACRO])
-                    or (name == "if"
-                        and re.fullmatch(r"!\s*defined\s*\(?\s*%s\s*\)?" % SHIM_MACRO,
-                                         rest)))
+                is_shim = name == "if" and bool(SHIM_IF.fullmatch(rest))
                 cond_stack.append(is_shim)
                 if is_shim and shim_open_at is None:
                     shim_open_at = idx
@@ -193,7 +192,7 @@ def strip_directives(text):
                     spans.append((shim_open_at, idx))
                     shim_open_at = None
         continued = line.rstrip().endswith("\\")
-    if shim_open_at is not None:            # unterminated #ifndef: still a shim
+    if shim_open_at is not None:            # unterminated #if: still a shim
         spans.append((shim_open_at, len(lines)))
     return "\n".join(code), spans
 
@@ -310,7 +309,8 @@ def main(argv):
                                      "`%s %s` is declared in the consumer's global "
                                      "namespace -- move it inside `namespace batchlas` "
                                      "(a deliberate compatibility alias belongs in an "
-                                     "`#ifndef %s` block)" % (keyword, decl, SHIM_MACRO)))
+                                     "`#if defined(%s) && !defined(%s)` block)"
+                                     % (keyword, decl, SHIM_MACRO, OPT_OUT_MACRO)))
 
     for rel, line, message in sorted(problems):
         print("%s:%d: error: %s" % (rel, line, message))

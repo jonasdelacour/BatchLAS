@@ -2,8 +2,8 @@
 #pragma once
 
 // Native batched sytrf / sytrs (cta, blocked, wg) / fused sysv, declarations only. PIVOT CONTRACT: LAPACK's ipiv, 1-based
-// int32 packed into the first half of the int64 span (as_span<int>()), item b at [b n, (b+1) n), the
-// same packing getrf uses (getrf_native.hh). evidence: docs/perf/sytrf.md
+// (negative for a 2 x 2 block) and stored as int64, item b at [b n, (b+1) n), the layout getrf uses
+// (getrf_native.hh). evidence: docs/perf/sytrf.md
 
 #include <src/util/internal-api.hh>
 #include <src/util/resident_capacity.hh>

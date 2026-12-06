@@ -220,9 +220,9 @@ inline constexpr void swap(UnifiedVector<T>& lhs, UnifiedVector<T>& rhs) {
 
 }  // namespace batchlas
 
-// Transitional shim: UnifiedVector used to live at global scope; define
-// BATCHLAS_NO_GLOBAL_NAMES to drop it. swap() is deliberately not shimmed: ADL
-// finds it, and a global `swap` is exactly the collision the move removed.
-#ifndef BATCHLAS_NO_GLOBAL_NAMES
+// Opt-in shim: UnifiedVector used to live at global scope; define
+// BATCHLAS_GLOBAL_NAMES to get it back (BATCHLAS_NO_GLOBAL_NAMES still wins). swap() is
+// deliberately not shimmed: ADL finds it, and a global `swap` is exactly the collision.
+#if defined(BATCHLAS_GLOBAL_NAMES) && !defined(BATCHLAS_NO_GLOBAL_NAMES)
 using batchlas::UnifiedVector;
 #endif

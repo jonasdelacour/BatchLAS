@@ -69,7 +69,7 @@ Event getri_perm_launch(Queue& ctx,
                         const Scalar* a_ptr, int lda, int stride_a,
                         Scalar* c_ptr, int ldc, int stride_c,
                         int n, int batch,
-                        const int* piv, int piv_stride,
+                        const int64_t* piv, int piv_stride,
                         int32_t* info_ptr, bool want_info,
                         int wg, const std::uint8_t* mask) {
     using DM = sycl_device::DevMap<Scalar>;
@@ -170,9 +170,8 @@ Event getri_blocked_dispatch(Queue& ctx,
             "candidate.");
     }
 
-    // PACKED 1-BASED int32 inside the caller's int64 span -- the format cuBLAS,
-    // rocSOLVER and native getrf agree on, and getri routes independently of getrf.
-    auto piv_i32 = pivots.as_span<int>();
+    // 1-BASED int64, the format every getrf route writes (vendor adapters widen), so getri
+    // routes independently of getrf.
 
     const bool want_info = info_out.size() >= static_cast<std::size_t>(batch);
 
@@ -190,7 +189,7 @@ Event getri_blocked_dispatch(Queue& ctx,
 
     (void)getri_perm_launch<Scalar>(ctx, A.data_ptr(), A.ld(), A.stride(),
                                     C.data_ptr(), C.ld(), C.stride(),
-                                    n, batch, piv_i32.data(), /*piv_stride=*/n,
+                                    n, batch, pivots.data(), /*piv_stride=*/n,
                                     want_info ? info_out.data() : nullptr, want_info, wg, mask);
     if (!ctx.in_order()) ctx.wait();
 

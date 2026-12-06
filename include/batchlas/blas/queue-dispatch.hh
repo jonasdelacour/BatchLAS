@@ -4,6 +4,7 @@
 #include <complex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -285,6 +286,14 @@ inline void require_pack_accessible(const Queue& ctx, const char* fn, const Args
          0)...};
 }
 
+/// True for a `*_buffer_size` entry point: it reads only shapes, so a view whose data is null
+/// (one built only to size a workspace) must pass, and its pointers are not checked.
+/// @param[in] name  the entry point's name
+/// @return whether @p name ends in `_buffer_size`
+consteval bool is_size_query(std::string_view name) {
+    return name.ends_with("_buffer_size");
+}
+
 // Any compiled-in backend; used only to probe "is the positional call well-formed?".
 inline constexpr Backend kProbeBackend =
 #if BATCHLAS_HAS_CUDA_BACKEND
@@ -312,7 +321,8 @@ inline constexpr Backend kProbeBackend =
                                                     std::forward<Args>(probe_args)...); \
         }                                                                       \
     inline auto NAME(Queue& ctx, Args&&... args) {                              \
-        ::batchlas::detail::require_pack_accessible(ctx, #NAME, args...);       \
+        if constexpr (!::batchlas::detail::is_size_query(#NAME))                \
+            ::batchlas::detail::require_pack_accessible(ctx, #NAME, args...);   \
         return ::batchlas::detail::with_backend_gated<                          \
             ::batchlas::detail::needs_fp64_v<Args...>>(ctx, #NAME, [&](auto Back) { \
             return NAME<Back.value>(ctx, std::forward<Args>(args)...);          \

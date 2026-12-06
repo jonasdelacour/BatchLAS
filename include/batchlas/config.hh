@@ -10,6 +10,11 @@
 /// building BatchLAS".
 /// @ingroup api_config
 
+// The install exports no -std (acpp rejects a second one), so say what is missing here.
+#if __cplusplus < 202002L
+#error "BatchLAS needs C++20 or later: set CMAKE_CXX_STANDARD 20 (or newer), or pass -std=c++20"
+#endif
+
 #if __has_include(<batchlas/backend_config.h>)
 
 #include <batchlas/backend_config.h>

@@ -809,3 +809,79 @@ TEST(OptionsApi, OptionsHeaderKeepsEveryDeducingOverloadChecked) {
                                       << " backend-deducing overloads; the scan is stale";
 #endif
 }
+
+// SyevOptions::info: the option-struct syev reports per-item status, so reading it needs no
+// hard-coded Backend. Poisoned with 7, one sentinel past the batch, it must read 0 for a
+// converging batch on every overload, leave W bit-identical to a call without it, and a short
+// span throws.
+TEST(OptionsApi, SyevOptionsInfoReportsPerItemStatus) {
+    Queue q;
+    constexpr int n = 8;
+    constexpr int batch = 4;
+    const size_t nb = static_cast<size_t>(n) * batch;
+    UnifiedVector<float> W(nb, 0.0f), W_plain(nb, 0.0f);
+    UnifiedVector<int32_t> info(batch + 1, 7);
+    UnifiedVector<std::byte> scratch(size_t{1} << 22);
+    const Span<int32_t> status(info.data(), batch);
+    const Span<std::byte> ws = scratch.to_span();
+    const auto check = [&](const char* what, auto&& call) {
+        SCOPED_TRACE(what);
+        auto A = spd(n, batch);
+        for (int b = 0; b <= batch; ++b) info[b] = 7;
+        (void)call(A);
+        q.wait();
+        for (int b = 0; b < batch; ++b) EXPECT_EQ(info[b], 0) << "item " << b;
+        EXPECT_EQ(info[batch], 7) << "info written past the batch";
+    };
+    const SyevOptions opts{.uplo = Uplo::Upper, .info = status};
+    check("deducing, arena", [&](auto& A) { return syev(q, A, W.to_span(), opts); });
+    check("deducing, ws", [&](auto& A) { return syev(q, A, W.to_span(), opts, ws); });
+    check("backend, arena", [&](auto& A) {
+        return with_backend(q, [&](auto B) { return syev<B.value>(q, A, W.to_span(), opts); });
+    });
+    check("backend, ws", [&](auto& A) {
+        return with_backend(q, [&](auto B) { return syev<B.value>(q, A, W.to_span(), opts, ws); });
+    });
+
+    auto A_plain = spd(n, batch);
+    (void)syev(q, A_plain, W_plain.to_span(), SyevOptions{.uplo = Uplo::Upper});
+    q.wait();
+    for (size_t i = 0; i < nb; ++i) EXPECT_EQ(W[i], W_plain[i]) << "W(" << i << ")";
+
+    auto A = spd(n, batch);
+    const SyevOptions short_opts{.info = Span<int32_t>(info.data(), batch - 1)};
+    EXPECT_THROW((void)syev(q, A, W.to_span(), short_opts), batchlas::invalid_argument);
+}
+
+// *_buffer_size reads only shapes, so a view over a null pointer (built to size a workspace before
+// the operands exist) must pass the USM check and size exactly as the allocated view does. The
+// compute entry point with the same null view must still throw.
+TEST(OptionsApi, BufferSizeAcceptsANullDataPointer) {
+    Queue q;
+    constexpr int n = 40;
+    constexpr int batch = 3;
+    constexpr int ld = n + 3;
+    constexpr int stride = ld * n + 5;
+    UnifiedVector<float> a_buf(static_cast<size_t>(stride) * batch, 0.0f);
+    UnifiedVector<float> w_buf(static_cast<size_t>(n) * batch, 0.0f);
+    using V = MatrixView<float, MatrixFormat::Dense>;
+    const V real(a_buf.data(), n, n, ld, stride, batch);
+    const V null(static_cast<float*>(nullptr), n, n, ld, stride, batch);
+    const Span<float> w_real = w_buf.to_span();
+    const Span<float> w_null(static_cast<float*>(nullptr), w_buf.size());
+
+    for (JobType jobz : {JobType::EigenVectors, JobType::NoEigenVectors}) {
+        size_t sized = 0;
+        EXPECT_NO_THROW(sized = syev_buffer_size(q, null, w_null, jobz, Uplo::Lower));
+        EXPECT_EQ(sized, syev_buffer_size(q, real, w_real, jobz, Uplo::Lower));
+    }
+    size_t sized = 0;
+    EXPECT_NO_THROW(sized = potrf_buffer_size(q, null, Uplo::Upper));
+    EXPECT_EQ(sized, potrf_buffer_size(q, real, Uplo::Upper));
+    EXPECT_NO_THROW(sized = getrf_buffer_size(q, null));
+    EXPECT_EQ(sized, getrf_buffer_size(q, real));
+
+    UnifiedVector<std::byte> scratch(size_t{1} << 22);
+    EXPECT_THROW((void)syev(q, null, w_null, JobType::EigenVectors, Uplo::Lower, scratch.to_span()),
+                 batchlas::invalid_argument);
+}

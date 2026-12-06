@@ -35,9 +35,9 @@ select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& B) {
 
 // Correctness only (R3): false means the driver would throw or answer wrongly. Both natives
 // re-check exactly this at their entry. A non-conforming pair (A not square, rows or batch
-// disagreeing) is left to the vendor, as before. NETLIB writes true int64 pivots where the
-// natives read packed 1-based int32, a silent wrong answer, so no native runs under it unless the
-// build has no LAPACKE (select::kHostNative), where native getrf wrote every pivot.
+// disagreeing) is left to the vendor, as before. No native runs under NETLIB unless the build has no
+// LAPACKE (select::kHostNative): a gate from the old packed-int32 format (every route now writes
+// 1-based int64), kept until a routing follow-up drops it.
 // Masked: cta, blocked and NETLIB's host loop skip an inactive item; the strided vendor calls cannot.
 template <Backend B, typename Scalar>
 bool can_run(const GetrsChoice& c, const select::Device& d, const MV<Scalar>& A, const MV<Scalar>& Bm) {

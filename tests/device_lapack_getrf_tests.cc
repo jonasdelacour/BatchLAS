@@ -129,7 +129,7 @@ template <class Scalar> struct Prob {
         std::copy(a0.begin(), a0.end(), a_host.data());
         std::copy(a0.begin(), a0.end(), a_dev.data());
     }
-    std::int32_t host_piv(std::size_t i) const { return reinterpret_cast<const std::int32_t*>(piv_host.data())[i]; }
+    std::int64_t host_piv(std::size_t i) const { return piv_host[i]; }
 };
 
 enum class Route { Tiny, Cta };

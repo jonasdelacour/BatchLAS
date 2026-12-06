@@ -72,7 +72,7 @@ struct Pool {
     UnifiedVector<Real<Scalar>> d, e, w, s;
     UnifiedVector<Scalar*> pa, pb, pc;
     UnifiedVector<std::int64_t> piv;
-    UnifiedVector<std::int32_t> piv32, info, m, counts;
+    UnifiedVector<std::int32_t> info, m, counts;
     UnifiedVector<int> ro, ci, full, first_empty, second_k0;
 
     static std::size_t mat_len() { return std::size_t(kStride) * kBatch; }
@@ -80,7 +80,7 @@ struct Pool {
     Pool(Queue& queue, Span<const std::uint8_t> m_, Span<std::byte> work, int only_ = -1)
         : q(queue), mask(m_), ws(work), only(only_), a(mat_len()), b(mat_len()), c(mat_len()), z(mat_len()),
           v(mat_len()), tq(vec_len()), tp(vec_len()), tau(vec_len()), vals(vec_len()), d(vec_len()), e(vec_len()),
-          w(vec_len()), s(vec_len()), pa(kBatch), pb(kBatch), pc(kBatch), piv(vec_len()), piv32(vec_len()),
+          w(vec_len()), s(vec_len()), pa(kBatch), pb(kBatch), pc(kBatch), piv(vec_len()),
           info(kBatch), m(kBatch), counts(kBatch), ro(std::size_t(kN + 1) * kBatch), ci(vec_len()), full(kBatch, kN),
           first_empty(kBatch, kN), second_k0(kBatch, kN) {
         for (auto* buf : {&a, &b, &c, &z, &v})
@@ -98,7 +98,6 @@ struct Pool {
             tq[k] = tp[k] = tau[k] = Scalar(0.5);
             vals[k] = Scalar(Real<Scalar>(3));
             piv[k] = std::int64_t(k % kVecStride % kN) + 1;
-            piv32[k] = std::int32_t(k % kVecStride % kN) + 1;
         }
         for (int i = 0; i < kBatch; ++i) info[i] = m[i] = counts[i] = -7;
         for (std::size_t k = 0; k < ro.size(); ++k) ro[k] = int(k % (kN + 1));
@@ -115,7 +114,7 @@ struct Pool {
         };
         add("A", a), add("B", b), add("C", c), add("Z", z), add("V", v), add("tauq", tq), add("taup", tp);
         add("tau", tau), add("csr", vals), add("d", d), add("e", e), add("w", w), add("s", s), add("piv", piv);
-        add("piv32", piv32), add("info", info), add("m", m), add("counts", counts);
+        add("info", info), add("m", m), add("counts", counts);
         return out;
     }
     // Keyed on the view, not the buffer: the k-th view the call builds, so two views of one buffer
@@ -679,7 +678,7 @@ std::vector<Entry<Scalar>> check_entries() {
     add("MatrixView::product", [=](P& p) { V::product(p.q, p.mat(p.a), N, p.mat(p.b), N, p.mat(p.c)); });
     add("potrf_residual", [=](P& p) { (void)V::potrf_residual(p.q, p.mat(p.a), p.mat(p.b), L); });
     add("similarity_residual", [=](P& p) { (void)V::similarity_residual(p.q, p.mat(p.a), p.mat(p.b), p.mat(p.c)); });
-    add("getrf_residual", [=](P& p) { (void)V::getrf_residual(p.q, p.mat(p.a), p.mat(p.b), p.vec(p.piv32)); });
+    add("getrf_residual", [=](P& p) { (void)V::getrf_residual(p.q, p.mat(p.a), p.mat(p.b), p.vec(p.piv)); });
     add("qr_residual", [=](P& p) { (void)V::qr_residual(p.q, p.mat(p.a), p.mat(p.b), p.vec(p.tau)); });
     add("form_q(item)", [=](P& p) { (void)V::form_q(p.q, p.mat(p.a), p.vec(p.tau), 1, kN); });
     add("form_q(items)", [=](P& p) { (void)V::form_q(p.q, p.mat(p.a), p.vec(p.tau), std::span<const int>{}, kN); });
@@ -689,7 +688,7 @@ std::vector<Entry<Scalar>> check_entries() {
     add("solve_residual(trans)", [=](P& p) { (void)V::solve_residual(p.q, p.mat(p.a), N, p.mat(p.b), p.mat(p.c)); });
     add("solve_residual", [=](P& p) { (void)V::solve_residual(p.q, p.mat(p.a), p.mat(p.b), p.mat(p.c)); });
     add("lu_solve_residual", [=](P& p) {
-        (void)V::lu_solve_residual(p.q, p.mat(p.a), p.vec(p.piv32), N, p.mat(p.b), p.mat(p.c));
+        (void)V::lu_solve_residual(p.q, p.mat(p.a), p.vec(p.piv), N, p.mat(p.b), p.mat(p.c));
     });
     add("gemm_backward_error", [=](P& p) {
         (void)V::gemm_backward_error(p.q, p.mat(p.a), N, p.mat(p.b), N, p.mat(p.c), p.mat(p.z), 1.0, 0.5);
@@ -717,7 +716,7 @@ std::vector<Entry<Scalar>> check_entries() {
         (void)V::values_error(p.vec(p.w), std::vector<std::vector<double>>(kBatch, std::vector<double>(kN, 0.0)), 1.0);
     });
     add("pivot_ratio", [=](P& p) { (void)V::pivot_ratio(p.mat(p.a)); });
-    add("pivots_valid", [=](P& p) { (void)V::pivots_valid(p.vec(p.piv32), kN); });
+    add("pivots_valid", [=](P& p) { (void)V::pivots_valid(p.vec(p.piv), kN); });
     add("Matrix::copy_from", [=](P& p) {
         Matrix<Scalar> dst(kN, kN, kBatch);
         dst.copy_from(p.mat(p.a));

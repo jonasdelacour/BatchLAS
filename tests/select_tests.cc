@@ -1130,9 +1130,8 @@ struct OpBattery {
     batchlas::UnifiedVector<int> act, ro, ci;
     batchlas::UnifiedVector<Scalar*> pa, pb, pc;  // the per-item pointer arrays a vendor batched call fills
     batchlas::Span<const std::uint8_t> mask, mask_a;  // every view's batch mask; A and the CSR take mask_a if set
-    // LAPACKE's pivots are int64; every native (GPU backends, a vendor-free host) packs 1-based int32 there.
-    static constexpr std::size_t piv_bytes =
-        B == Backend::NETLIB && !sel::kHostNative ? sizeof(std::int64_t) : sizeof(std::int32_t);
+    // Every route's pivots are 1-based int64.
+    static constexpr std::size_t piv_bytes = sizeof(std::int64_t);
 
     static Scalar sentinel() { return Dense<Scalar>::make(RealOf<Scalar>(-999), RealOf<Scalar>(777)); }
     std::size_t items() const { return std::size_t(std::max(batch, 1)); }

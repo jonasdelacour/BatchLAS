@@ -304,6 +304,10 @@ QueueImpl& Queue::operator*() const {
 }
 
 void Queue::enqueue(Event& event) {
+    enqueue(static_cast<const Event&>(event));
+}
+
+void Queue::enqueue(const Event& event) {
     if (event.impl_.get() == nullptr) return;
     // Ensure the queue is ordered after `event`.
     // A command group with only depends_on() is not guaranteed to create an actual

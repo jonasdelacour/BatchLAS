@@ -132,7 +132,7 @@ the caller's array.
 
 `UnifiedVector<T>` is the owning USM-shared array behind `Matrix` and `Vector`. It reallocates on growth,
 which invalidates earlier spans. `resize(n, value)` is a no-op unless `n` exceeds the capacity; `resize(n)`
-is not. Global-scope names are using-declarations, which `BATCHLAS_NO_GLOBAL_NAMES` removes.
+is not. Global-scope names are opt-in using-declarations (`BATCHLAS_GLOBAL_NAMES`).
 
 ## Matrix model: USM hints need the caller's Queue
 

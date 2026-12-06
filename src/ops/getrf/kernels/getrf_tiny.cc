@@ -7,7 +7,7 @@
 // writes rA[k] that iteration; every other lane therefore reads a value the source lane is
 // not concurrently changing. Letting the pivot lane update itself races every shuffle below.
 // The pivot metric is LAPACK's cabs1, not cuBLAS's modulus, so a pivot test needs a HOST
-// oracle; ipiv is 1-based and GLOBAL, int32 in the public int64 span.
+// oracle; ipiv is 1-based and GLOBAL, stored as int64 in the public span.
 
 #include <src/ops/getrf/getrf_native.hh>
 #include <src/kernels/common/info_target.hh>
@@ -80,10 +80,10 @@ struct TinyMat {
     }
 };
 struct TinyPiv {
-    int* p;
+    int64_t* p;
     int b;
     int n;
-    BATCHLAS_DEVICE_INLINE int& operator()(int i) const { return p[static_cast<std::ptrdiff_t>(b) * n + i]; }
+    BATCHLAS_DEVICE_INLINE int64_t& operator()(int i) const { return p[static_cast<std::ptrdiff_t>(b) * n + i]; }
 };
 struct TinyInfo {
     int32_t* p;
@@ -154,7 +154,7 @@ struct GetrfTinyBody {
     int batch;
     std::ptrdiff_t ldp;
     std::ptrdiff_t strp;
-    int* piv_ptr;
+    int64_t* piv_ptr;
     int32_t* info_ptr;
     const std::uint8_t* mask;          // the batch mask, null when unmasked
     sycl::local_accessor<R4, 1> slm;   // 2 parities x Mpw rows; one element when !Slm
@@ -203,7 +203,7 @@ constexpr bool getrf_tiny_slm() {
 
 template <typename Scalar, int N, int NC, int MinBlocks>
 Event getrf_tiny_launch(Queue& ctx, Scalar* a_ptr, int ld, int stride, int n, int batch,
-                        int* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
+                        int64_t* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
     // Re-typed HERE: std::complex's Annex-G operator* costs an isnan branch and a libcall.
     using DM = sycl_device::DevMap<Scalar>;
     using D = typename DM::type;
@@ -256,7 +256,7 @@ constexpr int getrf_tiny_min_blocks() {
 
 template <typename Scalar, int N, int NC>
 Event getrf_tiny_launch_nc(Queue& ctx, Scalar* a_ptr, int ld, int stride, int n, int batch,
-                           int* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
+                           int64_t* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
     return getrf_tiny_launch<Scalar, N, NC, getrf_tiny_min_blocks<Scalar, N, NC>()>(
         ctx, a_ptr, ld, stride, n, batch, piv_ptr, info_ptr, mask);
 }
@@ -265,7 +265,7 @@ Event getrf_tiny_launch_nc(Queue& ctx, Scalar* a_ptr, int ld, int stride, int n,
 // instantiation per bucket; the step is the measured cost), the lane count for fp64.
 template <typename T, int N>
 Event getrf_tiny_launch_mb(Queue& ctx, T* a_ptr, int ld, int stride, int n, int batch,
-                           int* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
+                           int64_t* piv_ptr, int32_t* info_ptr, const std::uint8_t* mask) {
     if constexpr (getrf_tiny_slm<T>() && N >= 16) {
         switch (tiny_native::tiny_col_bucket(n, 2)) {
 #define BATCHLAS_GETRF_TINY_NC(NCC)                                                            \
@@ -334,23 +334,22 @@ Event getrf_tiny_dispatch(Queue& ctx,
 
     // No zero pre-fill, so this body cannot serve as a blocked-driver panel leaf.
 
-    auto piv_i32 = pivots.as_span<int>();
     const std::uint8_t* const mask = batchlas::detail::mask_ptr(batchlas::detail::call_mask("getrf_tiny", A));
 
     switch (bucket) {
         case 4:
             return getrf_tiny_launch_mb<Scalar, 4>(ctx, A.data_ptr(), A.ld(), A.stride(), n, batch,
-                                           piv_i32.data(), info.data(), mask);
+                                           pivots.data(), info.data(), mask);
         case 8:
             return getrf_tiny_launch_mb<Scalar, 8>(ctx, A.data_ptr(), A.ld(), A.stride(), n, batch,
-                                           piv_i32.data(), info.data(), mask);
+                                           pivots.data(), info.data(), mask);
         case 16:
             return getrf_tiny_launch_mb<Scalar, 16>(ctx, A.data_ptr(), A.ld(), A.stride(), n, batch,
-                                            piv_i32.data(), info.data(), mask);
+                                            pivots.data(), info.data(), mask);
         case 32:
             if constexpr (tiny_cap<Scalar>() >= 32) {
                 return getrf_tiny_launch_mb<Scalar, 32>(ctx, A.data_ptr(), A.ld(), A.stride(), n,
-                                                batch, piv_i32.data(), info.data(), mask);
+                                                batch, pivots.data(), info.data(), mask);
             }
             break;
         default:

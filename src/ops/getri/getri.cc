@@ -39,10 +39,9 @@ select::Key key_of(const MV<Scalar>& A) {
 
 // Correctness only (R3): false means the driver would throw or answer wrongly. Blocked's clauses
 // are getri_blocked_dispatch's own checks on A (C, the pivot span and aliasing are argument
-// errors the driver reports itself), plus the pivot format: GPU backends pack 1-based int32 into
-// the int64 span and netlib writes genuine int64, so a NETLIB backend on a GPU queue would read
-// netlib's pivots wrongly. Without LAPACKE (select::kHostNative) every NETLIB pivot is native, so
-// Blocked runs there. evidence: docs/perf/lu.md#lu-correctness-findings
+// errors the driver reports itself), plus a NETLIB refusal kept from the old packed-int32 format
+// (every route now writes 1-based int64; a routing follow-up may drop it). Without LAPACKE
+// (select::kHostNative) Blocked runs there. evidence: docs/perf/lu.md#lu-correctness-findings
 // Vendor: exactly the launch's own guard. Not d.has_vendor && d.has_vendor: on ROCm
 // rocSOLVER and rocBLAS are separate options, and getri_vendor<ROCM> needs only rocSOLVER.
 template <Backend B, typename Scalar>

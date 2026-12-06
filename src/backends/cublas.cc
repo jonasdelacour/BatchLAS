@@ -20,6 +20,7 @@
 #include <src/backends/batch_launch.hh>
 #include <src/backends/level3_shape.hh>
 #include <src/backends/gemm_heterogeneous.hh>
+#include <src/backends/pivot_width.hh>
 #include <src/backends/vendor_ptr_arrays.hh>
 
 // This file contains cuBLAS primitives implementation using MatrixView
@@ -866,31 +867,13 @@ Event getrs_vendor(Queue& ctx,
         auto nrhs = B.cols();
         auto batch_size = A.batch_size();
         auto pool = BumpAllocator(workspace);
-        // ONE ARM FOR EVERY BATCH SIZE, and the deleted `batch_size <= 1`
-        // special case was a CRASH, not an optimisation.
-        //
-        // It called cusolverDnXgetrs, whose ipiv is GENUINE int64, and handed
-        // it `pivots.data()` raw. Every getrf in this tree writes PACKED
-        // 1-based int32 into that same span -- getrf_vendor below at :1508
-        // does `pivots.as_span<int>()`, and so do rocsolver.cc:228 and both
-        // native tiers -- so at batch 1 the solve read two packed pivots per
-        // int64 slot as one row index and indexed out of bounds.
-        // `getrf<CUDA,float>` then `getrs<CUDA,float>` at n=40, nrhs=3,
-        // batch=1 -- the exact sequence linalg::solve issues
-        // (linalg-ops.hh:344-345) -- aborted with CUDA_ERROR_ILLEGAL_ADDRESS
-        // (exit 134). cublas?getrsBatched reads the packed int32 the getrf
-        // actually wrote and is correct at batchCount = 1, so the two-arm
-        // split bought nothing and cost the only pivot format the family
-        // agrees on. Found by WP6's pivot-contract survey; PRE-EXISTING, and
-        // no batched test could reach it because they all use batch >= 2.
-        //
-        // `info` here is a HOST int (cublas?getrsBatched's info is an argument
-        // validity code, not a per-item device array), which is why nothing is
-        // drawn from the pool; getrs_vendor_buffer_size still reports the old
-        // one-int figure, deliberately, because shrinking a workspace query is
-        // the change this family has been bitten by before.
-        (void)pool;
-        auto reinterpreted_pivots = pivots.as_span<int>();
+        // ONE ARM FOR EVERY BATCH SIZE: a deleted `batch_size <= 1` arm called cusolverDnXgetrs
+        // on a pivot span holding packed int32 and indexed out of bounds at batch 1
+        // (CUDA_ERROR_ILLEGAL_ADDRESS from linalg::solve). cublas?getrsBatched takes int32, so
+        // the int64 list is narrowed into workspace scratch first (pivot_width.hh). `info` here
+        // is a HOST int (an argument validity code, not a per-item array).
+        auto piv32 = ::batchlas::detail::pivot_scratch(ctx, pool, n, batch_size);
+        ::batchlas::detail::narrow_pivots(ctx, pivots, piv32, n, batch_size);
         const auto arrays = ::batchlas::detail::vendor_ptr_arrays<Scalar>(ctx, A, B);
         Scalar** a_ptrs = arrays[0];
         Scalar** b_ptrs = arrays[1];
@@ -899,7 +882,7 @@ Event getrs_vendor(Queue& ctx,
             int info;
             call_backend<Scalar, BackendLibrary::CUBLAS, Back>(cublasSgetrsBatched, cublasDgetrsBatched, cublasCgetrsBatched, cublasZgetrsBatched,
                 handle, enum_convert<BackendLibrary::CUBLAS>(transA), n, nrhs,
-                a_ptrs, A.ld(), reinterpreted_pivots.data(),
+                a_ptrs, A.ld(), piv32.data(),
                 b_ptrs, B.ld(), &info, batch_size);
         });
         return ctx.create_event_after_external_work();
@@ -910,7 +893,11 @@ size_t getrs_vendor_buffer_size(Queue& ctx,
     const MatrixView<Scalar, MatrixFormat::Dense>& A,
     const MatrixView<Scalar, MatrixFormat::Dense>& B,
     Transpose transA) {
-        return BumpAllocator::allocation_size<int>(ctx, A.batch_size() == 1 ? 1 : 0); // batched getrs just uses a single host integer.
+        // The int32 pivot scratch; the one-int term is the old figure, kept rather than shrunk.
+        return BumpAllocator::allocation_size<int>(ctx, A.batch_size() == 1 ? 1 : 0) +
+               workspace_bytes([&](BumpAllocator& p) {
+                   return ::batchlas::detail::pivot_scratch(ctx, p, A.rows(), A.batch_size());
+               });
     }
 
 template <Backend B, typename Scalar>
@@ -928,22 +915,25 @@ Event getrf_vendor(Queue& ctx,
         // semantics (0 = ok, >0 = the column where U went exactly singular).
         // It used to be pool scratch that nothing ever read.
         auto info = ::batchlas::detail::info_target(ctx, pool, info_out, static_cast<size_t>(batch_size));
-        auto reinterpreted_pivots = pivots.as_span<int>();
+        auto piv32 = ::batchlas::detail::pivot_scratch(ctx, pool, n, batch_size);  // widened below
         const auto arrays = ::batchlas::detail::vendor_ptr_arrays<Scalar>(ctx, A);
         Scalar** a_ptrs = arrays[0];
         impl::run_native<impl::Native::Cuda>(*ctx, [=](auto stream) mutable {
             handle.setStream(stream);
             call_backend<Scalar, BackendLibrary::CUBLAS, B>(cublasSgetrfBatched, cublasDgetrfBatched, cublasCgetrfBatched, cublasZgetrfBatched,
                 handle, n,
-                a_ptrs, A.ld(), reinterpreted_pivots.data(), info.data(), batch_size);
+                a_ptrs, A.ld(), piv32.data(), info.data(), batch_size);
         });
-        return ctx.create_event_after_external_work();
+        return ::batchlas::detail::widen_pivots(ctx, piv32, pivots, n, batch_size);
     }
 
 template <Backend B, typename Scalar>
 size_t getrf_vendor_buffer_size(Queue& ctx,
     const MatrixView<Scalar, MatrixFormat::Dense>& A) {
-        return BumpAllocator::allocation_size<int>(ctx, A.batch_size()); // batched getrf just uses a single host integer.
+        return workspace_bytes([&](BumpAllocator& p) {  // info_target's scratch, then the int32 pivots
+            (void)::batchlas::detail::info_target(ctx, p, Span<int32_t>{}, static_cast<size_t>(A.batch_size()));
+            return ::batchlas::detail::pivot_scratch(ctx, p, A.rows(), A.batch_size());
+        });
     }
 
 template <Backend B, typename Scalar>
@@ -965,7 +955,8 @@ Event getri_vendor(Queue& ctx,
         // (>0 = U(i,i) is exactly zero, so this item has no inverse) and the
         // result was thrown away, leaving the caller a matrix of infinities.
         auto info_arr = ::batchlas::detail::info_target(ctx, pool, info_out, static_cast<size_t>(batch_size));
-        auto reinterpreted_pivots = pivots.as_span<int>();
+        auto piv32 = ::batchlas::detail::pivot_scratch(ctx, pool, n, batch_size);
+        ::batchlas::detail::narrow_pivots(ctx, pivots, piv32, n, batch_size);
         const auto arrays = ::batchlas::detail::vendor_ptr_arrays<Scalar>(ctx, A, C);  // never inside run_native
         Scalar** a_ptrs = arrays[0];
         Scalar** c_ptrs = arrays[1];
@@ -973,7 +964,7 @@ Event getri_vendor(Queue& ctx,
             handle.setStream(stream);
             call_backend<Scalar, BackendLibrary::CUBLAS, B>(cublasSgetriBatched, cublasDgetriBatched, cublasCgetriBatched, cublasZgetriBatched,
                 handle, n,
-                a_ptrs, A.ld(), reinterpreted_pivots.data(),
+                a_ptrs, A.ld(), piv32.data(),
                 c_ptrs, C.ld(), info_arr.data(), batch_size);
         });
         return ctx.create_event_after_external_work();
@@ -986,7 +977,10 @@ size_t getri_vendor_buffer_size(Queue& ctx,
         handle.setStream(ctx);
         auto n = A.rows();
         auto batch_size = A.batch_size();
-        return BumpAllocator::allocation_size<int>(ctx, batch_size);
+        return workspace_bytes([&](BumpAllocator& p) {  // info_target's scratch, then the int32 pivots
+            (void)::batchlas::detail::info_target(ctx, p, Span<int32_t>{}, static_cast<size_t>(batch_size));
+            return ::batchlas::detail::pivot_scratch(ctx, p, n, batch_size);
+        });
     }
 
 }  // namespace backend

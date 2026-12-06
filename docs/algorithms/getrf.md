@@ -21,9 +21,8 @@ and \f$T_k\f$ swaps rows \f$k\f$ and \f$p_k \ge k\f$ [1, Ch. 3], [4]. \f$T_k\f$ 
 transposition \f$(k\ p_k)\f$ acting on indices.
 
 - `ipiv` is the interchange list \f$(p_1, \dots, p_r)\f$, not a permutation: 1-based and global
-  ([`src/ops/getrf/getrf_cta_device.hh:144`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getrf/getrf_cta_device.hh#L144)), int32 packed into the first half of the int64 span
-  with stride \f$r\f$ ([`src/ops/getrf/kernels/getrf_blocked.cc:280`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getrf/kernels/getrf_blocked.cc#L280),
-  [`src/ops/getrf/kernels/getrf_blocked.cc:289`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getrf/kernels/getrf_blocked.cc#L289)).
+  ([`src/ops/getrf/getrf_cta_device.hh:144`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getrf/getrf_cta_device.hh#L144)), int64 on every backend and route, item \f$b\f$'s \f$p_i\f$ at `pivots[b * r + i]`
+  ([`src/ops/getrf/kernels/getrf_blocked.cc:257-267`](https://github.com/jonasdelacour/BatchLAS/blob/f5ac3cdd0ebee58036fe6a10c9b6da1a77d6bbbd/src/ops/getrf/kernels/getrf_blocked.cc#L257-L267)).
 - `info` is the smallest \f$k\f$ with \f$u_{kk} = 0\f$ exactly (no tolerance), or 0; the
   factorization still completes ([`src/ops/getrf/getrf_cta_device.hh:161-165`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getrf/getrf_cta_device.hh#L161-L165)).
 - The pivot metric is \f$\operatorname{cabs1}(z) = |\operatorname{Re} z| + |\operatorname{Im} z|\f$

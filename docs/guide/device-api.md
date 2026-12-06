@@ -5,10 +5,10 @@
 `batchlas::device` is BLAS levels 1 to 3, the LAPACK routines BatchLAS ships and sparse products,
 callable from inside your own SYCL kernel on one matrix per executor (a work-item, a sub-group or
 part of one, or a work-group). This guide covers the launch frame, the conventions every routine
-follows, executors, tiers, workspace, info values, the scalar types, what the device must provide,
-and per family what exists, with the compiled examples. The members are in @ref api_device; every
-signature, by group and header, with its brief, is on @ref design_device_la_api. The design
-rationale is @ref design_device_la.
+follows, executors, tiers, workspace, calling a routine from your own kernel, info values, the
+scalar types, what the device must provide, and per family what exists, with the compiled
+examples. The members are in @ref api_device; every signature, by group and header, with its
+brief, is on @ref design_device_la_api. The design rationale is @ref design_device_la.
 
 ## What the device API is {#device-guide-what-it-is}
 
@@ -155,6 +155,54 @@ routine's tiers in the order `with_tier` tries them: by bound, smallest first, e
 that follows the tier it replaces (sygst's `Blocked<16>` after `Blocked<32>`). `ortho` and `ritz_values` have a `tier_info` but no tier list:
 name their tier yourself.
 
+**Work-group width.** A Blocked tier whose `Alg` is an `l3::cfg` preset runs on a
+`WorkGroup<Alg::threads>`. `l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}, is the level 3
+preset with W items, so `tier::Blocked<32, l3::cfg::ForWidth<T, 64>>` runs `getrf` (or `syev`) on
+64-item work-groups. W = 256 is the default configuration itself. Real types use a 32 x 32 x 8
+tile at every W, with 32 (W = 32) down to 4 (W = 256) elements per item. A complex register tile
+of more than 8 (`complex<float>`) or 16 (`complex<double>`) elements went to a stack frame, so
+complex takes a narrower tile instead: `complex<float>` 16 x 16 at W = 32 and 32 x 16 at 64,
+`complex<double>` 32 x 16 at 32 (the table in `l3::cfg::ForWidth`). Those tiles stage less, so
+`buffer_size` is smaller there; it is the same at every W for real types. `getrs`, and the solve
+in `gesv`, choose their own trailing-update tile from the width, the type and nrhs, whatever
+geometry `Alg` names. A tile's empty columns cost as much arithmetic as full ones, so for double
+and `complex<double>` nrhs <= 16 runs on a 16-column tile of the same width (real double at
+W = 256 keeps the 32-column one); FP32 measured no gain. Complex runs on fma chains, four fma per
+complex multiply-add instead of six operations. The narrow tile stages no more than getrf's, so
+`buffer_size` does not depend on nrhs. Set the width this way
+for `getrf`, `getrs`, `gesv` and `syev` (whose `sytrd`, `steqr`
+and `ormqr` stages run at that W). Name the tier in your own `List` (the default lists hold `Blocked<NB>` at 256). The other Blocked
+tiers have a fixed width ([limitations](#device-guide-known-limitations)). Reductions run in a
+different order at each W, so results at two widths differ by rounding.
+
+Time per matrix in microseconds at n = 128 on an RTX 4090 (FP64 at 1/64 rate), 4096 matrices per
+launch, kernel time only, `getrf` and `syev` with vectors:
+
+| W | getrf float | complex float | double | complex double | syev float | complex float | double | complex double |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 32 | 2.7 | 5.5 | 3.7 | 9.1 | 19 | 47 | 91 | 185 |
+| 64 | 2.1 | 5.0 | 3.2 | 8.5 | 19 | 29 | 94 | 194 |
+| 128 | 1.8 | 3.8 | 2.7 | 8.5 | 20 | 33 | 107 | 221 |
+| 256 | 1.6 | 3.6 | 3.3 | 10.2 | 31 | 71 | 240 | 358 |
+
+Smaller matrices favour smaller W: at n = 32, `syev` at W = 32 is 3.5 to 8 times faster than at
+W = 256 for every type.
+
+`getrs` (NoTrans) on the same box, n = 128, 4096 matrices, microseconds per matrix for nrhs = 1 and
+nrhs = 16:
+
+| W | float | complex float | double | complex double |
+| --- | --- | --- | --- | --- |
+| 32 | 0.23 / 0.61 | 0.40 / 1.06 | 0.58 / 0.79 | 2.1 / 2.6 |
+| 64 | 0.25 / 0.42 | 0.34 / 1.01 | 0.65 / 0.76 | 2.3 / 2.5 |
+| 128 | 0.29 / 0.43 | 0.50 / 0.68 | 0.68 / 0.80 | 2.2 / 2.4 |
+| 256 | 0.47 / 0.56 | 0.81 / 1.00 | 1.20 / 1.30 | 2.8 / 2.9 |
+
+Counting a complex multiply-add as four real ones, complex `getrs` runs at or above its real
+type's rate at every W, n and nrhs measured (n 16 to 256, nrhs 1 to 64), except n = 16 with
+nrhs >= 16 in `complex<float>` at W = 64 and 128 (0.8 to 1.0): there the whole solve is the
+diagonal block, one item per right-hand side column.
+
 `with_tier<Routine, T, List = tiers_t<Routine, T>>(device_or_limits, n, f, name = Routine::name)`
 runs on the host. It calls `f(Tier{})` for the first tier of `List` that admits `n`, fits the
 device's local memory (`per_group` slices, less the launch scratch below) and maximum work-group
@@ -177,6 +225,7 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
 | `Workspace` | the matrix's slice: a decorated local pointer `local` and a global pointer `global` |
 | `Plan` | a constexpr bump allocator over the two spaces; the free functions `carve_local` / `carve_global` turn its slots into pointers |
 | `global_slice(base, size, b)` | matrix b's global slice of one buffer of `size.global_bytes * batch` |
+| `workspace(local, global = nullptr)` | the `Workspace` of a slice of memory your own kernel owns ([Your own kernel](#device-guide-own-kernel)) |
 
 - Size with `device::buffer_size<routine::<op><modes...>, Tier, T>(extents...)`. It is the plan
   the routine carves its pointers with, so the size and the use cannot drift apart.
@@ -186,6 +235,64 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
   memory (ormqr's V, T and the larfb work arrays; stedc's two n x n blocks).
 - The in-group level 3 has no routine tag: its stage is the first `l3::smem_bytes<Cfg>()` bytes of
   `ws.local`, and it needs no global part.
+
+## Your own kernel and arena {#device-guide-own-kernel}
+
+A kernel that already exists has its own `nd_range`, work-group size and local memory. It can
+call a routine without the `launch` frame. It then does the frame's three jobs itself: it
+builds the executor, picks the tier on the host, and hands the routine a workspace from its own
+arena. This is the kernel of `examples/device/potrf_own_kernel.cc` (the whole program is under
+[Worked examples](#device-guide-example-own-kernel)). It keeps nine floats of its own at the start
+of a `local_accessor` and gives potrf the rest:
+
+\snippet{trimleft} device/potrf_own_kernel.cc device-guide-own-kernel
+
+**The executor.** Build the tier's executor from your `nd_item`, and launch at the work-group and
+sub-group size it was compiled for. `tier_info<Routine, Tier, T>::executor` and `wg_size` name
+them; a `static_assert` against them in your kernel catches a mismatch at compile time. Some
+tiers take a wider work-group than `wg_size`: each routine's reference says which. potrf's `Cta`
+tiers run on any `WorkGroup<WG, 32>` with WG a multiple of 32, and its `Blocked` tier runs only on
+`WorkGroup<256, 32>`. Mark the kernel `BATCHLAS_REQD_SG_SIZE(32)`.
+
+**The arena and the 16-byte rule.** The routine's local slice is `buffer_size(...).local_bytes`
+long, and it must start on a 16-byte boundary. Its global slice is `global_bytes` long, and it
+also starts on a 16-byte boundary (`WorkspaceSize::align`).
+
+- A `sycl::local_accessor<std::byte>` is only byte-aligned. Declare the arena with a 16-byte
+  aligned element type: the example's `struct alignas(16) Chunk`, or `sycl::float4`.
+- Put your own data first and round its size up to a multiple of 16 before the routine's slice.
+  Or put the routine's slice first: `local_bytes` is already a multiple of 16. Several matrices
+  per work-group take slices `local_bytes` apart.
+- One `sycl::malloc_device` of `global_bytes * batch` bytes, cut by `global_slice(gws, sz, b)`,
+  keeps every global slice aligned. If you cut the global part out of a scratch buffer of your
+  own, round its start up to 16 bytes.
+- `with_tier` checks that the routine's slice fits the device's local memory, at the tier's own
+  work-group size. It counts neither your own bytes nor your work-group size, so compare the whole
+  arena with `device::local_mem_bytes(q.get_device(), wg)` (`tier.hh`) yourself, as the example
+  does. Not with the raw `info::device::local_mem_size`: `local_mem_bytes` subtracts the per-item
+  launch scratch some backends need and is the capacity every library check uses.
+
+**From pointers to a Workspace.** `device::workspace(local, global)` (`workspace.hh`) turns the
+two pointers into the routine's `ws`. It casts `local`, a generic pointer such as
+`local_accessor::get_multi_ptr<decorated::no>().get()`, back to the local address space with
+`sycl::address_space_cast<access::address_space::local_space, access::decorated::yes>`, and stores
+`global` as it is. `Workspace::local` is a decorated local pointer, so the routine's accesses stay
+local loads and stores rather than generic ones. On an older BatchLAS without `workspace()`, build the `Workspace` from that cast yourself.
+A DPC++ build without `NDEBUG` asserts both alignments. AdaptiveCpp's CUDA device pass cannot link
+`assert`, so there the check is yours.
+
+**Choosing a tier when n is a run-time value.** A kernel compiles one tier. Do not branch on n
+inside the kernel to choose among several tiers: every branch is compiled into the kernel, with
+its registers and its compile time. Choose on the host instead:
+
+- Call `with_tier<Routine, T, List>` with a `List` of only the tiers your executor can run, as the
+  example does with `MyTiers`. Each listed tier is one instantiation of your kernel, and one of
+  them runs. A `Reg` tier needs a `Partition<N>` executor, which packs 32 / N matrices into one
+  sub-group, so it rarely fits a kernel written for one matrix per work-group.
+- If the kernel must be a single instantiation, take the routine's `Blocked` tier. It admits any
+  n, but it is the slowest tier for small n.
+- If n has a compile-time bound, `tier::upto<NMax>` names the first tier of the routine's list
+  that admits `NMax`.
 
 ## Info values and errors {#device-guide-info-and-errors}
 
@@ -215,7 +322,9 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
 
 Scalars are `float`, `double`, `std::complex<float>`, `std::complex<double>` and any plain
 `{re, im}` struct such as `Cx<R>`, all through `Arith<T>`. `std::complex` arithmetic goes through
-`Arith`, never the Annex G `operator*` (no `__mulsc3` in device code). Pivots are 1-based `int32`.
+`Arith`, never the Annex G `operator*` (no `__mulsc3` in device code). Pivots are 1-based, in a
+`Vec` of `int` or `std::int64_t`: the host routines' `int64_t` span passes straight in, and `int`
+keeps a kernel's own pivot scratch narrow.
 
 | Routine | Scalar types | `info > 0` |
 | --- | --- | --- |
@@ -267,7 +376,7 @@ Each family links its reference group, where every member has its contract. Tier
 `tier_info`, `tiers_t`, `resolve_tier_t`, `DeviceLimits`, `local_mem_bytes` (`tier.hh`);
 `local_workspace<Launch>`, `LocalWorkspace`, `buffer_size<Routine, Tier, T>`, `MatrixSlot` / `matrix_slot`
 (`launch.hh`); `WorkspaceSize`, `Workspace`, `Plan`, `carve_local`, `carve_global`,
-`sub_workspace`, `global_slice` (`workspace.hh`).
+`sub_workspace`, `global_slice`, `workspace` (`workspace.hh`).
 
 ### Executors {#device-guide-family-exec}
 
@@ -328,7 +437,7 @@ preset instead of a tier; it fixes the executor (`WorkGroup<Cfg::threads>`) and 
 
 ### LU {#device-guide-family-lu}
 
-@ref api_device_lapack_lu. `ipiv` is a `Vec<int>`, 1-based.
+@ref api_device_lapack_lu. `ipiv` is a `Vec` of `int` or `std::int64_t`, 1-based.
 
 | Routine | Tiers |
 | --- | --- |
@@ -442,16 +551,25 @@ reads is 0.
 
 \include device/potrf_any_n.cc
 
+### Cholesky in your own kernel: potrf_own_kernel.cc {#device-guide-example-own-kernel}
+
+No `launch` frame: a `WorkGroup<256>` kernel with its own `local_accessor` arena, its tier picked
+from three that 256 items can drive ([Your own kernel and arena](#device-guide-own-kernel)).
+
+\include device/potrf_own_kernel.cc
+
 ### LU solve for any n: getrs_any_n.cc {#device-guide-example-getrs}
 
-`getrf` then `getrs` in one kernel, with off-diagonal pivots.
+`getrf` then `getrs` in one kernel, with off-diagonal pivots, on 256- and 64-item work-groups:
+the tier `Blocked<32, l3::cfg::ForWidth<T, kW>>` sets the width
+([work-group width](#device-guide-tiers)).
 
 \include device/getrs_any_n.cc
 
 ### Symmetric eigenproblem for any n: syev_any_n.cc {#device-guide-example-syev}
 
-`Cta<N>` runs one matrix per `SgpPartition<N>` (32 / N per work-group), `Blocked<32>` one per
-`WorkGroup<256>`.
+`Cta<N>` runs one matrix per `SgpPartition<N>` (32 / N per work-group),
+`Blocked<32, l3::cfg::ForWidth<T, kW>>` one per `WorkGroup<kW>`, here 256 and 64.
 
 \include device/syev_any_n.cc
 
@@ -497,6 +615,12 @@ Why each is missing: [migration status](../design/device-la.md#device-la-migrati
 ## Known limitations {#device-guide-known-limitations}
 
 - The tier-free routines do not check for 32-wide sub-groups ([requirements](#device-guide-device-requirements)).
+- These Blocked tiers run at a fixed work-group size of 256 that an `Alg` does not change
+  ([work-group width](#device-guide-tiers)): `potrf`, `potrs`, `posv`, `potri` (and its `trtri`,
+  `lauum`), `sytrf`, `sytrs`, `sysv`, `sygst`, `sy2sb`, `gebrd`, `gesvd`, `ormbr`, `stedc`, `stebz`,
+  `stein`, `bdsqr` and `bdsdc`. The sparse Blocked tiers run at 128.
+- `getri`, `inv`, `geqrf`, `orgqr` and a standalone `ormqr` accept an `l3::cfg::ForWidth` preset,
+  but no test runs them at a width other than 256.
 - Some headers deviate from the conventions (the `gebrd` Cta tier takes the `nd_item`;
   `iluk_factorize` takes its options before `ws`; `stebz` returns `m` through an `int&`): the
   [open debts](../design/device-la.md#device-la-open-debts) list them all.

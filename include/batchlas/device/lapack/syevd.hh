@@ -94,7 +94,7 @@ template <JobType J, Uplo UL, int NB, class Alg, class Scalar> struct tier_info<
     static constexpr bool admits(int n) { return n >= 1; }
     static constexpr WorkspaceSize buffer_size(int n) {
         constexpr bool V = J == JobType::EigenVectors;
-        return detail::syev_blocked_plan<V, NB, Scalar, detail::syevd_step<V, real_t<Scalar>>>(n).plan.size();
+        return detail::syev_blocked_plan<V, NB, alg::Default, Scalar, detail::syevd_step<V, real_t<Scalar>>>(n).plan.size();
     }
 };
 /// @brief The tiers `with_tier` tries for `syevd`: `tier::Blocked<32>`.
@@ -139,8 +139,8 @@ BATCHLAS_DEVICE_INLINE int syevd(const Ex& ex, const MA& A, const WV& W, const W
     if (!live) return 0;
     const auto a = l3::global_of(A);
     if (a.m < 1 || a.n != a.m) return -2;
-    if constexpr (kVecs) return detail::syev_blocked_run<true, UL, Tr::nb>(ex, a, W, ws, detail::StedcStep<Re>{opts.max_sec_iter});
-    else return detail::syev_blocked_run<false, UL, Tr::nb>(ex, a, W, ws, detail::StedcValuesStep<Re>{opts.max_sec_iter});
+    if constexpr (kVecs) return detail::syev_blocked_run<true, UL, Tr::nb, alg::Default>(ex, a, W, ws, detail::StedcStep<Re>{opts.max_sec_iter});
+    else return detail::syev_blocked_run<false, UL, Tr::nb, alg::Default>(ex, a, W, ws, detail::StedcValuesStep<Re>{opts.max_sec_iter});
 }
 
 }  // namespace batchlas::device
