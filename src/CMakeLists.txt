@@ -239,7 +239,7 @@ function(batchlas_configure_component target)
             # The include root itself is therefore what we export.
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
-    target_compile_features(${target} PUBLIC cxx_std_20)
+    target_compile_features(${target} PRIVATE cxx_std_20)
     target_link_libraries(${target}
         PRIVATE
             batchlas_build_options
@@ -525,7 +525,8 @@ if(NOT BATCHLAS_MONOLITHIC_LIBRARY)
             # with INCLUDES DESTINATION in cmake/BatchLASPackaging.cmake.
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
-    target_compile_features(batchlas INTERFACE cxx_std_20)
+    # No compile feature: a consumer that sets -std by hand got CMake's -std=gnu++20 too, which acpp
+    # rejects. BatchLASConfig.cmake refuses a CMAKE_CXX_STANDARD below 20 instead.
     target_link_libraries(batchlas
         INTERFACE
             batchlas_sycl_options

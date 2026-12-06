@@ -5,10 +5,10 @@
 `batchlas::device` is BLAS levels 1 to 3, the LAPACK routines BatchLAS ships and sparse products,
 callable from inside your own SYCL kernel on one matrix per executor (a work-item, a sub-group or
 part of one, or a work-group). This guide covers the launch frame, the conventions every routine
-follows, executors, tiers, workspace, info values, the scalar types, what the device must provide,
-and per family what exists, with the compiled examples. The members are in @ref api_device; every
-signature, by group and header, with its brief, is on @ref design_device_la_api. The design
-rationale is @ref design_device_la.
+follows, executors, tiers, workspace, calling a routine from your own kernel, info values, the
+scalar types, what the device must provide, and per family what exists, with the compiled
+examples. The members are in @ref api_device; every signature, by group and header, with its
+brief, is on @ref design_device_la_api. The design rationale is @ref design_device_la.
 
 ## What the device API is {#device-guide-what-it-is}
 
@@ -225,6 +225,7 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
 | `Workspace` | the matrix's slice: a decorated local pointer `local` and a global pointer `global` |
 | `Plan` | a constexpr bump allocator over the two spaces; the free functions `carve_local` / `carve_global` turn its slots into pointers |
 | `global_slice(base, size, b)` | matrix b's global slice of one buffer of `size.global_bytes * batch` |
+| `workspace(local, global = nullptr)` | the `Workspace` of a slice of memory your own kernel owns ([Your own kernel](#device-guide-own-kernel)) |
 
 - Size with `device::buffer_size<routine::<op><modes...>, Tier, T>(extents...)`. It is the plan
   the routine carves its pointers with, so the size and the use cannot drift apart.
@@ -234,6 +235,64 @@ size, runs at a sub-group size the device has and, for a double `T`, finds fp64.
   memory (ormqr's V, T and the larfb work arrays; stedc's two n x n blocks).
 - The in-group level 3 has no routine tag: its stage is the first `l3::smem_bytes<Cfg>()` bytes of
   `ws.local`, and it needs no global part.
+
+## Your own kernel and arena {#device-guide-own-kernel}
+
+A kernel that already exists has its own `nd_range`, work-group size and local memory. It can
+call a routine without the `launch` frame. It then does the frame's three jobs itself: it
+builds the executor, picks the tier on the host, and hands the routine a workspace from its own
+arena. This is the kernel of `examples/device/potrf_own_kernel.cc` (the whole program is under
+[Worked examples](#device-guide-example-own-kernel)). It keeps nine floats of its own at the start
+of a `local_accessor` and gives potrf the rest:
+
+\snippet{trimleft} device/potrf_own_kernel.cc device-guide-own-kernel
+
+**The executor.** Build the tier's executor from your `nd_item`, and launch at the work-group and
+sub-group size it was compiled for. `tier_info<Routine, Tier, T>::executor` and `wg_size` name
+them; a `static_assert` against them in your kernel catches a mismatch at compile time. Some
+tiers take a wider work-group than `wg_size`: each routine's reference says which. potrf's `Cta`
+tiers run on any `WorkGroup<WG, 32>` with WG a multiple of 32, and its `Blocked` tier runs only on
+`WorkGroup<256, 32>`. Mark the kernel `BATCHLAS_REQD_SG_SIZE(32)`.
+
+**The arena and the 16-byte rule.** The routine's local slice is `buffer_size(...).local_bytes`
+long, and it must start on a 16-byte boundary. Its global slice is `global_bytes` long, and it
+also starts on a 16-byte boundary (`WorkspaceSize::align`).
+
+- A `sycl::local_accessor<std::byte>` is only byte-aligned. Declare the arena with a 16-byte
+  aligned element type: the example's `struct alignas(16) Chunk`, or `sycl::float4`.
+- Put your own data first and round its size up to a multiple of 16 before the routine's slice.
+  Or put the routine's slice first: `local_bytes` is already a multiple of 16. Several matrices
+  per work-group take slices `local_bytes` apart.
+- One `sycl::malloc_device` of `global_bytes * batch` bytes, cut by `global_slice(gws, sz, b)`,
+  keeps every global slice aligned. If you cut the global part out of a scratch buffer of your
+  own, round its start up to 16 bytes.
+- `with_tier` checks that the routine's slice fits the device's local memory, at the tier's own
+  work-group size. It counts neither your own bytes nor your work-group size, so compare the whole
+  arena with `device::local_mem_bytes(q.get_device(), wg)` (`tier.hh`) yourself, as the example
+  does. Not with the raw `info::device::local_mem_size`: `local_mem_bytes` subtracts the per-item
+  launch scratch some backends need and is the capacity every library check uses.
+
+**From pointers to a Workspace.** `device::workspace(local, global)` (`workspace.hh`) turns the
+two pointers into the routine's `ws`. It casts `local`, a generic pointer such as
+`local_accessor::get_multi_ptr<decorated::no>().get()`, back to the local address space with
+`sycl::address_space_cast<access::address_space::local_space, access::decorated::yes>`, and stores
+`global` as it is. `Workspace::local` is a decorated local pointer, so the routine's accesses stay
+local loads and stores rather than generic ones. On an older BatchLAS without `workspace()`, build the `Workspace` from that cast yourself.
+A DPC++ build without `NDEBUG` asserts both alignments. AdaptiveCpp's CUDA device pass cannot link
+`assert`, so there the check is yours.
+
+**Choosing a tier when n is a run-time value.** A kernel compiles one tier. Do not branch on n
+inside the kernel to choose among several tiers: every branch is compiled into the kernel, with
+its registers and its compile time. Choose on the host instead:
+
+- Call `with_tier<Routine, T, List>` with a `List` of only the tiers your executor can run, as the
+  example does with `MyTiers`. Each listed tier is one instantiation of your kernel, and one of
+  them runs. A `Reg` tier needs a `Partition<N>` executor, which packs 32 / N matrices into one
+  sub-group, so it rarely fits a kernel written for one matrix per work-group.
+- If the kernel must be a single instantiation, take the routine's `Blocked` tier. It admits any
+  n, but it is the slowest tier for small n.
+- If n has a compile-time bound, `tier::upto<NMax>` names the first tier of the routine's list
+  that admits `NMax`.
 
 ## Info values and errors {#device-guide-info-and-errors}
 
@@ -315,7 +374,7 @@ Each family links its reference group, where every member has its contract. Tier
 `tier_info`, `tiers_t`, `resolve_tier_t`, `DeviceLimits`, `local_mem_bytes` (`tier.hh`);
 `local_workspace<Launch>`, `LocalWorkspace`, `buffer_size<Routine, Tier, T>`, `MatrixSlot` / `matrix_slot`
 (`launch.hh`); `WorkspaceSize`, `Workspace`, `Plan`, `carve_local`, `carve_global`,
-`sub_workspace`, `global_slice` (`workspace.hh`).
+`sub_workspace`, `global_slice`, `workspace` (`workspace.hh`).
 
 ### Executors {#device-guide-family-exec}
 
@@ -488,6 +547,13 @@ reads is 0.
 `Reg<8>` launch.
 
 \include device/potrf_any_n.cc
+
+### Cholesky in your own kernel: potrf_own_kernel.cc {#device-guide-example-own-kernel}
+
+No `launch` frame: a `WorkGroup<256>` kernel with its own `local_accessor` arena, its tier picked
+from three that 256 items can drive ([Your own kernel and arena](#device-guide-own-kernel)).
+
+\include device/potrf_own_kernel.cc
 
 ### LU solve for any n: getrs_any_n.cc {#device-guide-example-getrs}
 

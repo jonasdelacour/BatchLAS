@@ -28,8 +28,8 @@
 //      output, or you read whatever was in the buffer beforehand. A fresh
 //      Matrix is uninitialised, so that is a silent wrong answer, not a crash.
 //
-// See README.md next to this file for the build recipe; the compiler choice and
-// LD_LIBRARY_PATH are load-bearing too.
+// See README.md next to this file for the build recipe; the compiler choice is load-bearing,
+// and so is LD_LIBRARY_PATH under DPC++ (AdaptiveCpp needs none).
 
 // <batchlas.hh> is the umbrella header; individual headers are reachable as
 // <batchlas/...>. Both spellings work.
@@ -95,18 +95,18 @@ int main() try {
         }
     }
 
-    // Fully qualified on purpose. Queue and Device are in namespace batchlas
-    // like everything else; the compatibility shim in the util headers would
-    // also let this be spelled bare, but a consumer that defines
-    // BATCHLAS_NO_GLOBAL_NAMES gets no such help -- and consumer_test.sh builds
-    // this file both ways precisely to keep that promise honest.
+    // Fully qualified: Queue and Device are in namespace batchlas like
+    // everything else, and nothing is at global scope unless the consumer
+    // defines BATCHLAS_GLOBAL_NAMES. consumer_test.sh builds this file both
+    // ways to keep that promise honest.
     batchlas::Queue ctx(batchlas::Device::default_device());
     std::printf("backend = %d\n", static_cast<int>(ctx.backend()));
 
     // C := alpha * A * B  (+ beta * C, beta = 0). Option-struct spelling; the
     // scalar type is fixed by A, so the designated initialiser needs no cast
-    // beyond matching float.
-    batchlas::gemm(ctx, a, b, c, {.alpha = kAlpha});
+    // beyond matching float. Every call returns a [[nodiscard]] Event; on this
+    // in-order Queue ctx.wait() covers it, so it is dropped on purpose.
+    (void)batchlas::gemm(ctx, a, b, c, {.alpha = kAlpha});
     ctx.wait();  // REQUIRED before reading c; without it you read the zeros above
 
     double max_err = 0.0;

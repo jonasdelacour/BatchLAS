@@ -183,10 +183,10 @@ Span(T&) -> Span<T>;
 
 }  // namespace batchlas
 
-// Transitional shim: Span and is_std_array used to live at global scope. Define
-// BATCHLAS_NO_GLOBAL_NAMES to drop these; CTAD still works because the deduction
-// guides are found in Span's own namespace.
-#ifndef BATCHLAS_NO_GLOBAL_NAMES
+// Opt-in shim: Span and is_std_array used to live at global scope. Define
+// BATCHLAS_GLOBAL_NAMES to get them back (BATCHLAS_NO_GLOBAL_NAMES still wins); CTAD
+// works either way because the deduction guides are found in Span's own namespace.
+#if defined(BATCHLAS_GLOBAL_NAMES) && !defined(BATCHLAS_NO_GLOBAL_NAMES)
 using batchlas::Span;
 using batchlas::is_std_array;
 #endif

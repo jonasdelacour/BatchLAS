@@ -74,8 +74,10 @@ PTX `asm` are `#if`-guarded in `sg_partition/` and `src/ops/gemm/kernels/`. Ever
 acpp's ahead-of-time CUDA flow: a host pass plus an NVPTX device pass by acpp's clang (LLVM 20), no JIT.
 
 - **Toolkit.** Clang 20 rejects CUDA 13 headers: the flow needs CUDA 12.x (`BATCHLAS_ACPP_CUDA_PATH`,
-  configure fails on 13.x), whose vendor libraries are linked. The flags go into
-  `BatchLAS_SYCL_COMPILE_OPTIONS`. Configure ignores a `$CUDACXX` outside the chosen toolkit, seeds
+  configure fails on 13.x), whose vendor libraries are linked. `--acpp-cuda-path` stays in
+  BatchLAS's own TUs (with `--acpp-no-warn-legacy-flows` when the driver knows it);
+  `BatchLAS_SYCL_COMPILE_OPTIONS` and `batchlas.pc` name no toolkit path, so a consumer's acpp
+  picks its own toolkit. Configure ignores a `$CUDACXX` outside the chosen toolkit, seeds
   `CUDAToolkit_ROOT` from acpp's `default-cuda-path`, and fails when FindCUDAToolkit's toolkit is not
   the one acpp compiles against (stale cache in an old tree).
 - **No GPU at configure:** an explicit `cuda:sm_XX` builds the CUDA backend from `librt-backend-cuda`.

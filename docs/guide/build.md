@@ -30,6 +30,7 @@ tested by hand, or untested.
 | Second GPU box | same toolchain | RTX PRO 6000, `sm_120` | Built and tested; `sm_120` tables measured here |
 | AdaptiveCpp generic | AdaptiveCpp 25.10.0, LLVM 20, SSCP, CUDA 13.2 | RTX PRO 6000, `sm_120` | Experimental: built and tested; ledger `tests/known-failures-acpp.txt` |
 | AdaptiveCpp multipass CUDA | AdaptiveCpp `develop` (25.10.0+), `BATCHLAS_ACPP_TARGETS=cuda:sm_89`, CUDA 12.8 | RTX 4090, `sm_89` | Experimental: built and tested; ledger `tests/known-failures-acpp-cuda.txt` ([multipass CUDA](../design/sycl-implementations.md#sycl-impl-cuda-aot)) |
+| AdaptiveCpp multipass CUDA, LLVM 21 | AdaptiveCpp `develop` (25.10.0+) on LLVM 21, `cuda:sm_89`, CUDA 12.9 | RTX 4090, `sm_89` | Vendor-free install, `examples/consumer` (CMake and pkg-config, `-std=c++23`) and the header-only device examples built and run; test suite not run |
 | Apple GPU | AdaptiveCpp + local patches, Homebrew `llvm@21`, macOS 27 | M5 Max, Metal | float and complex<float> on the GPU ([below](#macos-apple-gpu-through-adaptivecpp-metal)) |
 | CPU only | oneAPI `icpx` 2025.x | none | Builds; no NVIDIA support |
 | AMD / ROCm | — | — | Unsupported (code paths only): no build or CI job compiles them, nothing runs them |
@@ -148,6 +149,27 @@ Configure needs only the compiler (`-DCMAKE_CXX_COMPILER=<dpcpp>/bin/clang++`, `
 - A self-built `intel/llvm --cuda` has no CPU adapter: outside oneAPI the tree is GPU-only
   (`No SYCL CPU device detected`).
 
+### AdaptiveCpp multipass CUDA by hand {#guide_build_acpp_multipass}
+
+No preset covers `--acpp-targets=cuda:sm_XX` (the `acpp` preset is `generic` and names one machine's
+install). The vendor-free library for an RTX 4090, installed stripped:
+
+```bash
+cmake -S . -B build-acpp-cuda -G Ninja \
+  -DCMAKE_CXX_COMPILER=/opt/adaptivecpp/bin/acpp -DBATCHLAS_SYCL_IMPL=ACPP \
+  -DBATCHLAS_ACPP_TARGETS=cuda:sm_89 -DBATCHLAS_ACPP_CUDA_PATH=/usr/local/cuda-12.9 \
+  -DBATCHLAS_ENABLE_VENDOR_BLAS=OFF -DCMAKE_BUILD_TYPE=Release \
+  -DBATCHLAS_BUILD_TESTS=OFF -DBATCHLAS_BUILD_BENCHMARKS=OFF
+cmake --build build-acpp-cuda --target batchlas_components -j8
+cmake --install build-acpp-cuda --prefix <prefix> --strip
+```
+
+- `BATCHLAS_ACPP_CUDA_PATH` must be a CUDA 12.x toolkit (13.x is a configure error); empty takes
+  acpp's `default-cuda-path`. Configure prints `AdaptiveCpp multipass CUDA sm_89: toolkit ...`;
+  a line `Using AdaptiveCpp targets: generic` instead means the target did not take.
+- The toolkit path stays in BatchLAS's own build. Consumers configure with the same `acpp` and
+  `-DCMAKE_PREFIX_PATH=<prefix>`; their acpp picks its own toolkit.
+
 ## macOS: Apple GPU through AdaptiveCpp Metal
 
 Kernels compile to generic SSCP IR and are JIT-translated to Metal at first launch (design and
@@ -231,6 +253,9 @@ Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](
 
 - **The install is AOT-pinned to the GPU it was built for.** On another generation it fails with
   `No kernel named ... was found`; rebuild with `-DBATCHLAS_NVIDIA_ARCH=sm_XX`.
+- **`cmake --install --strip` strips the installed libraries** (a `RelWithDebInfo` install loses its
+  debug info). A `Release` one carries none, so little changes: the vendor-free acpp `cuda:sm_89`
+  install is 376-420 MB stripped (monolithic or per-component) (about as much host code as embedded device images).
 - **`cmake --install` never removes files.** A leftover `blas/`, `util/` or `internal/` in
   `<prefix>/include` shadows current headers; under a shared prefix those names may belong to
   another package.

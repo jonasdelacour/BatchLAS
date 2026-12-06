@@ -336,7 +336,7 @@ TEST(TuneHash, EditingOneFamilyFileChangesOnlyThatFamily) {
 TEST(TuneHash, OpLevelHashUnchangedByFamilyPrefixes) {
     const std::string repo = BATCHLAS_TUNE_SOURCE_DIR;
     const std::map<std::string, std::string> pinned{
-        {"gemm", "98c5a2a7"}, {"potrf", "14a90b1f"}, {"posv", "ccf47a11"}, {"trsm", "4be59c57"}};
+        {"gemm", "de13c3f6"}, {"potrf", "14a90b1f"}, {"posv", "ccf47a11"}, {"trsm", "a63761aa"}};
     for (const auto& [op, want] : pinned) {
         const KernelBlock b = parse_kernel_block(read_file(fs::path(repo) / "tools/tune" / (op + "_spec.cc")));
         EXPECT_EQ(kernel_hash(repo, b.all), want) << op;

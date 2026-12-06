@@ -37,10 +37,13 @@ cmake -S examples/consumer -B build-consumer \
   implementation). This example applies them (`BATCHLAS_CONSUMER_USE_SYCL_FLAGS`, on by default).
   The exported package does not force SYCL flags onto consumer translation units.
 - BatchLAS's public templates carry C++20 `requires` clauses. Clang mangles the constraint into the
-  symbol name; GCC 11 and Clang 15 and older do not. Headers compile under `g++`, then the link fails
-  with `undefined reference to batchlas::Matrix<float, ...>::Matrix<float, ...>(int, int, int, int, int)`,
-  for a symbol that `nm` shows as present. There is no partial adoption: the consuming project
-  must use this compiler.
+  symbol name and GCC does not. Headers compile under `g++` (checked with GCC 15.2), then the link
+  fails with `undefined reference to batchlas::Matrix<float, ...>::Matrix<float, ...>(int, int, int, int, int)`,
+  for a symbol that `nm` shows as present. A host-only translation unit, one that writes no
+  kernels, may use a plain Clang instead: `clang++-20` and `clang++-21` built, linked and ran this
+  example against a DPC++ build and an AdaptiveCpp install, with the SYCL implementation's headers
+  on the include path and its runtime on the link line. A translation unit that writes kernels
+  needs the SYCL compiler.
 
 `find_package(BatchLAS CONFIG REQUIRED)` succeeds under the wrong compiler, so the failure appears
 later, in code that does not mention BatchLAS.
@@ -53,17 +56,21 @@ Pointers passed to a `MatrixView` must be device-accessible (USM); a host pointe
 `batchlas::invalid_argument` on a GPU but passes on a CPU device, so test on the device you ship
 on. The owning `Matrix` allocates USM shared memory, so host-side fills are fine.
 
-**3. `LD_LIBRARY_PATH` must cover the SYCL runtime.**
+**3. DPC++: `LD_LIBRARY_PATH` must cover the SYCL runtime.**
 
 ```bash
 LD_LIBRARY_PATH=/opt/dpcpp-cuda/lib:"$HOME/inst/lib" ./build-consumer/hello_batched_gemm
 ```
 
-The executable links the SYCL runtime itself (`libsycl.so.9` for DPC++, `libacpp-rt.so` for
-AdaptiveCpp) and has no RUNPATH that finds it; the RUNPATH a DPC++ install of BatchLAS records for
-its own libraries is not inherited. Add the compiler's runtime directory
-(`<dir of the compiler>/../lib`, the same layout for both). CMake gives the executable an RPATH
-for the BatchLAS libraries it links. Adding `<prefix>/lib` is harmless if the package is relocated.
+A DPC++ executable links `libsycl.so.9` and has no RUNPATH that finds it; the RUNPATH a DPC++
+install of BatchLAS records for its own libraries is not inherited, and the runtime loads its
+device adapters from the same directory. Add the compiler's runtime directory
+(`<dir of the compiler>/../lib`). CMake gives the executable an RPATH for the BatchLAS libraries
+it links. Adding `<prefix>/lib` is harmless if the package is relocated.
+
+AdaptiveCpp needs nothing: `acpp` writes its own `lib` directory and the CUDA toolkit's `lib64`
+into the executable's RUNPATH, so the example runs with `LD_LIBRARY_PATH` unset (checked with
+`--acpp-targets=cuda:sm_89`).
 
 ## Layout contract
 

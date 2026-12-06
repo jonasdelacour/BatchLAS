@@ -221,9 +221,9 @@ inline size_t workspace_bytes(Fn&& layout) {
 
 }  // namespace batchlas
 
-// Transitional global-scope shim; define BATCHLAS_NO_GLOBAL_NAMES to switch it off.
-// workspace_bytes MUST be shimmed: its only argument is a lambda, so ADL cannot find it.
-#ifndef BATCHLAS_NO_GLOBAL_NAMES
+// Opt-in global-scope shim (BATCHLAS_GLOBAL_NAMES); BATCHLAS_NO_GLOBAL_NAMES still wins.
+// workspace_bytes needs it there: its only argument is a lambda, so ADL cannot find it.
+#if defined(BATCHLAS_GLOBAL_NAMES) && !defined(BATCHLAS_NO_GLOBAL_NAMES)
 using batchlas::BumpAllocator;
 using batchlas::workspace_bytes;
 #endif

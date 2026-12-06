@@ -414,6 +414,9 @@ struct BATCHLAS_API Queue{
     /// AdaptiveCpp has no queue-wide barrier: on an out-of-order queue, later work submitted
     /// through this Queue depends on the event instead, and work on sycl_queue() is not ordered.
     /// @param[in] event  the Event later work waits for; not modified
+    void enqueue(const Event& event);
+    /// @brief As enqueue(const Event&); kept so a non-const Event does not pick the range overload.
+    /// @param[in] event  the Event later work waits for; not modified
     void enqueue(Event& event);
     /// @brief An Event that completes after everything enqueued on this Queue so far.
     /// @return the Event
@@ -551,8 +554,8 @@ auto on_in_order_queue(Queue& q, F&& f) {
 
 }  // namespace batchlas
 
-// Transitional global-scope shim; define BATCHLAS_NO_GLOBAL_NAMES to switch it off.
-#ifndef BATCHLAS_NO_GLOBAL_NAMES
+// Opt-in global-scope shim (BATCHLAS_GLOBAL_NAMES); BATCHLAS_NO_GLOBAL_NAMES still wins.
+#if defined(BATCHLAS_GLOBAL_NAMES) && !defined(BATCHLAS_NO_GLOBAL_NAMES)
 using batchlas::Device;
 using batchlas::DeviceProperty;
 using batchlas::DeviceType;
