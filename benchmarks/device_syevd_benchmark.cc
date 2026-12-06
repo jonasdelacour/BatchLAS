@@ -104,7 +104,7 @@ template <int Arm, class T>
 BATCHLAS_DEVICE_INLINE void stages(const dv::WorkGroup<256, 32>& ex, const dv::l3::Global<T>& a, dv::real_t<T>* W, const dv::Workspace& ws, T* dout,
                                    T* eout) {
     const int n = a.m, nm1 = n - 1, lda = a.ld;
-    const dv::detail::syev_blocked_plan<true, 32, T> plan(n);
+    const dv::detail::syev_blocked_plan<true, 32, dv::alg::Default, T> plan(n);
     T* const dp = dv::carve_global(ws, plan.d);
     T* const ep = dv::carve_global(ws, plan.e);
     T* const tp = dv::carve_global(ws, plan.tau);
@@ -207,9 +207,9 @@ template <int Mode, class T> sycl::event launch_driver(sycl::queue sq, T* a, int
             const auto ws = L::workspace(it, slm, gws, sz);
             const dv::l3::Global<T> g{a + s.b * stride, ld, n, n};
             if constexpr (Mode == 0) {
-                (void)dv::detail::syev_blocked_run<true, Uplo::Lower, 32>(ex, g, dv::vec(w + long(s.b) * n, n), ws, IdentityStep<Re>{});
+                (void)dv::detail::syev_blocked_run<true, Uplo::Lower, 32, dv::alg::Default>(ex, g, dv::vec(w + long(s.b) * n, n), ws, IdentityStep<Re>{});
             } else {
-                const dv::detail::syev_blocked_plan<true, 32, T, dv::detail::StedcStep<Re>> plan(n);
+                const dv::detail::syev_blocked_plan<true, 32, dv::alg::Default, T, dv::detail::StedcStep<Re>> plan(n);
                 const T* const sp = dv::carve_global(ws, plan.s);
                 const Re* const zrp = dv::carve_global(ws, plan.zr);
                 const auto z = dv::mat(dv::carve_global(ws, plan.z), n, n, n);
