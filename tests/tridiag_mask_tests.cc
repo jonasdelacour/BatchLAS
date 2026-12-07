@@ -27,18 +27,7 @@ namespace {
 
 namespace mc = masked_contract;
 
-template <typename Real>
-struct Strided {
-    UnifiedVector<Real> store;
-    int n, batch, stride;
-    Strided(int n_, int batch_, int pad) : store(std::size_t(std::max(1, n_ + pad)) * batch_), n(n_), batch(batch_), stride(n_ + pad) {}
-    VectorView<Real> view() const { return VectorView<Real>(store.data(), n, batch, 1, stride); }
-    mc::Output output(std::string name) const {
-        return {std::move(name), reinterpret_cast<const std::byte*>(store.data()), sizeof(Real) * std::size_t(n),
-                sizeof(Real) * std::size_t(stride)};
-    }
-    Real& at(int i, int b) { return store[std::size_t(b) * stride + i]; }
-};
+using mc::Strided;
 
 // Graded diagonal, distinct per item unless `identical`, every off-diagonal nonzero.
 template <typename Real>

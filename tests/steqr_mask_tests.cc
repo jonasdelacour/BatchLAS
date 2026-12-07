@@ -45,18 +45,7 @@ std::string label(const Shape& s) {
            (s.d_only ? " d-only" : "");
 }
 
-// A padded strided vector: n values per item at inc 1, `pad` slots apart beyond n.
-template <typename Real>
-struct Strided {
-    UnifiedVector<Real> store;
-    int n, batch, stride;
-    Strided(int n_, int batch_, int pad) : store(std::size_t(std::max(1, n_ + pad)) * batch_), n(n_), batch(batch_), stride(n_ + pad) {}
-    VectorView<Real> view() const { return VectorView<Real>(store.data(), n, batch, 1, stride); }
-    mc::Output output(std::string name) const {
-        return {std::move(name), reinterpret_cast<const std::byte*>(store.data()), sizeof(Real) * std::size_t(n),
-                sizeof(Real) * std::size_t(stride)};
-    }
-};
+using mc::Strided;
 
 template <typename Real, Backend B>
 struct Problem {

@@ -4,6 +4,7 @@
 // family. An inactive item's outputs are bit-for-bit untouched; an active item equals the unmasked
 // whole-batch call on the same pin. The mask is device-only (sycl::malloc_device, written by a
 // kernel), so a host read faults on a GPU. evidence: docs/design/masked-batches.md#masked-batches-tests
+#include <batchlas/blas/matrix.hh>
 #include <batchlas/error.hh>
 #include <batchlas/util/env.hh>
 #include <batchlas/util/sycl-span.hh>
@@ -48,6 +49,20 @@ struct Output {
         const std::size_t b = per_item * sizeof(T);
         return {std::move(name), reinterpret_cast<const std::byte*>(s.data()), b, b};
     }
+};
+
+// A padded strided vector: n values per item at inc 1, `pad` slots apart beyond n.
+template <typename Real>
+struct Strided {
+    batchlas::UnifiedVector<Real> store;
+    int n, batch, stride;
+    Strided(int n_, int batch_, int pad) : store(std::size_t(std::max(1, n_ + pad)) * batch_), n(n_), batch(batch_), stride(n_ + pad) {}
+    batchlas::VectorView<Real> view() const { return batchlas::VectorView<Real>(store.data(), n, batch, 1, stride); }
+    Output output(std::string name) const {
+        return {std::move(name), reinterpret_cast<const std::byte*>(store.data()), sizeof(Real) * std::size_t(n),
+                sizeof(Real) * std::size_t(stride)};
+    }
+    Real& at(int i, int b) { return store[std::size_t(b) * stride + i]; }
 };
 
 /// A mask pattern; `bytes` empty is the unmasked call. `chunk_items` > 0 runs it (and its
