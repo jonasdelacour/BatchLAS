@@ -27,22 +27,6 @@ template <typename Real> struct SteqrLegacyRotationKernel {};
 }  // namespace
 
 template <typename Real>
-struct SteqrImplScratch {
-    Span<int32_t> scan;
-    VectorView<std::array<int32_t, 2>> temp_deflation_indices;
-};
-
-// Single description of the per-pass scratch steqr_impl carves off the pool it
-// is handed; see workspace_bytes() in util/mempool.hh.
-template <typename Real>
-SteqrImplScratch<Real> steqr_impl_layout(Queue& ctx, BumpAllocator& pool, int64_t n, int64_t batch_size) {
-    auto scan = pool.allocate<int32_t>(ctx, batch_size);
-    auto tdi = pool.allocate<std::array<int32_t, 2>>(
-        ctx, VectorView<std::array<int32_t, 2>>::required_span_length(n / 2, 1, n / 2, batch_size));
-    return {scan, VectorView<std::array<int32_t, 2>>(tdi, n / 2, batch_size, 1, n / 2)};
-}
-
-template <typename Real>
 Event steqr_impl(Queue& ctx,
                     const VectorView<Real>& d, // Diagonal elements
                     const VectorView<Real>& e, // Off-diagonal elements
@@ -61,9 +45,7 @@ Event steqr_impl(Queue& ctx,
     auto batch_size = d.batch_size();
     bool store_givens = jobz == JobType::EigenVectors;
     auto ncus = ctx.device().get_property(DeviceProperty::MAX_COMPUTE_UNITS);
-    auto scratch = steqr_impl_layout<Real>(ctx, allocator, n, batch_size);
-    auto scan_view = scratch.scan;
-    auto temp_deflation_indices = scratch.temp_deflation_indices;
+    auto [scan_view, temp_deflation_indices] = steqr_pass_layout(ctx, allocator, n, batch_size);
 
     {
         BATCHLAS_KERNEL_TRACE_SCOPE("steqr:deflation_ranges");
@@ -267,7 +249,7 @@ SteqrLegacyWorkspace<Real> steqr_legacy_layout(Queue& ctx,
     auto deflation_indices = pool.allocate<std::array<int32_t, 3>>(ctx, batch_size * max_subproblems);
     auto sweep_counts = want_vectors ? pool.allocate<int32_t>(ctx, batch_size * max_subproblems) : Span<int32_t>();
 
-    const size_t pass_scratch = workspace_bytes([&](BumpAllocator& p) { return steqr_impl_layout<Real>(ctx, p, n, batch_size); });
+    const size_t pass_scratch = workspace_bytes([&](BumpAllocator& p) { return steqr_pass_layout(ctx, p, n, batch_size); });
     const size_t sort_scratch = params.sort ? sort_buffer_size<Real>(ctx, eigenvalues.data(), eigvects, jobz) : 0;
     auto scratch = pool.allocate<std::byte>(ctx, std::max(pass_scratch, sort_scratch));
 

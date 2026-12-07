@@ -2,12 +2,25 @@
 #pragma once
 
 #include <batchlas/blas/extensions.hh>
+#include <batchlas/util/mempool.hh>
 
 #include <src/math-helpers.hh>
 
 #include <array>
+#include <cstdint>
+#include <utility>
 
 namespace batchlas {
+
+// The per-pass scratch steqr_impl (steqr_legacy.cc) and steqr_wg_impl (steqr_wg.cc) carve off the
+// pool they are handed; their layout functions size it through workspace_bytes.
+inline std::pair<Span<int32_t>, VectorView<std::array<int32_t, 2>>> steqr_pass_layout(Queue& ctx, BumpAllocator& pool,
+                                                                                       int64_t n, int64_t batch_size) {
+    auto scan = pool.allocate<int32_t>(ctx, batch_size);
+    auto tdi = pool.allocate<std::array<int32_t, 2>>(
+        ctx, VectorView<std::array<int32_t, 2>>::required_span_length(n / 2, 1, n / 2, batch_size));
+    return {scan, VectorView<std::array<int32_t, 2>>(tdi, n / 2, batch_size, 1, n / 2)};
+}
 
 template <Backend B, typename Real>
 Event steqr_legacy(Queue& ctx,
