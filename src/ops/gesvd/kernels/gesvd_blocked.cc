@@ -53,6 +53,7 @@ inline bool gesvd_use_blocked_gebrd(int32_t n, GesvdNativeMode mode) {
 
 using ops::gesvd::GesvdBidiagSolver;
 using ops::gesvd::gesvd_bidiag_solver;
+using ops::gesvd::validate_gesvd_dims;
 
 // True when the bidiagonal problem is solved DIRECTLY (bdsdc or bdsqr) rather
 // than through the tridiagonal of B^T B, in both modes: the normal equations form
@@ -110,50 +111,6 @@ struct GesvdStageProfiler {
                      ms);
     }
 };
-
-template <typename Scalar>
-void validate_gesvd_dims(const MatrixView<Scalar, MatrixFormat::Dense>& a,
-                         Span<typename base_type<Scalar>::type> singular_values,
-                         const MatrixView<Scalar, MatrixFormat::Dense>& u,
-                         const MatrixView<Scalar, MatrixFormat::Dense>& vh,
-                         SvdVectors jobu,
-                         SvdVectors jobvh,
-                         const char* where) {
-    if (a.batch_size() < 1 || a.rows() < 1 || a.cols() < 1) {
-        throw batchlas::invalid_argument(std::string(where) + ": invalid matrix dimensions or batch size");
-    }
-
-    const int64_t m = a.rows();
-    const int64_t n = a.cols();
-    const int64_t k = std::min(m, n);
-    const int64_t batch = a.batch_size();
-    const std::size_t need_s = static_cast<std::size_t>(k) * static_cast<std::size_t>(batch);
-    if (singular_values.size() < need_s) {
-        throw batchlas::invalid_argument(std::string(where) + ": singular_values span too small");
-    }
-
-    // Guard on "computed at all" and take the expected extent from the job, so
-    // Thin is validated against m x k / k x n. Testing `== All` would let a
-    // Thin request through unvalidated with a wrongly-sized output view.
-    jobu = canonical_jobu(jobu, m, k);
-    jobvh = canonical_jobvh(jobvh, n, k);
-    if (jobu != SvdVectors::None) {
-        const int64_t want_cols = svd_u_cols(jobu, m, k);
-        if (u.rows() != m || u.cols() != want_cols || u.batch_size() != batch) {
-            throw batchlas::invalid_argument(std::string(where) + ": U must be (" +
-                                        std::to_string(m) + " x " + std::to_string(want_cols) +
-                                        ") with matching batch size");
-        }
-    }
-    if (jobvh != SvdVectors::None) {
-        const int64_t want_rows = svd_vh_rows(jobvh, n, k);
-        if (vh.rows() != want_rows || vh.cols() != n || vh.batch_size() != batch) {
-            throw batchlas::invalid_argument(std::string(where) + ": Vh must be (" +
-                                        std::to_string(want_rows) + " x " + std::to_string(n) +
-                                        ") with matching batch size");
-        }
-    }
-}
 
 template <typename Real>
 SteqrParams<Real> gesvd_cta_steqr_params() {
