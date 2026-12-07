@@ -30,15 +30,13 @@
 
 namespace batchlas {
 
-// Kernel name tag: outside the anonymous namespace so it does not depend on
-// internal-linkage entities.
+// Kernel name tag: outside the anonymous namespace so it does not depend on internal-linkage entities.
 template <typename Scalar, size_t P, size_t C, bool ComputeV>
 class GesvdjCTAKernel;
 
-// One-sided (Hestenes) Jacobi SVD. One SubGroupPartition<P> owns one problem;
-// A and (optionally) V stay in local memory for the whole solve, one launch.
-// sigma is a column norm of the rotated A, never sqrt(lambda) of B^T B, which
-// is what keeps relative accuracy (Demmel-Veselic; LAWN 169/170).
+// One-sided (Hestenes) Jacobi SVD. One SubGroupPartition<P> owns one problem; A and (optionally) V stay in local
+// memory for the whole solve, one launch. sigma is a column norm of the rotated A, never sqrt(lambda) of B^T B,
+// which is what keeps relative accuracy (Demmel-Veselic; LAWN 169/170).
 // evidence: docs/design/gesvd.md#gesvd-design-why-one-sided-jacobi
 // evidence: docs/design/gesvd.md#gesvdj_cta-the-lane-equals-row-mapping-decision
 
@@ -70,9 +68,8 @@ inline void gesvdj_cta_impl(Queue& ctx,
         const auto dev = ctx->get_device();
         const int32_t sg_size = 32;
 
-        // P = partition width (lanes), C = tile capacity; C > P means each lane
-        // owns kRPL = C/P rows. LD = C+1 is odd so the V^H writeback is
-        // bank-conflict-free.
+        // P = partition width (lanes), C = tile capacity; C > P means each lane owns kRPL = C/P rows. LD = C+1 is
+        // odd so the V^H writeback is bank-conflict-free.
         // evidence: docs/design/gesvd.md#gesvdj_cta-local-memory-budget-formula
         static_assert(C % P == 0, "tile capacity must be a whole number of partition widths");
         static_assert(C <= 64, "int16 pair packing p|(q<<8) overflows above C=127; 64 is the tested cap");
@@ -252,11 +249,10 @@ inline void gesvdj_cta_impl(Queue& ctx,
                 exact_norms();
                 group_barrier(ex.part);
 
-                // ---- Global rescale: ONE power-of-two factor, centred on the
-                // geometric mean. Per-column equilibration is not a factorisation
-                // of A. Only columns < P feed nmax/nmin (the C=64 rung's upper
-                // half does not); beta stays exact either way. Zero input: beta = 1;
-                // completion fills U, V is identity.
+                // ---- Global rescale: ONE power-of-two factor, centred on the geometric mean. Per-column
+                // equilibration is not a factorisation of A. Only columns < P feed nmax/nmin (the C=64 rung's upper
+                // half does not); beta stays exact either way. Zero input: beta = 1; completion fills U, V is
+                // identity.
                 // evidence: docs/design/gesvd.md#gesvdj_cta-global-power-of-two-scaling
                 const Real my_n2 = (lane < CC) ? nrm(lane) : Real(0);
                 const Real nmax = device::allreduce(ex, my_n2, device::reduce_op::FMax{});
@@ -282,9 +278,8 @@ inline void gesvdj_cta_impl(Queue& ctx,
                     group_barrier(ex.part);
                 }
 
-                // ---- Sweeps. Terminate only after TWO consecutive zero-rotation
-                // sweeps: in-sweep norms drift, and one clean sweep can be a
-                // drifted threshold skipping a live a_pq (silent wrong sigma).
+                // ---- Sweeps. Terminate only after TWO consecutive zero-rotation sweeps: in-sweep norms drift, and
+                // one clean sweep can be a drifted threshold skipping a live a_pq (silent wrong sigma).
                 // evidence: docs/design/gesvd.md#gesvdj_cta-sweep-convergence-and-extraction-rules
                 int32_t zero_sweeps = 0;
                 int32_t sweeps_used = 0;
@@ -352,9 +347,8 @@ BATCHLAS_UNROLL_FULL
                         }
                         active = jr.active;
 
-                        // Analytic norm recurrence (as ?GESVJ's SVA), even lanes
-                        // only. BOTH sides clamp at zero: a negative q side NaNs
-                        // the rank sort into an out-of-bounds LDS index.
+                        // Analytic norm recurrence (as ?GESVJ's SVA), even lanes only. BOTH sides clamp at zero: a
+                        // negative q side NaNs the rank sort into an out-of-bounds LDS index.
                         if (active && (lane % 2 == 0)) {
                             const auto n2 = device::detail::rotated_norms2(jr, app, aqq);
                             nrm(kpq.p) = n2.p;
@@ -395,9 +389,8 @@ BATCHLAS_UNROLL_FULL
                     }
                 }
 
-                // ---- Epilogue. sigma comes from A, ALWAYS: the incremental
-                // norms only choose rotations; reading sigma from them passes
-                // every test and reintroduces the normal-equations defect.
+                // ---- Epilogue. sigma comes from A, ALWAYS: the incremental norms only choose rotations; reading
+                // sigma from them passes every test and reintroduces the normal-equations defect.
                 exact_norms();
                 group_barrier(ex.part);
 
@@ -586,45 +579,6 @@ inline bool want_vectors_for_cap(SvdVectors jobu, SvdVectors jobvh) {
     return jobu != SvdVectors::None || jobvh != SvdVectors::None;
 }
 
-template <typename Scalar>
-void validate_gesvdj_dims(const MatrixView<Scalar, MatrixFormat::Dense>& a,
-                          Span<typename base_type<Scalar>::type> singular_values,
-                          const MatrixView<Scalar, MatrixFormat::Dense>& u,
-                          const MatrixView<Scalar, MatrixFormat::Dense>& vh,
-                          SvdVectors jobu,
-                          SvdVectors jobvh,
-                          const char* where) {
-    if (a.batch_size() < 1 || a.rows() < 1 || a.cols() < 1) {
-        throw batchlas::invalid_argument(std::string(where) + ": invalid matrix dimensions or batch size");
-    }
-    const int64_t m = a.rows();
-    const int64_t n = a.cols();
-    const int64_t k = std::min(m, n);
-    const int64_t batch = a.batch_size();
-    if (singular_values.size() < static_cast<std::size_t>(k) * static_cast<std::size_t>(batch)) {
-        throw batchlas::invalid_argument(std::string(where) + ": singular_values span too small");
-    }
-    // Guard on `!= None`, not `== All`, or Thin skips validation.
-    jobu = canonical_jobu(jobu, m, k);
-    jobvh = canonical_jobvh(jobvh, n, k);
-    if (jobu != SvdVectors::None) {
-        const int64_t want_cols = svd_u_cols(jobu, m, k);
-        if (u.rows() != m || u.cols() != want_cols || u.batch_size() != batch) {
-            throw batchlas::invalid_argument(std::string(where) + ": U must be (" +
-                                        std::to_string(m) + " x " + std::to_string(want_cols) +
-                                        ") with matching batch size");
-        }
-    }
-    if (jobvh != SvdVectors::None) {
-        const int64_t want_rows = svd_vh_rows(jobvh, n, k);
-        if (vh.rows() != want_rows || vh.cols() != n || vh.batch_size() != batch) {
-            throw batchlas::invalid_argument(std::string(where) + ": Vh must be (" +
-                                        std::to_string(want_rows) + " x " + std::to_string(n) +
-                                        ") with matching batch size");
-        }
-    }
-}
-
 }  // namespace
 
 template <Backend B, typename Scalar>
@@ -643,7 +597,7 @@ Event gesvdj_cta(Queue& ctx,
         ::batchlas::detail::mask_ptr(::batchlas::detail::call_mask("gesvdj_cta", a_in, u_out, vh_out));
     (void)ws;
 
-    validate_gesvdj_dims(a_in, singular_values, u_out, vh_out, jobu, jobvh, "gesvdj_cta");
+    ops::gesvd::validate_gesvd_dims(a_in, singular_values, u_out, vh_out, jobu, jobvh, "gesvdj_cta");
 
     const int32_t m = static_cast<int32_t>(a_in.rows());
     const int32_t n = static_cast<int32_t>(a_in.cols());
@@ -728,7 +682,7 @@ size_t gesvdj_cta_buffer_size(Queue& ctx,
                               SvdVectors jobvh,
                               GesvdjParams<Scalar> params) {
     (void)params;
-    validate_gesvdj_dims(a, singular_values, u_out, vh_out, jobu, jobvh, "gesvdj_cta_buffer_size");
+    ops::gesvd::validate_gesvd_dims(a, singular_values, u_out, vh_out, jobu, jobvh, "gesvdj_cta_buffer_size");
     if (std::max(a.rows(), a.cols()) > gesvdj_cta_max_dim<Scalar>(ctx, want_vectors_for_cap(jobu, jobvh))) {
         throw batchlas::invalid_argument(
             "gesvdj_cta_buffer_size: max(m, n) exceeds the supported cap for this scalar type");
