@@ -40,7 +40,6 @@ set(TEST_TARGETS
     device_core_scalar_tests
     device_core_tier_tests
     device_core_view_tests
-    device_easy_batch_tests
     device_easy_diagnose_tests
     device_easy_frame_tests
     device_easy_l3_launch_tests
@@ -322,7 +321,6 @@ set(BATCHLAS_TEST_LABELS_blas
     device_core_scalar_tests
     device_core_tier_tests
     device_core_view_tests
-    device_easy_batch_tests
     device_easy_diagnose_tests
     device_easy_frame_tests
     device_easy_l3_launch_tests

@@ -5,7 +5,6 @@
 // and a barrier between the routines copy R's reflectors into Q. Each launch gets its own global
 // workspace of batch * sz.global_bytes bytes, freed after its wait.
 // Exit 0 when every max |Q^T Q - I| and max |Q R - A| / max|A| is small, else 1.
-#include <batchlas/device/batch.hh>
 #include <batchlas/device/frame_lapack.hh>
 
 #include <cmath>
@@ -18,26 +17,27 @@ using namespace batchlas;
 using T = float;
 using device::routine::geqrf, device::routine::orgqr;
 using Set = device::launch_set<device::tier::Blocked<device::larfb_default_nb<T>()>, T, geqrf, orgqr>;
-using View = device::BatchMat<T, false>;
 
-int check(const std::vector<T>& ha, const std::vector<T>& hr, const std::vector<T>& hq, const View& a, const View& qv,
-          int m, int n, int batch) {
+int check(const std::vector<T>& ha, const std::vector<T>& hr, const std::vector<T>& hq, int lda, int ldq, int m, int n,
+          int batch) {
+    const long sa = long(lda) * n, sq = long(ldq) * n;
     double orth = 0, res = 0;
     for (int b = 0; b < batch; ++b) {
+        const T *A = &ha[b * sa], *R = &hr[b * sa], *Q = &hq[b * sq];
         double amax = 0;
         for (int j = 0; j < n; ++j)
-            for (int i = 0; i < m; ++i) amax = std::fmax(amax, std::fabs(ha[a.index(i, j, b)]));
+            for (int i = 0; i < m; ++i) amax = std::fmax(amax, std::fabs(A[j * lda + i]));
         for (int j = 0; j < n; ++j)
             for (int c = 0; c < n; ++c) {
                 double qtq = 0;
-                for (int i = 0; i < m; ++i) qtq += double(hq[qv.index(i, c, b)]) * double(hq[qv.index(i, j, b)]);
+                for (int i = 0; i < m; ++i) qtq += double(Q[c * ldq + i]) * double(Q[j * ldq + i]);
                 orth = std::fmax(orth, std::fabs(qtq - (c == j ? 1.0 : 0.0)));
             }
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < m; ++i) {  // R is the upper triangle geqrf left in A
                 double qr = 0;
-                for (int l = 0; l <= j; ++l) qr += double(hq[qv.index(i, l, b)]) * double(hr[a.index(l, j, b)]);
-                res = std::fmax(res, std::fabs(qr - double(ha[a.index(i, j, b)])) / amax);
+                for (int l = 0; l <= j; ++l) qr += double(Q[l * ldq + i]) * double(R[j * lda + l]);
+                res = std::fmax(res, std::fabs(qr - double(A[j * lda + i])) / amax);
             }
     }
     const double tol = 32 * m * double(std::numeric_limits<T>::epsilon());
@@ -49,16 +49,19 @@ int main() {
     sycl::queue q;
     const int batch = 33;
     int bad = 0;
-    for (auto [m, n] : {std::pair{40, 40}, std::pair{75, 40}, std::pair{120, 33}, std::pair{64, 64}}) {
-        const auto a = device::batch_mat(sycl::malloc_device<T>(std::size_t(m + 3) * n * batch, q), m, n, m + 3);
-        const auto qv = device::batch_mat(sycl::malloc_device<T>(std::size_t(m + 1) * n * batch, q), m, n, m + 1);
-        const auto t = device::batch_vec(sycl::malloc_device<T>(std::size_t(n) * batch, q), n);
-        std::vector<T> ha(std::size_t(a.stride) * batch, T(0));
+    for (const auto shape : {std::pair{40, 40}, std::pair{75, 40}, std::pair{120, 33}, std::pair{64, 64}}) {
+        const int m = shape.first, n = shape.second;  // plain ints: the kernel captures them
+        const int lda = m + 3, ldq = m + 1;           // padded leading dimensions
+        const long sa = long(lda) * n, sq = long(ldq) * n;
+        std::vector<T> ha(std::size_t(sa) * batch, T(0));
         for (int b = 0; b < batch; ++b)
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < m; ++i)
-                    ha[a.index(i, j, b)] = T(int((i * 7 + j * 13 + b * 5) % 23) - 11) / T(11) + (i == j ? T(3) : T(0));
-        q.copy(ha.data(), a.p, ha.size()).wait();
+                    ha[b * sa + j * lda + i] = T(int((i * 7 + j * 13 + b * 5) % 23) - 11) / T(11) + (i == j ? T(3) : T(0));
+        T* const a = sycl::malloc_device<T>(ha.size(), q);
+        T* const qm = sycl::malloc_device<T>(std::size_t(sq) * batch, q);
+        T* const tau = sycl::malloc_device<T>(std::size_t(n) * batch, q);
+        q.copy(ha.data(), a, ha.size()).wait();
 
         // [device-guide-middle-layer] begin
         const auto sz = Set::buffer_size(device::sized<geqrf>(m, n), device::sized<orgqr>(m, n));
@@ -69,21 +72,23 @@ int main() {
              h.parallel_for(Set::nd_range(batch),
                  [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {  // [=], never [&]
                  const auto k = device::frame<Set>(it, batch, slm, gws, sz);
-                 k.run(geqrf{}, a[k.b], t[k.b]);  // every item calls every routine, dead slots included
-                 device::lacpy(k.ex, a[k.b], qv[k.b]);
+                 const auto A = device::mat(a + k.b * sa, m, n, lda);
+                 const auto Q = device::mat(qm + k.b * sq, m, n, ldq);
+                 const auto t = device::vec(tau + k.b * n, n);
+                 k.run(geqrf{}, A, t);  // every item calls every routine, dead slots included
+                 device::lacpy(k.ex, A, Q);
                  k.ex.barrier(device::Mem::Global);
-                 k.run(orgqr{}, qv[k.b], t[k.b]);
+                 k.run(orgqr{}, Q, t);
              });
          }).wait_and_throw();
         if (gws) sycl::free(gws, q);  // only after the kernel completes
         // [device-guide-middle-layer] end
 
-        std::vector<T> hr(ha.size()), hq(std::size_t(qv.stride) * batch);
-        q.copy(a.p, hr.data(), hr.size()).wait();
-        q.copy(qv.p, hq.data(), hq.size()).wait();
-        for (void* ptr : {static_cast<void*>(a.p), static_cast<void*>(qv.p), static_cast<void*>(t.p)})
-            sycl::free(ptr, q);
-        bad += check(ha, hr, hq, a, qv, m, n, batch);
+        std::vector<T> hr(ha.size()), hq(std::size_t(sq) * batch);
+        q.copy(a, hr.data(), hr.size()).wait();
+        q.copy(qm, hq.data(), hq.size()).wait();
+        for (void* ptr : {static_cast<void*>(a), static_cast<void*>(qm), static_cast<void*>(tau)}) sycl::free(ptr, q);
+        bad += check(ha, hr, hq, lda, ldq, m, n, batch);
     }
     std::printf("easy_frame_reuse: one launch_set type served every shape\n");
     return bad == 0 ? 0 : 1;

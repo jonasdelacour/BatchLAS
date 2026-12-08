@@ -123,8 +123,7 @@ says which rule its routines follow, and each routine lists its values under "Re
   includes it.
 - `#include <batchlas/device/frame_lapack.hh>` (or `frame_sparse.hh`): the short launch frame
   inside your own kernel, `frame`, `Frame` and `launch_set`, for the LAPACK (or
-  sparse) routines; `batch.hh` and `sparse_batch.hh`: batch views over memory you own;
-  `diagnose.hh`: host diagnostics;
+  sparse) routines; `diagnose.hh`: host diagnostics;
   `level3/launch.hh`: `l3::launch`. Neither umbrella includes them.
 
 @par What it contains
@@ -210,8 +209,7 @@ Operands are thin int32 views whose extents, strides, memory space and layout ar
 extent costs one int, an `Ext<N>` extent is free. Views (`op_view`, `herm_view`, `sym_view`,
 rows, columns and slices) compute an index and copy nothing. Interop re-types a host
 batchlas::KernelMatrixView or batchlas::VectorView for one batch item. Include `<batchlas/device.hh>` (`core.hh`, `operand.hh`,
-`view.hh`, `interop.hh`). `BatchMat` and `BatchVec` (`batch.hh`) describe a batch in one
-allocation you own, item b being `A[b]`; they own no memory. Guide: @ref guide_device_api.
+`view.hh`, `interop.hh`). Guide: @ref guide_device_api.
 */
 
 /**
@@ -382,8 +380,7 @@ operations on the same executor without a barrier. Include `<batchlas/device.hh>
 
 Each operation runs one batch item on one executor for any extent; the host sparse routes launch
 the same bodies. Include `<batchlas/device/sparse.hh>`, which neither umbrella includes.
-`BatchCsr` (`sparse_batch.hh`) describes a batch of CSR items; `frame_sparse.hh` lets
-`Frame::run` call the sparse routines. Guide: @ref guide_device_api.
+`frame_sparse.hh` lets `Frame::run` call the sparse routines. Guide: @ref guide_device_api.
 */
 
 /**

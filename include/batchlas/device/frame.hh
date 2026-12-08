@@ -558,8 +558,7 @@ template <class Launch> struct Frame {
     /// @param info the value to store, uniform over the executor
     template <class Out, class V> BATCHLAS_DEVICE_INLINE void store_info(const Out& out, const V& info) const {
         if constexpr (!requires { out[b] = info; })
-            static_assert(detail::no_call<Out>, "Frame::store_info: out[k.b] = info must compile: pass the int* "
-                                                "info array, not a BatchVec view, whose [b] is a vector");
+            static_assert(detail::no_call<Out>, "Frame::store_info: out[k.b] = info must compile: pass the int* info array");
         else if (live && ex.leader()) out[b] = info;
     }
     /// @brief The slot as launch::slot gives it.

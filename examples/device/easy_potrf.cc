@@ -2,10 +2,9 @@
 // potrf_any_n.cc with frame.hh's helpers in the same user kernel: with_tier picks the tier for n
 // on the host and the user submits the kernel as before; inside it, frame<Potrf>(...) gives the
 // work-item's executor, matrix index, dead-slot flag and workspace in one call, k.run adds the
-// workspace and the flag to the call, and k.store_info stores from a live slot's leader. a[k.b] is
-// matrix b of a batch_square_mat view over the device pointer. Exit 0 when every info is 0 and
-// every residual max |L L^T - A| / (n max|A|) is small, else 1.
-#include <batchlas/device/batch.hh>
+// workspace and the flag to the call, and k.store_info stores from a live slot's leader. The
+// kernel captures the device pointer and builds matrix k.b with device::mat. Exit 0 when every
+// info is 0 and every residual max |L L^T - A| / (n max|A|) is small, else 1.
 #include <batchlas/device/diagnose.hh>
 #include <batchlas/device/frame_lapack.hh>
 
@@ -19,13 +18,15 @@ using PotrfRoutine = device::routine::potrf<Uplo::Lower>;
 
 int run(sycl::queue& q, int n, int batch) {
     const int ld = n + 3;  // a padded leading dimension
-    const auto a = device::batch_square_mat(sycl::malloc_device<T>(std::size_t(ld) * n * batch, q), n, ld);
-    int* const info = sycl::malloc_device<int>(batch, q);
-    std::vector<T> host(std::size_t(ld) * n * batch, T(0));
+    const long stride = long(ld) * n;
+    std::vector<T> host(std::size_t(stride) * batch, T(0));
     for (int b = 0; b < batch; ++b)  // A = I n + a small symmetric perturbation: SPD
         for (int j = 0; j < n; ++j)
-            for (int i = 0; i < n; ++i) host[a.index(i, j, b)] = (i == j ? T(n) : T(0)) + T(1) / T(1 + i + j + b % 7);
-    q.copy(host.data(), a.p, host.size()).wait();
+            for (int i = 0; i < n; ++i)
+                host[b * stride + j * ld + i] = (i == j ? T(n) : T(0)) + T(1) / T(1 + i + j + b % 7);
+    T* const a = sycl::malloc_device<T>(host.size(), q);
+    int* const info = sycl::malloc_device<int>(batch, q);
+    q.copy(host.data(), a, host.size()).wait();
 
     const char* tier = "";
     // [easy-potrf] begin
@@ -40,7 +41,8 @@ int run(sycl::queue& q, int n, int batch) {
              h.parallel_for(Potrf::nd_range(batch),
                  [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Potrf::sg_size) {  // [=], never [&]
                  const auto k = device::frame<Potrf>(it, batch, slm, gws, sz);
-                 k.store_info(info, k.run(a[k.b]));  // Potrf::run(k.ex, a[k.b], k.ws, k.live)
+                 const auto A = device::mat(a + k.b * stride, n, n, ld);
+                 k.store_info(info, k.run(A));  // Potrf::run(k.ex, A, k.ws, k.live)
              });
          }).wait_and_throw();
         if (gws) sycl::free(gws, q);
@@ -49,20 +51,22 @@ int run(sycl::queue& q, int n, int batch) {
 
     std::vector<T> l(host.size());
     std::vector<int> hinfo(batch);
-    q.copy(a.p, l.data(), l.size()).wait();
+    q.copy(a, l.data(), l.size()).wait();
     q.copy(info, hinfo.data(), batch).wait();
-    sycl::free(a.p, q);
+    sycl::free(a, q);
     sycl::free(info, q);
     if (const auto c = device::check_info<PotrfRoutine>(hinfo); !c)
         return std::printf("easy_potrf: n=%d %s\n", n, c.message().c_str()), 1;
     double worst = 0;
-    for (int b = 0; b < batch; ++b)
+    for (int b = 0; b < batch; ++b) {
+        const T* Lb = &l[b * stride];
         for (int j = 0; j < n; ++j)
             for (int i = j; i < n; ++i) {
                 double s = 0;
-                for (int k = 0; k <= j; ++k) s += double(l[a.index(i, k, b)]) * double(l[a.index(j, k, b)]);
-                worst = std::fmax(worst, std::fabs(s - double(host[a.index(i, j, b)])) / (n * (n + 1.0)));
+                for (int k = 0; k <= j; ++k) s += double(Lb[k * ld + i]) * double(Lb[k * ld + j]);
+                worst = std::fmax(worst, std::fabs(s - double(host[b * stride + j * ld + i])) / (n * (n + 1.0)));
             }
+    }
     std::printf("easy_potrf: n=%-4d batch %-4d tier %-11s residual %.2e\n", n, batch, tier, worst);
     return worst < 64 * 1.2e-7 ? 0 : 1;
 }

@@ -52,12 +52,10 @@ and building those views (`Matrix`, `Queue`) needs the built library.
   `Frame`, `frame`, `launch_set` and the rest of `<batchlas/device/frame.hh>` with every LAPACK
   routine (it includes `lapack.hh`); `<batchlas/device/frame_sparse.hh>` is the same for the
   sparse routines (it includes `sparse_run.hh`). `frame.hh` alone includes no routine.
-- Batch views: `<batchlas/device/batch.hh>` (`BatchMat`, `BatchVec`) and
-  `<batchlas/device/sparse_batch.hh>` (`BatchCsr`; includes `sparse.hh`).
 - `<batchlas/device/diagnose.hh>`: host-side [diagnostics](#device-guide-diagnostics) of tiers
   and `info`. `<batchlas/device/level3/launch.hh>`: `l3::launch`, the in-group level 3 as a launch
   type (includes `level3/group.hh`).
-- Neither umbrella includes any header of the three items above.
+- Neither umbrella includes any header of the two items above.
 - `<batchlas/device/detail/...>` and `batchlas::device::detail` are private.
 
 ### Macros a kernel uses {#device-guide-macros}
@@ -116,18 +114,17 @@ The short spelling is the [quick start](#device-guide-quick-start)'s frame with 
 inside your own kernel. You still call `with_tier`, `q.submit` and `parallel_for`, and you still
 choose the tier, the queue and when to wait; `<batchlas/device/frame.hh>` shortens what you write
 inside them. One call, `frame<L>(it, batch, slm, gws, sz)`, gives the work-item's frame `k`;
-`k.run(...)` calls the routine; batch views address the matrices. The global workspace stays the
-device-USM buffer you allocate and free, as in the hand-written frame. A single host call that picks the tier, owns the workspaces, submits and waits
+`k.run(...)` calls the routine. The operands stay `device::mat` and `device::vec` over the device
+pointers the kernel captures, built at `k.b`. The global workspace stays the device-USM buffer you allocate and free, as in the hand-written frame. A single host call that picks the tier, owns the workspaces, submits and waits
 is what the host library's routines are ([C++ API](../cpp-api.md)). This is
 `examples/device/easy_potrf.cc`, the quick start's Cholesky (the whole program is under
 [Worked examples](#device-guide-example-easy-potrf)):
 
 \snippet{trimleft} device/easy_potrf.cc easy-potrf
 
-`a` is a `batch_square_mat` view over a device pointer
-([Batch operands](#device-guide-batch-operands)), so `a[k.b]` is this executor's matrix.
-`k.run(...)` calls the routine with `k.ex` in front and `k.ws` and `k.live` behind;
-`k.store_info` stores the `info` from a live slot's leader. `Potrf::local_workspace(h, sz)` is the
+`A` is this executor's matrix, built from the captured pointer `a` exactly as the hand-written
+frame builds it. `k.run(...)` calls the routine with `k.ex` in front and `k.ws` and `k.live`
+behind; `k.store_info` stores the `info` from a live slot's leader. `Potrf::local_workspace(h, sz)` is the
 member spelling of `local_workspace<Potrf>(h, sz)`, and `tier_name<Tier>()`
 ([Diagnostics](#device-guide-diagnostics)) names the tier with_tier chose.
 
@@ -145,22 +142,23 @@ one workspace of the larger size (`max_size`), since each carves its slices from
 ### What replaces what {#device-guide-short-spelling-map}
 
 Every piece replaced is inside the host lambda or the kernel; `with_tier`, `q.submit`,
-`parallel_for`, `nd_range(batch)`, `BATCHLAS_REQD_SG_SIZE` and the wait stay as you write them.
+`parallel_for`, `nd_range(batch)`, `BATCHLAS_REQD_SG_SIZE`, the wait and the operands
+(`device::mat(a + k.b * stride, n, n, ld)`, with `k.b` for `s.b`) stay as you write them.
 
 | Hand-written frame ([quick start](#device-guide-quick-start)) | Short spelling (`frame.hh` unless noted) |
 | --- | --- |
 | `exec(it)`, `slot(it, batch)`, `workspace(it, slm, gws, sz)` | `const auto k = frame<L>(it, batch, slm, gws, sz)`: `k.ex`, `k.b`, `k.live`, `k.ws`, `k.it` |
 | `Potrf::run(ex, A, ws, s.live)` | `k.run(A)`; in a `launch_set`, `k.run(R{}, A, ...)` |
 | `if (s.live && ex.leader()) info_out[s.b] = info` | `k.store_info(info_out, info)`, or `store_info(ex, s, info_out, info)` (`launch.hh`) |
-| `device::mat(a + s.b * stride, n, n, ld)`, once per operand | `a[k.b]` on a batch view, `a.rhs(x, k.b)` for a right-hand side (`batch.hh`) |
 | a private `larger()` of several `buffer_size`s and one launch alias per routine | `launch_set<Tier, T, R...>` and its `buffer_size(sized<R>(extents...)...)`; `max_size(sizes...)` |
 | `local_workspace<Potrf>(h, sz)` | the same, or the member `Potrf::local_workspace(h, sz)` (`launch.hh`) |
 | a ternary on `Tier::kind` to print the tier | `tier_name<Tier>()` (`diagnose.hh`) |
 | reading `info_out` back and testing it | `check_info<R>(infos)` (`diagnose.hh`) |
 
-Counted from `with_tier` to its closing line, the frame takes 16 lines for potrf against the
-hand-written 22 (`potrf_any_n.cc`), 19 for getrf + getrs against 23 (`getrs_any_n.cc`) and 21 for
-sytrf + sytrs against 24 (`sytrf_sytrs.cc`).
+Counted from `with_tier` to its closing line, the frame takes 17 lines for potrf against the
+hand-written 22 (`potrf_any_n.cc`), 22 for getrf + getrs against 23 (`getrs_any_n.cc`) and 24 for
+sytrf + sytrs against 24 (`sytrf_sytrs.cc`; `easy_sytrs.cc` spends three of them on the
+`per_group == 1` check and its comment).
 
 ### Rules of the short spelling {#device-guide-short-spelling-rules}
 
@@ -203,19 +201,9 @@ sytrf + sytrs against 24 (`sytrf_sytrs.cc`).
   safe. `easy_sytrs.cc` skips `sytrs` when `sytrf` fails and pins that with
   `static_assert(Set::per_group == 1)`; neither routine takes `live`, so the frame runs them only
   on unpacked tiers.
-- **Square batches: `batch_square_mat`.** Its `a[b]` is `device::mat(p, n, n, ld)`, one extent
-  for rows and columns as the hand-written spelling has, so a routine's `rows() == cols()` check
-  folds away at compile time. `batch_mat(p, n, n, ld)` carries two run-time extents, and the check
-  stays.
-- **Right-hand sides: `a.rhs(x, k.b)`.** For the right-hand side of a square system write
-  `a.rhs(x, k.b)` (or `a.rhs(x, slot)`): X's item with A's row count, the hand-written
-  `mat(x + b * sb, n, nrhs, ldb)`, so the solve's `B.rows() == A.rows()` check folds away too.
-  `x[k.b]` still works but hands the routine B's row count as a separate run-time value, so that
-  check stays and costs getrs a few instructions on DPC++/CUDA. easy_getrs and easy_sytrs use
-  `rhs`.
 - **Capture by value in the kernel.** The kernel lambda is copied to the device: write it `[=]`,
-  never `[&]`. Capture batch views, device pointers and scalars, as the hand-written frame does;
-  views are trivially copyable. Capture the workspace pointer (the examples'
+  never `[&]`. Capture device pointers and scalars, as the hand-written frame does, and build
+  the operands in the kernel at `k.b`. Capture the workspace pointer (the examples'
   `gws`), and no host container. The with_tier and command-group
   lambdas run on the host and may capture by reference.
 - **Choosing the tier for several routines.** with_tier walks one routine's tier list and compiles
@@ -244,88 +232,30 @@ one `launch_set` type sized for each of four shapes in a row
 
 \snippet{trimleft} device/easy_frame_reuse.cc device-guide-middle-layer
 
-Between two routines of one kernel any device call fits, on `k.ex` and the views: here a `lacpy`
-and a barrier. `launch_set<Tier, T, Routines...>` refuses, at compile time, routines that run on
+Between two routines of one kernel any device call fits, on `k.ex` and the operands: here a
+`lacpy` and a barrier. `launch_set<Tier, T, Routines...>` refuses, at compile time, routines that run on
 different executors, work-group or sub-group sizes or `per_group` on that tier; `Tier` may be a
 `tier::upto`, which the first routine resolves.
 
-### Batch operands {#device-guide-batch-operands}
-
-A batch view describes a batch in memory you own, device USM from `sycl::malloc_device` say:
-a pointer, the item extents and the distance between items. It allocates nothing. `A[b]` (or
-`A[s]` with a `MatrixSlot`) is item b as the operand `device::mat` or `device::vec` builds, with
-the hand-written spelling's address sum: `b * stride` in 64 bits for matrices and strided vectors,
-an `int` product for contiguous vectors, as in `vec(ipiv + s.b * n, n)`. Descriptors are trivially
-copyable: capture them by value. A dead slot's `A[b]` points past the batch and is never read
-through.
-
-| Descriptor | Made by | `A[b]` |
-| --- | --- | --- |
-| `BatchMat<T>` (`batch.hh`) | `batch_mat(p, m, n, ld[, stride])` | `device::mat(p + b * stride, m, n, ld)` |
-| `BatchMat<T, true>` | `batch_square_mat(p, n, ld[, stride])`, or `square()` of an m == n batch | `device::mat(p + b * stride, n, n, ld)` |
-| right-hand side of a `BatchMat` `a` | `a.rhs(x, b)` with `x` a `BatchMat` of the same row count | `device::mat(x.p + b * x.stride, rows of a, x.n, x.ld)` |
-| `BatchVec<T>` (pointer, `n` and an `int` stride; no `inc`) | `batch_vec(p, n[, stride])` | `device::vec(p + b * stride, n)`, `b * stride` an `int` |
-| `BatchVec<T, Dyn>` (64-bit stride) | `batch_vec(p, n, stride, inc)` | `device::vec(p + b * stride, n, inc)` |
-| `BatchCsr<T>` (`sparse_batch.hh`) | `batch_csr(val, col, ro, nz_stride, ro_stride, m, n)` | the `CsrItem<T>` of item b, as `spmm` and ILU(k) take it |
-
-- The default stride is `ld * n` for a matrix and `n` for a vector. The third argument of
-  `batch_vec` is the distance between items, an `int`, not `device::vec`'s `inc`. A contiguous
-  `BatchVec` forms `b * stride` as an `int`, so `batch * stride` must fit an `int`; matrix strides
-  stay 64-bit.
-- `elements(batch)` is the size of the allocation and `index(i, j, b)` (`index(i, b)` for a
-  vector) the position of an element in it. A `T` batch converts to its `const T` batch.
-- The views own nothing: allocate, fill, read back and free the batch yourself (`malloc_device`,
-  `q.copy`, `sycl::free` in the examples), and keep it alive until the kernels that use it are
-  complete. The `elements(batch)` above sizes the allocation, and `p` is the pointer to free.
-- Data a host `Matrix` or `Vector` holds is device USM already. No batch view is built from a host
-  view; in a kernel, `device::item(view, b)` (`interop.hh`) addresses its item b exactly as the
-  view does, and `device::mat(view)` and `device::vec(view)` re-type it after `batch_item(b)`
-  ([C4](#device-guide-conventions)).
-- Both headers are header-only, like the rest of the device API.
-
 ### The cost of the short spelling {#device-guide-short-spelling-cost}
 
-`frame()` returns the values `exec`, `slot` and `workspace` return, `k.run` calls through the same
-`routine_call` as `launch::run`, and `BatchMat::operator[]` builds the `device::mat` of the
-hand-written spelling; everything inside the kernel is inline and resolved at compile time.
+`frame()` returns the values `exec`, `slot` and `workspace` return, and `k.run` calls through the
+same `routine_call` as `launch::run`; everything inside the kernel is inline and resolved at
+compile time.
 `tests/device_easy_frame_tests.cc` compares every spelling bit for bit with the hand-written frame
 on the same input. In `float`, `complex<float>`, `double` and `complex<double>` (the last two where
 the device has fp64) it runs potrf on `Reg<16>` (with a dead slot), `Cta<64>` and `Blocked<32>`
 (`Blocked<16>` for `complex<double>`), getrf and getrs through `launch_set`, and geqrf and orgqr.
 It also runs syev on the packed `Cta<8>` with default and given options, sytrf and sytrs, and
 gesvd at 40 x 33 and 33 x 40 through `sized<>`.
-`tests/device_easy_batch_tests.cc` does the same for `BatchMat` items, `rhs`, `BatchVec` and
-`BatchCsr` items.
 
-Nothing runs on the host but what you write, so with pointer and scalar captures the frame is the
-hand-written kernel. Under DPC++/CUDA a kernel receives a captured aggregate (a `BatchMat` or
-`BatchCsr` view) as one by-value parameter, where the hand-written frame's scalar captures are
-separate parameters, so with views the generated SASS is not always the hand-written kernel's. On
-sm_89, with run-time `n` and batch, "views" being a kernel that captures batch views as the
-examples do and "pointers" one that captures pointers and scalars:
-
-| Kernel | SASS with views | SASS with pointers |
-| --- | --- | --- |
-| potrf `Reg<8>` | 3 more instructions, no loop | identical |
-| potrf `Cta<128>` | the same count, two instructions in another order | identical |
-| potrf `Blocked<32>`; getrf + getrs `Blocked<32>` with `a.rhs`; syev `Cta<8>`; sytrf + sytrs `float` on `Cta<32>` and `Blocked<1>`, `double` on `Blocked<1>` | identical | identical |
-| sytrf + sytrs, `double`, `Cta<32>` | 1 more parameter load, in the prologue | identical |
-| gemm through `l3::launch` | identical | identical |
-| getrf + getrs with `x[k.b]` in place of `a.rhs(x, k.b)` | 3 more instructions | (a view spelling) |
-| spmm with `batch_csr` views | 10 more instructions (`float`), 7 (`double`), some inside loops | (a view spelling) |
-
-The last two rows were measured before the host launcher was removed from the device API; the
-views have not changed since.
-
-<!-- COST-EVIDENCE -->
-Timed against the hand-written frame on an RTX 4090 (DPC++/CUDA, `float`, 2026-12-04; 16 rounds of
-alternating order at a saturating batch and at batch 16), on the earlier form of this API that also
-had a host launcher, the spelling that remains (frame, `launch_set` and batch views in your own
-kernel, measured there as the middle layer) showed no device-time difference
-the measurement could resolve, and every output was bit-identical. The getrf + getrs and
-sytrf + sytrs `Cta<32>` timings were bimodal from run to run, so there a difference of a few
-percent is not excluded. The spelling as it now stands has had its SASS compared (the table above)
-but has not been re-timed.
+Nothing runs on the host but what you write, and the kernel captures the same device pointers and
+scalars as the hand-written frame. On an RTX 4090 (sm_89, DPC++/CUDA), with run-time `n` and
+batch, `frame` / `k.run` kernels that capture pointers and scalars compiled to SASS identical to
+the hand-written frame's: potrf on `Reg<8>`, `Cta<128>` and `Blocked<32>`; getrf + getrs on
+`Blocked<32>`; syev on `Cta<8>`; sytrf + sytrs in `float`, and in `double` on `Blocked<1>`; and gemm through
+`l3::launch`. sytrf + sytrs in `double` on `Cta<32>` was not compared in this spelling. That SASS
+comparison is the evidence; the short spelling has not been timed on its own.
 
 ## Conventions {#device-guide-conventions}
 
@@ -598,8 +528,7 @@ probes are in `frame_lapack.hh` and `frame_sparse.hh`). [Diagnostics](#device-gu
 `LaneVec`, `mat_strided`, `mat_local` (`operand.hh`); `row` / `col` / `window`, `op_view<TR>`,
 `conj_view`, `herm_view`, `sym_view`, `PackedTri`, `slice` (`view.hh`); `vec(VectorView)`,
 `vec_unit`, `mat(KernelMatrixView)`, `item(view, b)`, `item(view, b, m, n)`, `ItemMat`, `ItemVec`
-(`interop.hh`); `BatchMat`, `BatchVec`, `batch_mat`, `batch_square_mat`, `batch_vec`
-(`batch.hh`), views over memory you own. See [Batch operands](#device-guide-batch-operands).
+(`interop.hh`).
 
 ### Scalars and arithmetic {#device-guide-family-arith}
 
@@ -739,9 +668,8 @@ bidiagonal reduction) and `labrd` (the panel of the blocked one), are low-level 
 
 ### Sparse {#device-guide-family-sparse}
 
-@ref api_device_sparse (`<batchlas/device/sparse.hh>`). `BatchCsr` and `batch_csr`
-(`<batchlas/device/sparse_batch.hh>`) describe a batch of CSR items; `frame_sparse.hh` lets
-`k.run` call the sparse routines.
+@ref api_device_sparse (`<batchlas/device/sparse.hh>`). `frame_sparse.hh` lets `k.run` call the
+sparse routines.
 
 | Routine | Tiers |
 | --- | --- |
@@ -815,8 +743,8 @@ No tier: the `l3::cfg` preset fixes the executor and the local stage.
 
 ### Cholesky, short spelling: easy_potrf.cc {#device-guide-example-easy-potrf}
 
-potrf_any_n.cc with `frame`, `k.run`, `k.store_info`, a `batch_square_mat` view, `tier_name`
-and `check_info`; batch 253 leaves dead slots in the packed
+potrf_any_n.cc with `frame`, `k.run`, `k.store_info`, `tier_name` and `check_info`; batch 253
+leaves dead slots in the packed
 `Reg<8>` launch.
 
 \include device/easy_potrf.cc
@@ -824,7 +752,7 @@ and `check_info`; batch 253 leaves dead slots in the packed
 ### LU solve, short spelling: easy_getrs.cc {#device-guide-example-easy-getrs}
 
 getrs_any_n.cc with getrf and getrs in one `launch_set` kernel, each `sized`, with_tier driven by
-getrs, and the right-hand side as `a.rhs(x, k.b)`.
+getrs.
 
 \include device/easy_getrs.cc
 
