@@ -33,8 +33,8 @@ int run(sycl::queue& q, int n, int batch) {
         tier = device::tier_name<Tier>();
         using Potrf = device::launch<PotrfRoutine, Tier, T>;
         const auto sz = Potrf::buffer_size(n);
-        const device::GlobalWorkspace ws(q, sz, batch);  // potrf needs none: ws.get() is nullptr
-        std::byte* const gws = ws.get();
+        const std::size_t gbytes = sz.global_bytes * batch;  // potrf needs none: gws is nullptr
+        auto* gws = gbytes ? sycl::malloc_device<std::byte>(gbytes, q) : nullptr;
         q.submit([&](sycl::handler& h) {
              const auto slm = Potrf::local_workspace(h, sz);
              h.parallel_for(Potrf::nd_range(batch),
@@ -43,6 +43,7 @@ int run(sycl::queue& q, int n, int batch) {
                  k.store_info(info, k.run(a[k.b]));  // Potrf::run(k.ex, a[k.b], k.ws, k.live)
              });
          }).wait_and_throw();
+        if (gws) sycl::free(gws, q);
     });
     // [easy-potrf] end
 

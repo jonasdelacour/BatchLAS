@@ -3,14 +3,15 @@
 /** @file
  * @brief The launch frame inside the user's own kernel: one call builds the work-item's
  * per-matrix context, k.run supplies the workspace and the dead-slot flag, launch_set runs several
- * routines in one kernel on one tier, and GlobalWorkspace owns a global workspace across launches.
+ * routines in one kernel on one tier. The global workspace is the caller's own device-USM buffer
+ * of `batch * sz.global_bytes` bytes (nullptr when that is 0), freed after the launch completes.
  * @ingroup api_device_launch
  *
  *     device::with_tier<Routine, T>(q.get_device(), n, [&]<class Tier>(Tier) {
  *         using L = device::launch<Routine, Tier, T>;
  *         const auto sz = L::buffer_size(n);
- *         ws.reserve(q, sz, batch);                        // a GlobalWorkspace
- *         std::byte* const gws = ws.get();
+ *         const std::size_t gbytes = sz.global_bytes * batch;
+ *         auto* gws = gbytes ? sycl::malloc_device<std::byte>(gbytes, q) : nullptr;
  *         q.submit([&](sycl::handler& h) {
  *             const auto slm = L::local_workspace(h, sz);
  *             h.parallel_for(L::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(L::sg_size) {
@@ -18,6 +19,7 @@
  *                 k.store_info(info, k.run(device::mat(a + k.b * stride, n, n, ld)));
  *             });
  *         }).wait_and_throw();
+ *         if (gws) sycl::free(gws, q);
  *     });
  *
  * `frame<Launch>(it, batch, slm, gws, sz)` gives this item's Frame (`k.ex`, `k.b`, `k.live`,
@@ -42,8 +44,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <optional>
-#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -55,7 +55,6 @@
 #include <batchlas/device/launch.hh>
 #include <batchlas/device/tier.hh>
 #include <batchlas/device/workspace.hh>
-#include <batchlas/error.hh>
 
 namespace batchlas::device {
 
@@ -79,83 +78,6 @@ constexpr WorkspaceSize max_size(const WorkspaceSize& first, const S&... rest) {
      ...);
     return m;
 }
-
-/// @brief Host: owns a batch's global workspace in device USM, at least `sz.global_bytes * batch`
-/// bytes, and can be reused across launches.
-/// @ingroup api_device_launch
-///
-/// `get()` is the pointer a kernel captures (nullptr while nothing is needed). reserve grows the
-/// buffer on demand and never shrinks it, so one owner serves launches of different sizes. Like
-/// any USM allocation it does not track kernels: the launches that use the buffer must be complete
-/// (their event waited on) before reserve grows it or the owner is destroyed. Not copyable,
-/// movable (a moved-from owner holds nothing).
-class GlobalWorkspace {
-public:
-    /// @brief Owns nothing; `get()` is nullptr.
-    GlobalWorkspace() = default;
-    /// @brief Allocates `sz.global_bytes * batch` bytes on q's device, or nothing when that is 0.
-    /// @param q the queue whose device and context hold the buffer
-    /// @param sz the workspace of one matrix (`Launch::buffer_size(...)`)
-    /// @param batch the number of matrices
-    /// @throws batchlas::invalid_argument for a negative batch
-    /// @throws batchlas::device_error when the allocation fails
-    GlobalWorkspace(const sycl::queue& q, const WorkspaceSize& sz, int batch) { reserve(q, sz, batch); }
-    GlobalWorkspace(const GlobalWorkspace&) = delete;
-    GlobalWorkspace& operator=(const GlobalWorkspace&) = delete;
-    /// @brief Takes o's buffer; o then holds nothing.
-    /// @param o the owner to move from
-    GlobalWorkspace(GlobalWorkspace&& o) noexcept
-        : p_(std::exchange(o.p_, nullptr)), bytes_(std::exchange(o.bytes_, 0)),
-          ctx_(std::exchange(o.ctx_, std::nullopt)) {}
-    /// @brief Frees this buffer, then takes o's; o then holds nothing.
-    /// @param o the owner to move from
-    /// @return this owner
-    GlobalWorkspace& operator=(GlobalWorkspace&& o) noexcept {
-        if (this != &o) {
-            release();
-            p_ = std::exchange(o.p_, nullptr);
-            bytes_ = std::exchange(o.bytes_, 0);
-            ctx_ = std::exchange(o.ctx_, std::nullopt);
-        }
-        return *this;
-    }
-    /// @brief Frees the buffer.
-    ~GlobalWorkspace() { release(); }
-    /// @brief Makes the buffer hold at least `sz.global_bytes * batch` bytes on q's context:
-    /// nothing when it already does, else frees and allocates.
-    /// @param q the queue whose device and context hold the buffer
-    /// @param sz the workspace of one matrix
-    /// @param batch the number of matrices
-    /// @throws batchlas::invalid_argument for a negative batch
-    /// @throws batchlas::device_error when the allocation fails
-    void reserve(const sycl::queue& q, const WorkspaceSize& sz, int batch) {
-        if (batch < 0) throw batchlas::invalid_argument("global_workspace: batch " + std::to_string(batch) + " is negative");
-        const std::size_t need = sz.global_bytes * static_cast<std::size_t>(batch);
-        if (need == 0 || (need <= bytes_ && ctx_ && *ctx_ == q.get_context())) return;
-        release();
-        p_ = sycl::malloc_device<std::byte>(need, q);
-        if (!p_) throw batchlas::device_error("global_workspace: sycl::malloc_device of " + std::to_string(need) + " bytes failed");
-        bytes_ = need;
-        ctx_.emplace(q.get_context());
-    }
-    /// @brief The buffer a kernel captures: launch::workspace's `gws`.
-    /// @return the device pointer, or nullptr when no global workspace is held
-    std::byte* get() const noexcept { return p_; }
-    /// @brief The buffer's size.
-    /// @return its size in bytes, at least the last reserve's `sz.global_bytes * batch`
-    std::size_t bytes() const noexcept { return bytes_; }
-
-private:
-    void release() noexcept {
-        if (p_) sycl::free(p_, *ctx_);
-        p_ = nullptr;
-        bytes_ = 0;
-        ctx_.reset();
-    }
-    std::byte* p_ = nullptr;
-    std::size_t bytes_ = 0;
-    std::optional<sycl::context> ctx_;
-};
 
 /// @brief A routine's options passed through Frame::run: `k.run(A, W, device::options(o))`.
 /// @ingroup api_device_launch
@@ -673,7 +595,7 @@ private:
 /// @param it the kernel's nd_item
 /// @param batch the number of matrices
 /// @param slm the work-group's local buffer (Launch::local_workspace)
-/// @param gws the global buffer of batch * `sz.global_bytes` bytes (GlobalWorkspace::get), or nullptr
+/// @param gws a device-USM buffer of batch * `sz.global_bytes` bytes, or nullptr when that is 0
 /// @param sz the workspace of one matrix (Launch::buffer_size)
 /// @return the Frame of this item's matrix
 template <class Launch>

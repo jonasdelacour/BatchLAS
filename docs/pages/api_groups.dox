@@ -122,7 +122,7 @@ says which rule its routines follow, and each routine lists its values under "Re
 - `#include <batchlas/device/sparse.hh>`: CSR operands, spmm and ILU(k). Neither umbrella
   includes it.
 - `#include <batchlas/device/frame_lapack.hh>` (or `frame_sparse.hh`): the short launch frame
-  inside your own kernel, `frame`, `Frame`, `launch_set` and `GlobalWorkspace`, for the LAPACK (or
+  inside your own kernel, `frame`, `Frame` and `launch_set`, for the LAPACK (or
   sparse) routines; `batch.hh` and `sparse_batch.hh`: batch views over memory you own;
   `diagnose.hh`: host diagnostics;
   `level3/launch.hh`: `l3::launch`. Neither umbrella includes them.
@@ -182,8 +182,8 @@ workspace). On the host, `with_tier` visits the first tier the device admits for
 workspace slices, so the host sizes exactly what the kernel carves, and `run` calls the routine in
 that tier. Include `<batchlas/device.hh>` (`tier.hh`, `launch.hh`, `workspace.hh`); `run` needs
 `<batchlas/device/lapack.hh>` (`lapack_run.hh`) for a LAPACK routine and
-`<batchlas/device/sparse_run.hh>` for a sparse one. `frame`, `Frame`, `launch_set` and
-`GlobalWorkspace` (`frame.hh`, through `frame_lapack.hh` or `frame_sparse.hh`) shorten the launch
+`<batchlas/device/sparse_run.hh>` for a sparse one. `frame`, `Frame` and `launch_set`
+(`frame.hh`, through `frame_lapack.hh` or `frame_sparse.hh`) shorten the launch
 frame inside your own kernel; `explain_tier`, `describe_info` and `check_info` (`diagnose.hh`) explain a tier choice and
 an `info` on the host. Guide: @ref guide_device_api.
 */

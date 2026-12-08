@@ -49,8 +49,8 @@ template <class T> int run(sycl::queue& q, const char* type, int n, int nrhs, in
         // work-group: neither routine takes live, so none of sytrf's tiers is packed.
         static_assert(Set::per_group == 1);
         const auto sz = Set::buffer_size(device::sized<Sytrf>(n), device::sized<Sytrs>(n, nrhs));
-        const device::GlobalWorkspace ws(q, sz, batch);
-        std::byte* const gws = ws.get();
+        const std::size_t gbytes = sz.global_bytes * batch;
+        auto* gws = gbytes ? sycl::malloc_device<std::byte>(gbytes, q) : nullptr;
         q.submit([&](sycl::handler& h) {
              const auto slm = Set::local_workspace(h, sz);
              h.parallel_for(Set::nd_range(batch),
@@ -61,6 +61,7 @@ template <class T> int run(sycl::queue& q, const char* type, int n, int nrhs, in
                  k.store_info(info, r);
              });
          }).wait_and_throw();
+        if (gws) sycl::free(gws, q);
     });
     // [easy-sytrs] end
 

@@ -43,8 +43,8 @@ int run(sycl::queue& q, int n, int nrhs, int batch) {
         tier = device::tier_name<Tier>();
         using Lu = device::launch_set<Tier, T, getrf, GetrsRoutine>;
         const auto sz = Lu::buffer_size(sized<getrf>(n), sized<GetrsRoutine>(n, nrhs));
-        const device::GlobalWorkspace ws(q, sz, batch);
-        std::byte* const gws = ws.get();
+        const std::size_t gbytes = sz.global_bytes * batch;
+        auto* gws = gbytes ? sycl::malloc_device<std::byte>(gbytes, q) : nullptr;
         q.submit([&](sycl::handler& h) {
              const auto slm = Lu::local_workspace(h, sz);
              h.parallel_for(Lu::nd_range(batch),
@@ -56,6 +56,7 @@ int run(sycl::queue& q, int n, int nrhs, int batch) {
                  k.store_info(info, r);
              });
          }).wait_and_throw();
+        if (gws) sycl::free(gws, q);
     });
     // [easy-getrs] end
 

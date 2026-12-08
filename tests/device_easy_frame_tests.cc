@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// device_easy_frame_tests: frame.hh (Frame, frame(), Frame::run, store_info, GlobalWorkspace,
-// launch_set, sized), the frame_probe of every routine tag (frame_lapack.hh, frame_sparse.hh) and
-// the additive pieces of launch.hh / workspace.hh (launch::local_workspace, store_info, max_size).
+// device_easy_frame_tests: frame.hh (Frame, frame(), Frame::run, store_info, launch_set, sized),
+// the frame_probe of every routine tag (frame_lapack.hh, frame_sparse.hh) and the additive pieces
+// of launch.hh / workspace.hh (launch::local_workspace, store_info, max_size).
 // Guards (agent-guide section 8): every spelling is compared bit for bit with the hand-written
 // launch frame on the same input, with ld = n + 3, an odd batch whose packed last work-group has
 // dead slots, a poisoned element past the batch in every output the dead slot could reach, real
@@ -9,8 +9,8 @@
 // Axes: a routine that takes live (potrf, through frame<launch> and frame<launch_set>), a chain
 // through launch_set (getrf + getrs), a deduced options type between ws and live on a packed tier
 // (syev Cta<8>), routines without live (sytrf + sytrs), routines whose workspaces differ at m x n
-// (geqrf + orgqr, gesvd 40x33 and 33x40), sized<> taking every extent, one GlobalWorkspace grown
-// and reused across shapes.
+// (geqrf + orgqr, gesvd 40x33 and 33x40), sized<> taking every extent. The frame spellings'
+// global workspace is uninitialized device USM, the hand-written frames' zero-filled.
 // Probes: per tag, the form the probe picks is the routine's signature's, its operand shapes fit
 // the probe's table, and routine_call compiles in it (static_asserts); EveryRoutineCallHasAProbe
 // reads lapack_run.hh / sparse_run.hh, so a new tag fails here until it has a probe and a picks<> line.
@@ -22,7 +22,7 @@
 // the options form; launch_set::buffer_size(sized...) sizing the first routine only fails
 // GeqrfOrgqr (both types); size_on at the first extent alone (the square-size bug) fails
 // GeqrfOrgqr (both) and Gesvd; the extent-count check or the shape table switched off each fails
-// to compile (extents_pass, operands_fit); reserve that never grows fails both EasyFrameHost cases.
+// to compile (extents_pass, operands_fit).
 #include <tests/device_core_common.hh>
 
 #include <batchlas/device/frame_lapack.hh>
@@ -218,6 +218,19 @@ template <class T> std::vector<T> spd(int n, int ld, int batch) {
     return a;
 }
 
+// The frame spellings' global workspace: plain device USM of batch * global_bytes bytes (nullptr
+// when that is 0), freed when the helper returns, after its launch has been waited for.
+struct DeviceBytes {
+    sycl::queue& q;
+    std::byte* p;
+    DeviceBytes(sycl::queue& queue, std::size_t bytes) : q(queue), p(bytes ? sycl::malloc_device<std::byte>(bytes, queue) : nullptr) {}
+    DeviceBytes(const DeviceBytes&) = delete;
+    DeviceBytes& operator=(const DeviceBytes&) = delete;
+    ~DeviceBytes() {
+        if (p) sycl::free(p, q);
+    }
+};
+
 // ---- potrf<Upper>: hand-written, frame<launch> + k.run, frame<launch_set> + k.run(tag, ...) -------
 struct Out {
     std::vector<char> bytes;
@@ -252,8 +265,8 @@ template <int Way, class Tier, class T> Out potrf_upper(Dev& d, const std::vecto
              });
          }).wait_and_throw();
     } else if constexpr (Way == 1) {
-        const dv::GlobalWorkspace gws(d.q(), sz, batch);
-        std::byte* g = gws.get();
+        const DeviceBytes gws(d.q(), sz.global_bytes * batch);
+        std::byte* g = gws.p;
         d.q().submit([&](sycl::handler& h) {
              auto slm = Potrf::local_workspace(h, sz);
              h.parallel_for(Potrf::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Potrf::sg_size) {
@@ -266,9 +279,8 @@ template <int Way, class Tier, class T> Out potrf_upper(Dev& d, const std::vecto
         static_assert(Set::per_group == Potrf::per_group && Set::wg_size == Potrf::wg_size);
         const auto ssz = Set::buffer_size(dv::sized<R>(n));
         EXPECT_EQ(ssz, sz);
-        dv::GlobalWorkspace gws;
-        gws.reserve(d.q(), ssz, batch);
-        std::byte* g = gws.get();
+        const DeviceBytes gws(d.q(), ssz.global_bytes * batch);
+        std::byte* g = gws.p;
         d.q().submit([&](sycl::handler& h) {
              auto slm = Set::local_workspace(h, ssz);
              h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
@@ -348,8 +360,8 @@ template <bool Frame, class T> std::vector<T> lu_solve(Dev& d, const std::vector
     } else {
         using Lu = dv::launch_set<Tier, T, rt::getrf, rt::getrs<Transpose::Trans>>;
         const auto sz = Lu::buffer_size(dv::sized<rt::getrf>(n), dv::sized<rt::getrs<Transpose::Trans>>(n, nrhs));
-        const dv::GlobalWorkspace gws(d.q(), sz, batch);
-        std::byte* g = gws.get();
+        const DeviceBytes gws(d.q(), sz.global_bytes * batch);
+        std::byte* g = gws.p;
         d.q().submit([&](sycl::handler& h) {
              auto slm = Lu::local_workspace(h, sz);
              h.parallel_for(Lu::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Lu::sg_size) {
@@ -473,8 +485,8 @@ template <bool Easy, class Tier> std::vector<float> sytrs_run(Dev& d, const std:
         using Set = dv::launch_set<Tier, float, RF, RS>;
         const auto ssz = Set::buffer_size(dv::sized<RF>(n), dv::sized<RS>(n, nrhs));
         EXPECT_EQ(ssz, sz) << "the shared workspace is the max_size of both routines' own extents";
-        const dv::GlobalWorkspace gws(d.q(), ssz, batch);
-        std::byte* g = gws.get();
+        const DeviceBytes gws(d.q(), ssz.global_bytes * batch);
+        std::byte* g = gws.p;
         d.q().submit([&](sycl::handler& h) {
              auto slm = Set::local_workspace(h, ssz);
              h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
@@ -546,8 +558,8 @@ template <bool Easy, class T> std::vector<T> qr_run(Dev& d, const std::vector<T>
         using Set = dv::launch_set<Tier, T, rt::geqrf, rt::orgqr>;
         const auto ssz = Set::buffer_size(dv::sized<rt::geqrf>(m, n), dv::sized<rt::orgqr>(m, n));
         EXPECT_EQ(ssz, sz) << "the shared workspace is the max_size of both routines' own extents";
-        const dv::GlobalWorkspace gws(d.q(), ssz, batch);
-        std::byte* g = gws.get();
+        const DeviceBytes gws(d.q(), ssz.global_bytes * batch);
+        std::byte* g = gws.p;
         d.q().submit([&](sycl::handler& h) {
              auto slm = Set::local_workspace(h, ssz);
              h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
@@ -580,40 +592,6 @@ TYPED_TEST(EasyFrame, GeqrfOrgqrSizedAtMByNMatchTheHandWrittenFrame) {
             for (int i = 0; i < m; ++i) ha[(std::size_t(b) * n + j) * lda + i] = val<T>(std::uint64_t(b) * 7919 + j * 101 + i) + (i == j ? T(2) : T(0));
     const auto hand = qr_run<false>(d, ha, m, n, batch);
     EXPECT_TRUE(same_bits(hand, qr_run<true>(d, ha, m, n, batch)));
-}
-
-// ---- host pieces ---------------------------------------------------------------------------------
-TEST(EasyFrameHost, GlobalWorkspaceOwnsMovesAndRefusesANegativeBatch) {
-    Dev d;
-    if (!d.ctx) GTEST_SKIP() << "no SYCL device";
-    const dv::GlobalWorkspace none(d.q(), dv::WorkspaceSize{64, 0, 16}, 100);
-    EXPECT_EQ(none.get(), nullptr);
-    EXPECT_EQ(none.bytes(), 0u);
-    dv::GlobalWorkspace one(d.q(), dv::WorkspaceSize{0, 48, 16}, 7);
-    EXPECT_NE(one.get(), nullptr);
-    EXPECT_EQ(one.bytes(), 48u * 7);
-    std::byte* const p = one.get();
-    dv::GlobalWorkspace two(std::move(one));
-    EXPECT_EQ(two.get(), p);
-    EXPECT_EQ(one.get(), nullptr);
-    one = std::move(two);
-    EXPECT_EQ(one.get(), p);
-    EXPECT_EQ(two.bytes(), 0u);
-    dv::GlobalWorkspace grown;  // default-constructed: nothing until reserve
-    EXPECT_EQ(grown.get(), nullptr);
-    grown.reserve(d.q(), dv::WorkspaceSize{0, 64, 16}, 4);
-    std::byte* const q = grown.get();
-    grown.reserve(d.q(), dv::WorkspaceSize{0, 32, 16}, 4);  // smaller: kept
-    EXPECT_EQ(grown.get(), q);
-    EXPECT_EQ(grown.bytes(), 256u);
-    grown.reserve(d.q(), dv::WorkspaceSize{0, 64, 16}, 5);  // larger: grown
-    EXPECT_EQ(grown.bytes(), 320u);
-    try {
-        dv::GlobalWorkspace bad(d.q(), dv::WorkspaceSize{0, 48, 16}, -1);
-        ADD_FAILURE() << "no throw";
-    } catch (const batchlas::invalid_argument& e) {
-        EXPECT_EQ(std::string(e.what()).rfind("global_workspace:", 0), 0u) << e.what();
-    }
 }
 
 // sized<> takes a routine's full extent list; the short form compiles only for routines sized by
@@ -660,8 +638,8 @@ template <bool Easy> std::vector<float> gesvd_run(Dev& d, const std::vector<floa
         const auto ssz = Set::buffer_size(dv::sized<R>(m, n));
         EXPECT_EQ(ssz, sz);
         EXPECT_NE(ssz, G::buffer_size(std::max(m, n))) << "the square size is not the m x n size";
-        const dv::GlobalWorkspace gws(d.q(), ssz, batch);
-        std::byte* g = gws.get();
+        const DeviceBytes gws(d.q(), ssz.global_bytes * batch);
+        std::byte* g = gws.p;
         d.q().submit([&](sycl::handler& h) {
              auto slm = Set::local_workspace(h, ssz);
              h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
@@ -691,49 +669,6 @@ TEST(EasyFrameSized, GesvdRectangularMatchesTheHandWrittenFrame) {
         const auto hand = gesvd_run<false>(d, ha, m, n, batch);
         EXPECT_EQ(std::vector<float>(hand.end() - batch, hand.end()), std::vector<float>(batch, 0.f)) << m << "x" << n << ": info";
         EXPECT_TRUE(same_bits(hand, gesvd_run<true>(d, ha, m, n, batch))) << m << "x" << n;
-    }
-}
-
-// ---- one GlobalWorkspace across launches of different shapes ------------------------------------
-// reserve grows the buffer for 75 x 40 and keeps it for 40 x 30; each launch is waited for before
-// the next reserve, and each must match a launch on a fresh, exactly sized buffer.
-TEST(EasyFrameHost, OneGlobalWorkspaceServesLaunchesOfDifferentShapes) {
-    Dev d;
-    if (!d.ctx) GTEST_SKIP() << "no SYCL device";
-    using Tier = Blocked<dv::larfb_default_nb<float>()>;
-    using Set = dv::launch_set<Tier, float, rt::geqrf>;
-    dv::GlobalWorkspace ws;
-    std::size_t largest = 0;
-    for (auto [m, n] : {std::pair{40, 40}, std::pair{75, 40}, std::pair{40, 30}}) {
-        const int batch = 5, lda = m + 1;
-        std::vector<float> ha(std::size_t(lda) * n * batch, -99.f);
-        for (int b = 0; b < batch; ++b)
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < m; ++i)
-                    ha[(std::size_t(b) * n + j) * lda + i] = val<float>(std::uint64_t(b) * 7919 + j * 101 + i) + (i == j ? 2.f : 0.f);
-        const auto sz = Set::buffer_size(dv::sized<rt::geqrf>(m, n));
-        largest = std::max(largest, sz.global_bytes * batch);
-        auto once = [&](bool reuse) {
-            float* a = d.up(ha);
-            float* tau = d.alloc<float>(std::size_t(n) * batch, -9.f);
-            const long sa = long(lda) * n;
-            dv::GlobalWorkspace fresh;
-            dv::GlobalWorkspace& own = reuse ? ws : fresh;
-            own.reserve(d.q(), sz, batch);
-            std::byte* g = own.get();
-            d.q().submit([&](sycl::handler& h) {
-                 auto slm = Set::local_workspace(h, sz);
-                 h.parallel_for(Set::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {
-                     const auto k = dv::frame<Set>(it, batch, slm, g, sz);
-                     k.run(rt::geqrf{}, dv::mat(a + k.b * sa, m, n, lda), dv::vec(tau + k.b * n, n));
-                 });
-             }).wait_and_throw();
-            auto out = d.down(a, ha.size());
-            for (const float x : d.down(tau, std::size_t(n) * batch)) out.push_back(x);
-            return out;
-        };
-        EXPECT_TRUE(same_bits(once(false), once(true))) << m << "x" << n;
-        EXPECT_EQ(ws.bytes(), largest) << m << "x" << n << ": grown to the largest shape so far, never shrunk";
     }
 }
 

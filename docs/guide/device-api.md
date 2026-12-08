@@ -116,8 +116,8 @@ The short spelling is the [quick start](#device-guide-quick-start)'s frame with 
 inside your own kernel. You still call `with_tier`, `q.submit` and `parallel_for`, and you still
 choose the tier, the queue and when to wait; `<batchlas/device/frame.hh>` shortens what you write
 inside them. One call, `frame<L>(it, batch, slm, gws, sz)`, gives the work-item's frame `k`;
-`k.run(...)` calls the routine; batch views address the matrices; `GlobalWorkspace` owns the
-global workspace. A single host call that picks the tier, owns the workspaces, submits and waits
+`k.run(...)` calls the routine; batch views address the matrices. The global workspace stays the
+device-USM buffer you allocate and free, as in the hand-written frame. A single host call that picks the tier, owns the workspaces, submits and waits
 is what the host library's routines are ([C++ API](../cpp-api.md)). This is
 `examples/device/easy_potrf.cc`, the quick start's Cholesky (the whole program is under
 [Worked examples](#device-guide-example-easy-potrf)):
@@ -154,19 +154,18 @@ Every piece replaced is inside the host lambda or the kernel; `with_tier`, `q.su
 | `if (s.live && ex.leader()) info_out[s.b] = info` | `k.store_info(info_out, info)`, or `store_info(ex, s, info_out, info)` (`launch.hh`) |
 | `device::mat(a + s.b * stride, n, n, ld)`, once per operand | `a[k.b]` on a batch view, `a.rhs(x, k.b)` for a right-hand side (`batch.hh`) |
 | a private `larger()` of several `buffer_size`s and one launch alias per routine | `launch_set<Tier, T, R...>` and its `buffer_size(sized<R>(extents...)...)`; `max_size(sizes...)` |
-| `sycl::malloc_device` of `global_bytes * batch`, then `sycl::free` | `GlobalWorkspace`: allocated by its constructor or `reserve`, freed by its destructor; `get()` is the pointer |
 | `local_workspace<Potrf>(h, sz)` | the same, or the member `Potrf::local_workspace(h, sz)` (`launch.hh`) |
 | a ternary on `Tier::kind` to print the tier | `tier_name<Tier>()` (`diagnose.hh`) |
 | reading `info_out` back and testing it | `check_info<R>(infos)` (`diagnose.hh`) |
 
-Counted from `with_tier` to its closing line, the frame takes 15 lines for potrf against the
-hand-written 22 (`potrf_any_n.cc`), 18 for getrf + getrs against 23 (`getrs_any_n.cc`) and 20 for
+Counted from `with_tier` to its closing line, the frame takes 16 lines for potrf against the
+hand-written 22 (`potrf_any_n.cc`), 19 for getrf + getrs against 23 (`getrs_any_n.cc`) and 21 for
 sytrf + sytrs against 24 (`sytrf_sytrs.cc`).
 
 ### Rules of the short spelling {#device-guide-short-spelling-rules}
 
-- **Headers.** `frame.hh` holds `Frame`, `frame`, `launch_set`, `sized`, `options`, `max_size`
-  and `GlobalWorkspace`, and includes no routine. `k.run` needs the routine's
+- **Headers.** `frame.hh` holds `Frame`, `frame`, `launch_set`, `sized`, `options` and
+  `max_size`, and includes no routine. `k.run` needs the routine's
   `frame_probe`: include `<batchlas/device/frame_lapack.hh>` for a LAPACK routine and
   `<batchlas/device/frame_sparse.hh>` for `spmm` and ILU(k). Without it, `k.run` stops at the
   static_assert that begins `Frame::run: no frame_probe for this routine tag; include ...` and
@@ -216,8 +215,8 @@ sytrf + sytrs against 24 (`sytrf_sytrs.cc`).
   `rhs`.
 - **Capture by value in the kernel.** The kernel lambda is copied to the device: write it `[=]`,
   never `[&]`. Capture batch views, device pointers and scalars, as the hand-written frame does;
-  views are trivially copyable. Capture the workspace as the pointer `ws.get()` (the examples'
-  `gws`), never the `GlobalWorkspace` itself, and no host container. The with_tier and command-group
+  views are trivially copyable. Capture the workspace pointer (the examples'
+  `gws`), and no host container. The with_tier and command-group
   lambdas run on the host and may capture by reference.
 - **Choosing the tier for several routines.** with_tier walks one routine's tier list and compiles
   the kernel for every tier in it. Drive it with the routine whose tiers every other routine of the
@@ -231,26 +230,16 @@ sytrf + sytrs against 24 (`sytrf_sytrs.cc`).
   ([Diagnostics](#device-guide-diagnostics)) lists each tier's reason. Errors inside the kernel
   reach you where you wait, as with the hand-written frame (`wait_and_throw` in the examples).
 
-### One workspace across launches: GlobalWorkspace and launch_set {#device-guide-middle-layer}
-
-`GlobalWorkspace` owns a batch's global workspace in device USM, as the hand-written
-`sycl::malloc_device` and `sycl::free` do, and can serve many launches:
-
-- `GlobalWorkspace ws;` owns nothing, and `get()` is nullptr. `GlobalWorkspace(q, sz, batch)`
-  allocates `sz.global_bytes * batch` bytes on `q`'s device, or nothing when that is 0 (potrf's
-  `ws.get()` stays nullptr). It is movable, not copyable, and its destructor frees the buffer.
-- `ws.reserve(q, sz, batch)` makes it hold at least that many bytes: it frees and allocates only
-  when a shape needs more, and never shrinks. `bytes()` is the size held.
-- Like any USM allocation it does not track kernels. The launches that use the buffer must be
-  complete before `reserve` grows it or the owner is destroyed: wait for them first.
-- A negative `batch` throws `batchlas::invalid_argument`; a failed allocation,
-  `batchlas::device_error`.
+### Device calls between routines: launch_set on a fixed tier {#device-guide-middle-layer}
 
 `frame<L>(it, batch, slm, gws, sz)` takes the launch `L` (a `launch` or a `launch_set`), the
-local slices from `L::local_workspace(h, sz)` and the global buffer `gws`. The command group is
-yours, so a `local_accessor` of your own or a fixed tier fits beside them. This is geqrf, a copy
-into `Q`, then orgqr in one kernel on a fixed `Blocked` tier, one workspace serving four shapes in
-a row (`examples/device/easy_frame_reuse.cc`, the whole program under
+local slices from `L::local_workspace(h, sz)` and the global buffer `gws`: device USM of
+`sz.global_bytes * batch` bytes that you allocate and free, or nullptr when that is 0. Like any
+USM allocation it does not track kernels, so free it only after the launches that use it are
+complete. The command group is yours, so a `local_accessor` of your own or a fixed tier fits
+beside them. This is geqrf, a copy into `Q`, then orgqr in one kernel on a fixed `Blocked` tier,
+one `launch_set` type sized for each of four shapes in a row
+(`examples/device/easy_frame_reuse.cc`, the whole program under
 [Worked examples](#device-guide-example-easy-frame-reuse)):
 
 \snippet{trimleft} device/easy_frame_reuse.cc device-guide-middle-layer
@@ -304,8 +293,7 @@ on the same input. In `float`, `complex<float>`, `double` and `complex<double>` 
 the device has fp64) it runs potrf on `Reg<16>` (with a dead slot), `Cta<64>` and `Blocked<32>`
 (`Blocked<16>` for `complex<double>`), getrf and getrs through `launch_set`, and geqrf and orgqr.
 It also runs syev on the packed `Cta<8>` with default and given options, sytrf and sytrs, and
-gesvd at 40 x 33 and 33 x 40 through `sized<>`, and checks that a caller-owned `GlobalWorkspace`,
-grown and reused across shapes, gives the results of a fresh, exactly sized one.
+gesvd at 40 x 33 and 33 x 40 through `sized<>`.
 `tests/device_easy_batch_tests.cc` does the same for `BatchMat` items, `rhs`, `BatchVec` and
 `BatchCsr` items.
 
@@ -332,8 +320,8 @@ views have not changed since.
 <!-- COST-EVIDENCE -->
 Timed against the hand-written frame on an RTX 4090 (DPC++/CUDA, `float`, 2026-12-04; 16 rounds of
 alternating order at a saturating batch and at batch 16), on the earlier form of this API that also
-had a host launcher, the spelling that remains (frame, `launch_set`, `GlobalWorkspace` and batch
-views in your own kernel, measured there as the middle layer) showed no device-time difference
+had a host launcher, the spelling that remains (frame, `launch_set` and batch views in your own
+kernel, measured there as the middle layer) showed no device-time difference
 the measurement could resolve, and every output was bit-identical. The getrf + getrs and
 sytrf + sytrs `Cta<32>` timings were bimodal from run to run, so there a difference of a few
 percent is not excluded. The spelling as it now stands has had its SASS compared (the table above)
@@ -591,7 +579,7 @@ Each family links its reference group, where every member has its contract. Tier
 `WorkspaceSize`, `Workspace`, `Plan`, `carve_local`, `carve_global`,
 `sub_workspace`, `global_slice` (`workspace.hh`). The [short spelling](#device-guide-short-spelling):
 `Frame`, `frame`, `launch_set`, `sized` / `sized_routine`, `max_size`,
-`options` / `options_arg`, `GlobalWorkspace`, `frame_probe` / `frame_probe_base` (`frame.hh`; the
+`options` / `options_arg`, `frame_probe` / `frame_probe_base` (`frame.hh`; the
 probes are in `frame_lapack.hh` and `frame_sparse.hh`). [Diagnostics](#device-guide-diagnostics):
 `tier_name`, `tier_kind`, `explain_tier`, `TierChoice`, `TierCheck`, `TierReject`,
 `describe_info`, `check_info`, `check_info_or_throw`, `InfoCheck` (`diagnose.hh`).
@@ -827,8 +815,8 @@ No tier: the `l3::cfg` preset fixes the executor and the local stage.
 
 ### Cholesky, short spelling: easy_potrf.cc {#device-guide-example-easy-potrf}
 
-potrf_any_n.cc with `frame`, `k.run`, `k.store_info`, a `batch_square_mat` view, a
-`GlobalWorkspace`, `tier_name` and `check_info`; batch 253 leaves dead slots in the packed
+potrf_any_n.cc with `frame`, `k.run`, `k.store_info`, a `batch_square_mat` view, `tier_name`
+and `check_info`; batch 253 leaves dead slots in the packed
 `Reg<8>` launch.
 
 \include device/easy_potrf.cc
@@ -854,11 +842,10 @@ gemm_group.cc on `l3::cfg::Default<float>`, with `require_launch` checking the d
 
 \include device/easy_gemm.cc
 
-### One workspace reused: easy_frame_reuse.cc {#device-guide-example-easy-frame-reuse}
+### Device calls between routines: easy_frame_reuse.cc {#device-guide-example-easy-frame-reuse}
 
 geqrf, `lacpy`, a barrier and orgqr in one kernel through `launch_set` and `frame` on a fixed tier,
-over four shapes; one `GlobalWorkspace` grows with `reserve`, and each launch is waited for before
-the next `reserve`.
+over four shapes; each launch allocates its global workspace and frees it after the wait.
 
 \include device/easy_frame_reuse.cc
 

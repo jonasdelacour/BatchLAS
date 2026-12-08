@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// One GlobalWorkspace across launches of different shapes, and device calls between two routines
-// of one kernel. Q = orgqr(geqrf(A)) for batches of m x n matrices, several shapes in a row:
-// launch_set runs geqrf then orgqr on one tier, a lacpy and a barrier between them copy R's
-// reflectors into Q, and reserve grows the one workspace for the largest shape so far and keeps it
-// for smaller ones. Each launch is waited for before the next reserve, which may free the buffer.
+// Two routines in one kernel with device calls between them, over several shapes with one launch
+// type. Q = orgqr(geqrf(A)) for batches of m x n matrices: launch_set runs geqrf then orgqr on one
+// tier, sized for each shape by buffer_size(sized<geqrf>(m, n), sized<orgqr>(m, n)), and a lacpy
+// and a barrier between the routines copy R's reflectors into Q. Each launch gets its own global
+// workspace of batch * sz.global_bytes bytes, freed after its wait.
 // Exit 0 when every max |Q^T Q - I| and max |Q R - A| / max|A| is small, else 1.
 #include <batchlas/device/batch.hh>
 #include <batchlas/device/frame_lapack.hh>
@@ -48,7 +48,6 @@ int check(const std::vector<T>& ha, const std::vector<T>& hr, const std::vector<
 int main() {
     sycl::queue q;
     const int batch = 33;
-    device::GlobalWorkspace ws;  // one owner for every launch below
     int bad = 0;
     for (auto [m, n] : {std::pair{40, 40}, std::pair{75, 40}, std::pair{120, 33}, std::pair{64, 64}}) {
         const auto a = device::batch_mat(sycl::malloc_device<T>(std::size_t(m + 3) * n * batch, q), m, n, m + 3);
@@ -63,8 +62,8 @@ int main() {
 
         // [device-guide-middle-layer] begin
         const auto sz = Set::buffer_size(device::sized<geqrf>(m, n), device::sized<orgqr>(m, n));
-        ws.reserve(q, sz, batch);  // grows only when this shape needs more
-        std::byte* const gws = ws.get();
+        const std::size_t gbytes = sz.global_bytes * batch;
+        auto* gws = gbytes ? sycl::malloc_device<std::byte>(gbytes, q) : nullptr;
         q.submit([&](sycl::handler& h) {
              const auto slm = Set::local_workspace(h, sz);
              h.parallel_for(Set::nd_range(batch),
@@ -75,7 +74,8 @@ int main() {
                  k.ex.barrier(device::Mem::Global);
                  k.run(orgqr{}, qv[k.b], t[k.b]);
              });
-         }).wait_and_throw();  // before the next reserve
+         }).wait_and_throw();
+        if (gws) sycl::free(gws, q);  // only after the kernel completes
         // [device-guide-middle-layer] end
 
         std::vector<T> hr(ha.size()), hq(std::size_t(qv.stride) * batch);
@@ -85,6 +85,6 @@ int main() {
             sycl::free(ptr, q);
         bad += check(ha, hr, hq, a, qv, m, n, batch);
     }
-    std::printf("easy_frame_reuse: one GlobalWorkspace of %zu bytes served every launch\n", ws.bytes());
+    std::printf("easy_frame_reuse: one launch_set type served every shape\n");
     return bad == 0 ? 0 : 1;
 }
