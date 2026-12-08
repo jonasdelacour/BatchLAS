@@ -2,7 +2,7 @@
 #pragma once
 /// @file
 /// @ingroup api_device_sparse
-/// @brief frame_probe for the sparse routine tags, so Frame::run and for_each_matrix
+/// @brief frame_probe for the sparse routine tags, so Frame::run
 /// (`<batchlas/device/frame.hh>`) can call spmm, iluk_factorize and iluk_apply.
 ///
 /// The sparse counterpart of `<batchlas/device/frame_lapack.hh>`: one declaration-only probe per

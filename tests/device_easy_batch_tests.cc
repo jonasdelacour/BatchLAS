@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// device_easy_batch_tests: batch.hh, sparse_batch.hh and usm_batch.hh. A[b] must be the operand
+// device_easy_batch_tests: batch.hh and sparse_batch.hh. A[b] must be the operand
 // the hand-written spelling builds, so the references are the host index formula (addresses) and
 // the hand-written kernel (routine results, compared bit for bit).
 // Guards (agent-guide section 8): ld = m + 3 and a stride gap past ld * n (non-natural strides);
@@ -7,16 +7,14 @@
 // potrf on the packed Reg<8> tier at batch 1029 (dead slots in the last work-group, >= 1024);
 // getrs with a non-square B and ipiv; spmm with padded nz and row-offset strides.
 // Red set (made once, 2026-12-03, Apple M5 / AdaptiveCpp Metal): BatchMat::operator[] at
-// p + b * (stride - 1) failed every case but the owners one, float and complex<float>;
+// p + b * (stride - 1) failed every case, float and complex<float> (re-made 2026-12-08);
 // batch_square_mat(p, n, ld, stride) storing stride - 1 failed the host case, the addresses
-// and potrf, float and complex<float>. RTX 4090 / DPC++ CUDA: upload and download without
-// q_.wait() failed UploadAndDownloadOrderAfterQueuedKernels in 5 of 5 runs.
+// and potrf, float and complex<float>.
 #include <tests/device_core_common.hh>
 #include <batchlas/device/batch.hh>
 #include <batchlas/device/lapack.hh>
 #include <batchlas/device/sparse_batch.hh>
 #include <batchlas/device/sparse_run.hh>
-#include <batchlas/device/usm_batch.hh>
 
 #include <cmath>
 #include <cstddef>
@@ -242,9 +240,9 @@ TYPED_TEST(DeviceEasyBatchTest, PotrfRegPackedSpellingsAgreeBitForBit) {
     EXPECT_TRUE(same_vec(info[0], info[1]));
 }
 
-// getrf + getrs (Blocked<32>), non-square B, ipiv: hand-written pointers and malloc_device
-// against UsmBatchMat / UsmBatchVec owners and their views.
-TYPED_TEST(DeviceEasyBatchTest, GetrsOwnersAndViewsAgreeBitForBit) {
+// getrf + getrs (Blocked<32>), non-square B, ipiv: hand-written mat/vec against the batch views
+// A[s], P[s] and A.rhs(X, s) over a second copy of the same data.
+TYPED_TEST(DeviceEasyBatchTest, GetrsViewsAgreeBitForBit) {
     using T = TypeParam;
     auto& d = this->dev;
     using GetrsRoutine = dv::routine::getrs<Transpose::NoTrans>;
@@ -283,20 +281,12 @@ TYPED_TEST(DeviceEasyBatchTest, GetrsOwnersAndViewsAgreeBitForBit) {
          });
      }).wait_and_throw();
 
-    auto A = dv::UsmBatchMat<T>::square(d.q(), batch, n, lda);
-    dv::UsmBatchMat<T> X(d.q(), batch, n, nrhs, ldb);
-    dv::UsmBatchVec<int> P(d.q(), batch, n), I(d.q(), batch, 1);
-    ASSERT_EQ(A.size(), ha.size());
-    ASSERT_EQ(X.view().index(2, 1, 3), std::size_t(3 * sb + ldb + 2));
-    A.upload(ha);
-    X.upload(hb);
-    P.upload(neg);
-    I.upload(std::vector<int>(batch, -1));
-    const auto av = A.view();
+    const auto av = dv::batch_square_mat(d.up(ha), n, lda);
     static_assert(std::is_same_v<std::remove_const_t<decltype(av)>, dv::BatchMat<T, true>>);
-    const auto xv = X.view();
-    const auto pv = P.view();
-    const auto iv = I.view();
+    const auto xv = dv::batch_mat(d.up(hb), n, nrhs, ldb);
+    ASSERT_EQ(xv.index(2, 1, 3), std::size_t(3 * sb + ldb + 2));
+    const auto pv = dv::batch_vec(d.up(neg), n);
+    const auto iv = dv::batch_vec(d.template alloc<int>(batch, -1), 1);
     d.q().submit([&](sycl::handler& cgh) {
          auto slm = dv::local_workspace<Getrs>(cgh, sz);
          cgh.parallel_for(Getrs::nd_range(batch), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Getrs::sg_size) {
@@ -313,10 +303,10 @@ TYPED_TEST(DeviceEasyBatchTest, GetrsOwnersAndViewsAgreeBitForBit) {
     for (int b = 0; b < batch; ++b) ASSERT_EQ(info[b], 0) << "item " << b;
     const auto xh = d.down(x, hb.size());
     EXPECT_FALSE(same_vec(xh, hb)) << "the solve ran";
-    EXPECT_TRUE(same_vec(xh, X.download())) << "X";
-    EXPECT_TRUE(same_vec(d.down(a, ha.size()), A.download())) << "LU";
-    EXPECT_TRUE(same_vec(d.down(ipiv, neg.size()), P.download())) << "ipiv";
-    EXPECT_TRUE(same_vec(info, I.download())) << "info";
+    EXPECT_TRUE(same_vec(xh, d.down(xv.p, hb.size()))) << "X";
+    EXPECT_TRUE(same_vec(d.down(a, ha.size()), d.down(av.p, ha.size()))) << "LU";
+    EXPECT_TRUE(same_vec(d.down(ipiv, neg.size()), d.down(pv.p, neg.size()))) << "ipiv";
+    EXPECT_TRUE(same_vec(info, d.down(iv.p, batch))) << "info";
 }
 
 // spmm: CsrItem built by hand against batch_csr<const T>(...)[s], B and C through batch_mat.
@@ -377,88 +367,6 @@ TYPED_TEST(DeviceEasyBatchTest, SpmmCsrSpellingsAgreeBitForBit) {
     }
     EXPECT_FALSE(same_vec(got[0], hc)) << "the product ran";
     EXPECT_TRUE(same_vec(got[0], got[1])) << "batch_csr(...)[s] and the hand-written CsrItem differ";
-}
-
-TEST(DeviceEasyBatchOwners, UploadDownloadMoveAndRefusals) {
-    Dev d;
-    if (!d.ctx) GTEST_SKIP() << "no SYCL device visible";
-    constexpr int batch = 4, m = 3, n = 2, ld = m + 2;
-    std::vector<float> h(std::size_t(ld) * n * batch);
-    for (std::size_t k = 0; k < h.size(); ++k) h[k] = float(k) + 0.5f;
-    dv::UsmBatchMat<float> A(d.q(), batch, m, n, ld);
-    EXPECT_EQ(A.batch(), batch);
-    EXPECT_EQ(A.size(), h.size());
-    EXPECT_EQ(A.view().p, A.data());
-    EXPECT_EQ(A.view().stride, long(ld) * n);
-    A.upload(h);
-    EXPECT_TRUE(same_vec(A.download(), h));
-    dv::UsmBatchMat<float> B = std::move(A);
-    EXPECT_EQ(A.data(), nullptr);
-    EXPECT_EQ(A.size(), 0u);
-    EXPECT_TRUE(A.download().empty());
-    EXPECT_TRUE(same_vec(B.download(), h));
-    dv::UsmBatchMat<float> C(d.q(), 1, 1, 1);
-    C = std::move(B);
-    EXPECT_TRUE(same_vec(C.download(), h));
-    EXPECT_EQ(C.view().ld, ld);
-    dv::UsmBatchMat<float> E(d.q(), 2, 4, 3);
-    EXPECT_EQ(E.view().ld, 4);
-    EXPECT_EQ(E.size(), 24u);
-    auto Sq = dv::UsmBatchMat<float>::square(d.q(), 2, 3);
-    static_assert(std::is_same_v<decltype(Sq.view()), dv::BatchMat<float, true>>);
-    EXPECT_EQ(Sq.view().ld, 3);
-    EXPECT_EQ(Sq.view().stride, 9);
-    EXPECT_EQ(dv::UsmBatchMat<float>::square(d.q(), 2, 3, 5).size(), 30u);
-    EXPECT_THROW((dv::UsmBatchMat<float, true>(d.q(), 2, 3, 4)), batchlas::invalid_argument);
-    EXPECT_THROW(dv::UsmBatchMat<float>::square(d.q(), 2, 3, 2), batchlas::invalid_argument);
-    dv::UsmBatchVec<int> V(d.q(), 0, 5);
-    EXPECT_EQ(V.data(), nullptr);
-    EXPECT_TRUE(V.download().empty());
-    EXPECT_THROW(dv::UsmBatchMat<float>(d.q(), batch, m, n, m - 1), batchlas::invalid_argument);
-    EXPECT_THROW(dv::UsmBatchMat<float>(d.q(), -1, m, n), batchlas::invalid_argument);
-    EXPECT_THROW(dv::UsmBatchVec<int>(d.q(), 1 << 16, 1 << 15), batchlas::invalid_argument) << "b * n would overflow the int offset";
-    EXPECT_NO_THROW(dv::UsmBatchVec<int>(d.q(), 0, std::numeric_limits<int>::max()));
-    EXPECT_THROW(dv::UsmBatchVec<int>(d.q(), batch, -2), batchlas::invalid_argument);
-    EXPECT_THROW(C.upload(std::vector<float>(h.size() - 1)), batchlas::invalid_argument);
-    static_assert(!std::is_copy_constructible_v<dv::UsmBatchMat<float>> && !std::is_copy_assignable_v<dv::UsmBatchVec<int>>);
-    static_assert(std::is_nothrow_move_constructible_v<dv::UsmBatchMat<float>>);
-}
-
-// upload and download order after work already submitted to an out-of-order queue: a slow
-// kernel writes X (download must see its result) and then reads X into Y while X is
-// re-uploaded (the kernel must read the old contents). AdaptiveCpp Metal ran these in order
-// even without the waits (2026-12-03), so this guard can only fail on a backend that overlaps.
-TEST(DeviceEasyBatchOwners, UploadAndDownloadOrderAfterQueuedKernels) {
-    Dev d;
-    if (!d.ctx) GTEST_SKIP() << "no SYCL device visible";
-    sycl::queue q(d.q().get_context(), d.q().get_device());
-    ASSERT_FALSE(q.is_in_order());
-    constexpr int batch = 64, n = 256, spin = 200000;
-    dv::UsmBatchVec<float> X(q, batch, n), Y(q, batch, n);
-    X.upload(std::vector<float>(X.size(), 0.0f));
-    Y.upload(std::vector<float>(Y.size(), 0.0f));
-    const auto x = X.view();
-    const auto y = Y.view();
-    auto slow = [](int i) {
-        float acc = 0;
-        for (int k = 0; k < spin + i % 2; ++k) acc = acc * 0.999999f + 1e-7f;
-        return acc < -1.0f ? 1.0f : 0.0f;  // never true; keeps the loop
-    };
-    q.parallel_for(sycl::range<1>(batch * n), [=](sycl::item<1> it) {
-        const int i = int(it.get_linear_id());
-        x[i / n](i % n) = 1.0f + slow(i);
-    });
-    const auto got = X.download();
-    EXPECT_EQ(std::count(got.begin(), got.end(), 1.0f), std::ptrdiff_t(got.size())) << "download read before the kernel's writes";
-    q.parallel_for(sycl::range<1>(batch * n), [=](sycl::item<1> it) {
-        const int i = int(it.get_linear_id());
-        y[i / n](i % n) = x[i / n](i % n) + slow(i);
-    });
-    X.upload(std::vector<float>(X.size(), 7.0f));
-    const auto ys = Y.download();
-    EXPECT_EQ(std::count(ys.begin(), ys.end(), 1.0f), std::ptrdiff_t(ys.size())) << "upload overwrote X under a kernel still reading it";
-    const auto xs = X.download();
-    EXPECT_EQ(std::count(xs.begin(), xs.end(), 7.0f), std::ptrdiff_t(xs.size()));
 }
 
 }  // namespace

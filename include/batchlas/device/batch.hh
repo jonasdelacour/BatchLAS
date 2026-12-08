@@ -32,8 +32,8 @@ namespace batchlas::device {
 /// leading dimension ld.
 /// @ingroup api_device_operands
 ///
-/// Trivially copyable: capture it in the kernel by value. Make it with batch_mat, or take it
-/// from an owner's `view()` (`<batchlas/device/usm_batch.hh>`).
+/// Trivially copyable: capture it in the kernel by value. Make it with batch_mat or
+/// batch_square_mat over the batch's device pointer.
 ///
 /// Square items: batch_square_mat, or `square()`. Its `A[b]` is `device::mat(q, n, n, ld)`, one
 /// extent for rows and columns as the hand-written square spelling has, so a routine's
@@ -46,8 +46,8 @@ namespace batchlas::device {
 /// Member order is part of the cost: DPC++ passes a captured descriptor as one by-value kernel
 /// argument, and n and ld in one aligned 8-byte slot load as a pair, as two captured ints do.
 /// Remainder (DPC++, sm_89): a hand-written `parallel_for` capturing the descriptor rather than
-/// scalars gives potrf Reg<8> 3 more SASS instructions, as any captured struct does; inside
-/// for_each_matrix the kernels are identical.
+/// scalars gives potrf Reg<8> 3 more SASS instructions, as any captured struct does; a kernel
+/// that captures the pointer and extents and builds `device::mat` itself has none.
 /// @tparam T the element type (const for a read-only batch)
 /// @tparam Square true when every item is n x n (batch_square_mat, `square()`); then m equals n
 template <class T, bool Square = false> struct BatchMat {
@@ -146,7 +146,7 @@ template <class T, class Inc = Unit> struct BatchVec {
 ///
 /// Pointer, n and stride only: a kernel captures nothing the hand-written `vec(q, n)` lacks.
 /// `b * stride` is an int product, as the hand-written `vec(ipiv + b * n, n)`: batch * stride must
-/// fit an int (UsmBatchVec checks). A 64-bit product costs getrf+getrs Blocked<32> 8 registers.
+/// fit an int (the caller checks). A 64-bit product costs getrf+getrs Blocked<32> 8 registers.
 /// @tparam T the element type (const for a read-only batch)
 template <class T> struct BatchVec<T, Unit> {
     using value_type = std::remove_cv_t<T>;  ///< The element type without cv.

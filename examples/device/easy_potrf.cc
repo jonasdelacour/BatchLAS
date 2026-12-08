@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
-// potrf_any_n.cc in the short spelling: device::for_each_matrix (frame.hh) picks the tier for n,
-// owns the workspace, launches the kernel and calls the body per work-item with its frame k; k.run
-// adds the workspace and dead-slot flag, k.store_info stores from a live slot's leader. a[b] is
-// item b of the UsmBatchMat. Exit 0 when every residual max |L L^T - A| / (n max|A|) is small.
+// potrf_any_n.cc with frame.hh's helpers in the same user kernel: with_tier picks the tier for n
+// on the host and the user submits the kernel as before; inside it, frame<Potrf>(...) gives the
+// work-item's executor, matrix index, dead-slot flag and workspace in one call, k.run adds the
+// workspace and the flag to the call, and k.store_info stores from a live slot's leader. a[k.b] is
+// matrix b of a batch_square_mat view over the device pointer. Exit 0 when every info is 0 and
+// every residual max |L L^T - A| / (n max|A|) is small, else 1.
+#include <batchlas/device/batch.hh>
 #include <batchlas/device/diagnose.hh>
 #include <batchlas/device/frame_lapack.hh>
-#include <batchlas/device/usm_batch.hh>
 
 #include <cmath>
 #include <cstdio>
@@ -13,27 +15,45 @@
 
 using namespace batchlas;  // device::, Uplo
 using T = float;
-using Potrf = device::routine::potrf<Uplo::Lower>;
+using PotrfRoutine = device::routine::potrf<Uplo::Lower>;
 
 int run(sycl::queue& q, int n, int batch) {
-    auto A = device::UsmBatchMat<T>::square(q, batch, n, n + 3);  // a padded leading dimension
-    device::UsmBatchVec<int> info(q, batch, 1);
-    const auto a = A.view();
-    std::vector<T> host(A.size(), T(0));
+    const int ld = n + 3;  // a padded leading dimension
+    const auto a = device::batch_square_mat(sycl::malloc_device<T>(std::size_t(ld) * n * batch, q), n, ld);
+    int* const info = sycl::malloc_device<int>(batch, q);
+    std::vector<T> host(std::size_t(ld) * n * batch, T(0));
     for (int b = 0; b < batch; ++b)  // A = I n + a small symmetric perturbation: SPD
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) host[a.index(i, j, b)] = (i == j ? T(n) : T(0)) + T(1) / T(1 + i + j + b % 7);
-    A.upload(host);
+    q.copy(host.data(), a.p, host.size()).wait();
 
+    const char* tier = "";
     // [easy-potrf] begin
-    int* const inf = info.data();
-    const auto ran = device::for_each_matrix<Potrf, T>(q, batch, n, [=](const auto& k) {  // [=], never [&]
-        k.store_info(inf, k.run(a[k.b]));  // device::potrf<Uplo::Lower, Tier>(k.ex, a[k.b], k.ws, k.live)
+    device::with_tier<PotrfRoutine, T>(q.get_device(), n, [&]<class Tier>(Tier) {
+        tier = device::tier_name<Tier>();
+        using Potrf = device::launch<PotrfRoutine, Tier, T>;
+        const auto sz = Potrf::buffer_size(n);
+        const device::GlobalWorkspace ws(q, sz, batch);  // potrf needs none: ws.get() is nullptr
+        std::byte* const gws = ws.get();
+        q.submit([&](sycl::handler& h) {
+             const auto slm = Potrf::local_workspace(h, sz);
+             h.parallel_for(Potrf::nd_range(batch),
+                 [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Potrf::sg_size) {  // [=], never [&]
+                 const auto k = device::frame<Potrf>(it, batch, slm, gws, sz);
+                 k.store_info(info, k.run(a[k.b]));  // Potrf::run(k.ex, a[k.b], k.ws, k.live)
+             });
+         }).wait_and_throw();
     });
     // [easy-potrf] end
 
-    if (const auto c = device::check_info<Potrf>(info.download()); !c) return std::printf("easy_potrf: n=%d %s\n", n, c.message().c_str()), 1;
-    const std::vector<T> l = A.download();
+    std::vector<T> l(host.size());
+    std::vector<int> hinfo(batch);
+    q.copy(a.p, l.data(), l.size()).wait();
+    q.copy(info, hinfo.data(), batch).wait();
+    sycl::free(a.p, q);
+    sycl::free(info, q);
+    if (const auto c = device::check_info<PotrfRoutine>(hinfo); !c)
+        return std::printf("easy_potrf: n=%d %s\n", n, c.message().c_str()), 1;
     double worst = 0;
     for (int b = 0; b < batch; ++b)
         for (int j = 0; j < n; ++j)
@@ -42,7 +62,7 @@ int run(sycl::queue& q, int n, int batch) {
                 for (int k = 0; k <= j; ++k) s += double(l[a.index(i, k, b)]) * double(l[a.index(j, k, b)]);
                 worst = std::fmax(worst, std::fabs(s - double(host[a.index(i, j, b)])) / (n * (n + 1.0)));
             }
-    std::printf("easy_potrf: n=%-4d batch %-4d tier %s<%d> residual %.2e\n", n, batch, ran.kind, ran.bound, worst);
+    std::printf("easy_potrf: n=%-4d batch %-4d tier %-11s residual %.2e\n", n, batch, tier, worst);
     return worst < 64 * 1.2e-7 ? 0 : 1;
 }
 

@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: MIT
-// sytrf_sytrs.cc in the short spelling: A X = B for a batch of n x n symmetric indefinite
-// matrices, any n, by sytrf then sytrs in one kernel. The two routines size their workspace at
-// different extents, sytrf at n and sytrs at n and nrhs: each is named with its own
-// sized<Routine>(extents...), and for_each_matrix (frame.hh) shares one workspace of their
-// max_size (the private `larger` of sytrf_sytrs.cc). Neither routine takes a dead-slot flag; k.run
-// passes the workspace alone. UsmBatchMat and UsmBatchVec own the batches. float, and double where
-// the device has fp64. Exit 0 when every max |A X - B| / (n max|A| max|X|) is small and every
-// info is 0, else 1.
+// sytrf_sytrs.cc with frame.hh's helpers in the same user kernel: A X = B for a batch of n x n
+// symmetric indefinite matrices, any n, by sytrf then sytrs in one kernel. with_tier walks
+// sytrf's tiers (Cta<32> up to n = 32, then Blocked<1>; sytrs offers both on the same executor).
+// The two routines size their workspace at different extents, sytrf at n and sytrs at n and nrhs:
+// launch_set::buffer_size takes each as sized<Routine>(extents...) and returns their max_size (the
+// private `larger` of sytrf_sytrs.cc). Neither routine takes a dead-slot flag; k.run passes the
+// workspace alone. float, and double where the device has fp64. Exit 0 when every info is 0 and
+// every max |A X - B| / (n max|A| max|X|) is small, else 1.
+#include <batchlas/device/batch.hh>
 #include <batchlas/device/diagnose.hh>
 #include <batchlas/device/frame_lapack.hh>
-#include <batchlas/device/usm_batch.hh>
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <type_traits>
 #include <vector>
 
 using namespace batchlas;
@@ -23,13 +22,13 @@ using Sytrf = device::routine::sytrf<Uplo::Lower>;
 using Sytrs = device::routine::sytrs<Uplo::Lower>;
 
 template <class T> int run(sycl::queue& q, const char* type, int n, int nrhs, int batch) {
-    auto A = device::UsmBatchMat<T>::square(q, batch, n, n + 3);  // padded leading dimensions
-    device::UsmBatchMat<T> X(q, batch, n, nrhs, n + 1);  // B in, X out
-    device::UsmBatchVec<int> piv(q, batch, n), info(q, batch, 1);
-    const auto a = A.view();
-    const auto x = X.view();
-    const auto p = piv.view();
-    std::vector<T> ha(A.size(), T(0)), hb(X.size(), T(0));
+    const int lda = n + 3, ldb = n + 1;  // padded leading dimensions
+    const auto a = device::batch_square_mat(sycl::malloc_device<T>(std::size_t(lda) * n * batch, q), n, lda);
+    // B in, X out
+    const auto x = device::batch_mat(sycl::malloc_device<T>(std::size_t(ldb) * nrhs * batch, q), n, nrhs, ldb);
+    const auto p = device::batch_vec(sycl::malloc_device<int>(std::size_t(n) * batch, q), n);
+    int* const info = sycl::malloc_device<int>(batch, q);
+    std::vector<T> ha(std::size_t(a.stride) * batch, T(0)), hb(std::size_t(x.stride) * batch, T(0));
     for (int b = 0; b < batch; ++b) {  // zeros on every third diagonal entry force 2 x 2 pivots
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i)
@@ -38,23 +37,42 @@ template <class T> int run(sycl::queue& q, const char* type, int n, int nrhs, in
         for (int j = 0; j < nrhs; ++j)
             for (int i = 0; i < n; ++i) hb[x.index(i, j, b)] = T(1 + (i * 7 + j * 3 + b) % 11) / T(11);
     }
-    A.upload(ha);
-    X.upload(hb);
+    q.copy(ha.data(), a.p, ha.size()).wait();
+    q.copy(hb.data(), x.p, hb.size()).wait();
 
+    const char* tier = "";
     // [easy-sytrs] begin
-    int* const inf = info.data();
-    const auto ran = device::for_each_matrix<T>(q, batch, n, device::sized<Sytrf>(n), device::sized<Sytrs>(n, nrhs), [=](const auto& k) {  // [=], never [&]
-        // Branching on r around k.run is safe only on a tier without dead slots, one executor per
-        // work-group: the frame picks such tiers here because neither routine takes live.
-        static_assert(!std::remove_cvref_t<decltype(k)>::packed);
-        int r = k.run(Sytrf{}, a[k.b], p[k.b]);
-        if (r == 0) r = k.run(Sytrs{}, a[k.b], p[k.b], a.rhs(x, k.b));
-        k.store_info(inf, r);
+    device::with_tier<Sytrf, T>(q.get_device(), n, [&]<class Tier>(Tier) {
+        tier = device::tier_name<Tier>();
+        using Set = device::launch_set<Tier, T, Sytrf, Sytrs>;
+        // Branching on r around k.run is safe only on a tier without dead slots, one matrix per
+        // work-group: neither routine takes live, so none of sytrf's tiers is packed.
+        static_assert(Set::per_group == 1);
+        const auto sz = Set::buffer_size(device::sized<Sytrf>(n), device::sized<Sytrs>(n, nrhs));
+        const device::GlobalWorkspace ws(q, sz, batch);
+        std::byte* const gws = ws.get();
+        q.submit([&](sycl::handler& h) {
+             const auto slm = Set::local_workspace(h, sz);
+             h.parallel_for(Set::nd_range(batch),
+                 [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(Set::sg_size) {  // [=], never [&]
+                 const auto k = device::frame<Set>(it, batch, slm, gws, sz);
+                 int r = k.run(Sytrf{}, a[k.b], p[k.b]);
+                 if (r == 0) r = k.run(Sytrs{}, a[k.b], p[k.b], a.rhs(x, k.b));
+                 k.store_info(info, r);
+             });
+         }).wait_and_throw();
     });
     // [easy-sytrs] end
 
-    if (const auto c = device::check_info<Sytrf>(info.download()); !c) return std::printf("easy_sytrs: %s n=%d %s\n", type, n, c.message().c_str()), 1;
-    const std::vector<T> hx = X.download();
+    std::vector<T> hx(hb.size());
+    std::vector<int> hinfo(batch);
+    q.copy(x.p, hx.data(), hx.size()).wait();
+    q.copy(info, hinfo.data(), batch).wait();
+    for (void* ptr : {static_cast<void*>(a.p), static_cast<void*>(x.p), static_cast<void*>(p.p),
+                      static_cast<void*>(info)})
+        sycl::free(ptr, q);
+    if (const auto c = device::check_info<Sytrf>(hinfo); !c)
+        return std::printf("easy_sytrs: %s n=%d %s\n", type, n, c.message().c_str()), 1;
     double worst = 0;
     for (int b = 0; b < batch; ++b) {
         double amax = 0, xmax = 0, rmax = 0;
@@ -69,7 +87,8 @@ template <class T> int run(sycl::queue& q, const char* type, int n, int nrhs, in
             }
         worst = std::fmax(worst, rmax / (n * amax * xmax));
     }
-    std::printf("easy_sytrs: %-6s n=%-4d nrhs %d batch %-4d tier %s<%d> residual %.2e\n", type, n, nrhs, batch, ran.kind, ran.bound, worst);
+    std::printf("easy_sytrs: %-6s n=%-4d nrhs %d batch %-4d tier %-11s residual %.2e\n", type, n, nrhs, batch, tier,
+                worst);
     return worst < 16 * double(std::numeric_limits<T>::epsilon()) ? 0 : 1;
 }
 

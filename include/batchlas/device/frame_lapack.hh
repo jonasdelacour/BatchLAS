@@ -2,7 +2,7 @@
 #pragma once
 /// @file
 /// @ingroup api_device_launch
-/// @brief frame_probe for every LAPACK routine tag, so Frame::run and for_each_matrix
+/// @brief frame_probe for every LAPACK routine tag, so Frame::run
 /// (`<batchlas/device/frame.hh>`) can call the LAPACK routines.
 ///
 /// One probe per routine_call of `<batchlas/device/lapack_run.hh>`: the same function with the

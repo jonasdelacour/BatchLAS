@@ -18,18 +18,23 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 - The device API's short spelling, all additive (the hand-written launch frame is unchanged;
   [the short spelling](guide/device-api.md#device-guide-short-spelling)):
-  - `device::for_each_matrix` (`<batchlas/device/frame.hh>`, with `frame_lapack.hh` or
-    `frame_sparse.hh` for the routines) picks the tier, owns the workspaces and launches the
-    kernel, blocking, or without waiting on a caller-owned `GlobalWorkspace` that it grows and
-    reuses. In its body `k.run(operands...)` passes the executor, workspace, options and `live`,
-    and `k.store_info(out, info)` is the guarded info write. A routine whose workspace depends on
-    more than `n` is named with every extent, `sized<routine::geqrf>(m, n)`. `launch_set`,
-    `sized`, `frame`, `GlobalWorkspace`, `max_size` and `store_info` are its pieces, usable on
-    their own.
+  - In your own kernel, `device::frame<L>(it, batch, slm, gws, sz)` (`<batchlas/device/frame.hh>`,
+    with `frame_lapack.hh` or `frame_sparse.hh` for the routines) gives the work-item's executor,
+    matrix index, dead-slot flag and workspace in one call; `k.run(operands...)` passes the
+    executor, workspace, options and `live` as the routine takes them, and
+    `k.store_info(out, info)` is the guarded info write. You still call `with_tier`, submit the
+    kernel and wait.
+  - `device::launch_set<Tier, T, Routines...>` runs several routines in one kernel on one tier,
+    sized by `buffer_size(sized<Routine>(extents...)...)`; a routine whose workspace depends on
+    more than `n` is named with every extent, `sized<routine::geqrf>(m, n)`. `max_size`,
+    `launch::local_workspace` and `store_info` (`launch.hh`) are the smaller pieces.
+  - `device::GlobalWorkspace` owns a global workspace in device USM: `reserve` grows it and never
+    shrinks it, `get()` is the pointer a kernel captures. Launches that use it must be complete
+    before it grows or is destroyed.
   - `device::BatchMat`, `BatchVec`, `BatchCsr` (`batch_mat`, `batch_square_mat`, `batch_vec`,
-    `batch_csr`) give item `b` of a batch as `a[b]`, and `a.rhs(x, b)` a right-hand side with
-    `a`'s row count; `UsmBatchMat` and `UsmBatchVec` own the
-    device memory (`<batchlas/device/batch.hh>`, `sparse_batch.hh`, `usm_batch.hh`).
+    `batch_csr`) are views over a batch in memory you own: `a[b]` is item `b`, and
+    `a.rhs(x, b)` a right-hand side with `a`'s row count (`<batchlas/device/batch.hh>`,
+    `sparse_batch.hh`).
   - `device::tier_name`, `explain_tier`, `describe_info`, `check_info` and `check_info_or_throw`
     say which tier runs and why, and what an `info` value means (`<batchlas/device/diagnose.hh>`).
   - `device::l3::launch<Cfg>`, `l3::cfg::Default<T>`, `l3::can_launch` and `l3::require_launch`
