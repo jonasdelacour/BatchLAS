@@ -76,8 +76,8 @@ ragged calls; not done.
 
 ## stedc: eigenvalues-only still builds eigenvectors
 
-Open as a cost, avoided by `syev` (which uses `stebz` for values-only; no internal caller passes
-`NoEigenVectors` to `stedc`). Each merge builds its secular vector from the last row of the left
+Open as a cost. `syev` avoids it (values only through `stebz`); `device::syevd` without vectors
+pays it, and is still faster than the QL sweep ([below](#stedc-complex-syevd)). Each merge builds its secular vector from the last row of the left
 child's eigenvectors and the first row of the right child's. The recursive driver used to forward
 `NoEigenVectors` to the leaf `steqr_dispatch`, which then wrote no vectors, so every merge read the
 zeroed matrix: all of z deflated and the "eigenvalues" were the sorted torn diagonal, finite and
@@ -112,6 +112,38 @@ than copying); leaves are copied, because doubling the leaf leading dimension sl
 Deflation uses LAPACK's absolute \f$\mathrm{tol} = 8\varepsilon\max(\lVert D\rVert_\infty, \lVert z\rVert_\infty)\f$
 for both small-\f$|z|\f$ and close-pole deflation. The earlier relative tolerance under-deflated
 clustered small eigenvalues: good residuals, bimodal orthogonality.
+
+## stedc: the pair deflation test
+
+`laed2` merges a pole into the last kept one when xLAED2's \f$|t c s| \le \mathrm{tol}\f$ holds (t the
+gap, c and s the rotation that zeroes the earlier weight) and moves both to their Rayleigh
+quotients. Until 2026-12 it rotated adjacent poles only when \f$|t| \le \mathrm{tol}\f$. On an
+exactly repeated spectrum the copies of one eigenvalue reach a merge from different leaves a few
+ulps apart, with weights orders of magnitude apart. One fp64 \f$n = 160\f$ merge had poles
+\f$-1.12500000000000178\f$ and \f$-1.12499999999999756\f$ (19 ulps), weights \f$2 \cdot 10^{-10}\f$
+and \f$6 \cdot 10^{-8}\f$, \f$\mathrm{tol} \approx 4 \cdot 10^{-15}\f$ and \f$|t c s| \approx 10^{-17}\f$.
+The gap test kept both poles. `laed4`'s root between them never met its stopping test
+(`max_sec_iter` 1000 failed the same items) and the merge returned `info` 1.
+
+Probe: 512 matrices per n, \f$H_2 H_1 D H_1 H_2\f$ with \f$n/8\f$ integers of multiplicity 8 and each
+item's own reflectors, their LAPACKE `?sytrd` tridiagonals solved by every arm; RTX 4090,
+2026-12-03. Items with `info` 1:
+
+| arm | fp64 128 | 160 | 240 | 320 | fp32 128 | 160 | 240 | 320 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| host `stedc` route, gap test (main) | 6 | 12 | 13 | 6 | 2 | 1 | 2 | 3 |
+| `device::stedc` on main (1 x 1 leaves), gap test | 2 | 1 | 2 | 0 | 0 | 0 | 0 | 0 |
+| `device::stedc`, 32-wide leaves, gap test | 6 | 12 | 13 | 8 | 2 | 1 | 2 | 3 |
+| LAPACKE `?stedc` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| host route and `device::stedc`, pair test | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+- The failed items had tridiagonal residuals of \f$4 \cdot 10^{-15}\f$ to \f$6 \cdot 10^{-12}\f$ (fp64;
+  LAPACKE \f$10^{-17}\f$ on the same items). The host route and the 32-wide device leaves failed the
+  same items, so the defect predates `device::syevd`; its wider leaves only meet more such pairs.
+- fp64 glued Wilkinson \f$W_{21}^+\f$ (glue \f$10^{-7}\f$), 4 items: the gap test gave `info` 1 on the host
+  route at \f$n = 511, 512\f$, on main's device op at both, and on the 32-wide device op at 512.
+  LAPACKE gives 0. With the pair test the device op gives 0 at both; the host route still stalls
+  at \f$n = 512\f$ ([open debts](#stedc-open-debts)).
 
 ## stedc: the rejected private-pole fast path
 
@@ -153,8 +185,130 @@ FMA its solve kernel ran 16% more FP64 instructions than the old solver (ncu).
 - The public `stedc` clears `info` once; callers running `stedc` twice on the same items (`gesvd`)
   must use the no-clear entry point.
 
+## stedc: the in-group device stedc and syevd
+
+`device::stedc` runs xLAED0's tree inside one work-group (@ref algo_syevd); `device::syevd` is
+`syev` Blocked with it in place of `steqr`. `benchmarks/device_syevd_benchmark.cc` times the stages
+as separate kernels on the same random matrices and on their `sytrd` tridiagonals. RTX 4090 (GPU
+1), batch 512, ms per matrix, median of 3 reps (spread under 2%), 2026-12-03, branch
+`device-syevd` at 5e94ed79. "d&c" is the divide and conquer of the GFN2 integration on its own
+matrices (`bench_sycl_linalg_words`), so that column is a target, not an A/B.
+
+| fp64 n | sytrd | syev without steqr | steqr Blocked | stedc (P = 32) | stedc (P = 8) | syev | syevd | d&c |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 160 | 0.041 | 0.053 | 0.200 | 0.057 | 0.048 | 0.377 | 0.121 | 0.157 |
+| 240 | 0.073 | 0.114 | 0.545 | 0.114 | 0.101 | 0.849 | 0.251 | 0.252 |
+| 280 | 0.098 | 0.160 | 0.916 | 0.167 | 0.146 | 1.307 | 0.357 | 0.372 |
+| 320 | 0.132 | 0.218 | 1.146 | 0.198 | 0.174 | 1.806 | 0.454 | 0.462 |
+
+| fp32 n | sytrd | syev without steqr | steqr Blocked | stedc (P = 32) | stedc (P = 8) | syev | syevd | d&c |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 160 | 0.011 | 0.013 | 0.023 | 0.005 | 0.007 | 0.053 | 0.030 | 0.049 |
+| 240 | 0.021 | 0.029 | 0.147 | 0.012 | 0.015 | 0.129 | 0.064 | 0.077 |
+| 280 | 0.028 | 0.041 | 0.301 | 0.018 | 0.024 | 0.247 | 0.090 | 0.095 |
+| 320 | 0.037 | 0.056 | 0.297 | 0.024 | 0.032 | 0.355 | 0.120 | 0.116 |
+
+- `steqr` is 63% of `syev` at fp64 \f$n = 320\f$ (its \f$O(n^3)\f$ rotations over a \f$Z\f$ outside
+  L2); everything else costs 0.47x of the d&c time or less, so swapping the tridiagonal solver
+  could close the gap.
+- `syevd` costs 3.1-4.0x less than `syev` at fp64 (1.8-3.0x at fp32), and 0.61-1.03x the d&c time.
+- In one kernel `syevd` costs about 10% (fp64) to 66% (fp32 \f$n = 160\f$) more than its two stage
+  kernels added up.
+- The secular partition width is precision-dependent: \f$P = 8\f$ is 12% faster at fp64,
+  \f$P = 32\f$ 25-31% faster at fp32. The default stays 32 until an alternating A/B confirms it.
+
+## stedc: complex syevd
+
+A Hermitian matrix runs the same kernel: `sytrd` on complex A, the phase similarity, the real
+`stedc` into a real \f$Z\f$, the lift \f$Z := SZ\f$, and `ormqr` with complex reflectors. Only
+`sytrd` and `ormqr` do complex arithmetic, so the ideal time ratio against the real run of the same
+precision is below the 4x of their flops. RTX 4090 (GPU 0), batch 512, 2026-12-04,
+`device_syevd_benchmark` at 6ecb723b: complex launch time / real launch time, median of the paired
+per-rep ratios (15 reps; 3 at \f$n = 512\f$), type and arm order alternating, under the box's
+measure lock. Batch 2048 at \f$n\f$ = 64 and 160 gives the same ratios within 0.03.
+
+| complex / real | 64 | 128 | 160 | 200 | 240 | 280 | 320 | 512 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| fp64, vectors, random | 1.98 | 2.13 | 2.17 | 2.34 | 2.44 | 2.39 | 2.49 | 2.55 |
+| fp64, vectors, graded | 2.16 | 2.30 | 2.40 | 2.64 | 2.70 | 2.71 | 2.80 | 2.84 |
+| fp64, vectors, clustered | 2.26 | 2.43 | 2.62 | 2.87 | 2.93 | 2.98 | 3.06 | 3.07 |
+| fp64, values (QL sweep), random | 2.41 | 2.37 | 2.39 | 2.42 | 2.43 | 2.45 | 2.47 | 2.32 |
+| fp64, values (QL sweep), graded | 2.54 | 2.48 | 2.49 | 2.53 | 2.55 | 2.57 | 2.58 | 2.40 |
+| fp64, values (QL sweep), clustered | 2.63 | 2.59 | 2.59 | 2.64 | 2.67 | 2.69 | 2.72 | 2.44 |
+| fp32, vectors, random | 1.69 | 1.63 | 1.61 | 1.57 | 1.56 | 1.54 | 1.56 | 1.81 |
+| fp32, vectors, graded | 1.73 | 1.69 | 1.70 | 1.66 | 1.64 | 1.65 | 1.67 | 1.96 |
+| fp32, vectors, clustered | 1.72 | 1.67 | 1.69 | 1.64 | 1.63 | 1.63 | 1.65 | 1.94 |
+| fp32, values (QL sweep), random | 2.66 | 2.44 | 2.39 | 2.33 | 2.30 | 2.29 | 2.29 | 2.16 |
+| fp32, values (QL sweep), graded | 2.84 | 2.60 | 2.50 | 2.52 | 2.45 | 2.44 | 2.47 | 2.20 |
+| fp32, values (QL sweep), clustered | 2.82 | 2.57 | 2.48 | 2.41 | 2.36 | 2.36 | 2.33 | 2.15 |
+
+Every per-rep spread is within 0.10 of its median. Complex `syevd` with vectors costs 0.27-0.74x of
+complex `syev` (real: 0.25-1.07x).
+
+Where the complex time goes, random input, ms per launch (median of 5 reps). "back" is the lift,
+`ormqr` and the copy-out (syevd's driver with \f$Z = I\f$ minus `sytrd`), "d&c" is `syevd` minus
+that driver. "rate" is the complex stage's real-flop rate against the real stage's,
+\f$4 t_{real} / t_{complex}\f$:
+
+| n | `sytrd` z / d (rate) | back z / d (rate) | d&c z / d | lift z |
+| --- | --- | --- | --- | --- |
+| 64 | 22.0 / 6.8 (1.23) | 4.1 / 0.75 (0.73) | 7.5 / 9.4 | 0.08 |
+| 160 | 75.2 / 20.8 (1.10) | 34.6 / 6.6 (0.76) | 33.2 / 38.5 | 0.42 |
+| 320 | 272.2 / 67.7 (0.99) | 219.7 / 44.2 (0.81) | 112.2 / 130.8 | 1.81 |
+| 512 | 798.8 / 273.2 (1.37) | 817.1 / 168.6 (0.83) | 284.9 / 303.5 | 4.66 |
+
+| n | `sytrd` c / s (rate) | back c / s (rate) | d&c c / s | lift c |
+| --- | --- | --- | --- | --- |
+| 64 | 3.28 / 1.66 (2.02) | 3.10 / 0.34 (0.44) | 0.68 / 2.18 | 0.02 |
+| 160 | 10.9 / 5.4 (2.00) | 9.8 / 3.9 (1.59) | 4.1 / 6.1 | 0.24 |
+| 320 | 41.8 / 19.1 (1.82) | 34.2 / 22.3 (2.61) | 17.8 / 18.9 | 1.10 |
+
+- **With vectors complex is not behind per flop.** `sytrd` runs at 0.98-1.37x of the real rate in
+  fp64 and 1.6-2.1x in fp32; `ormqr` with the lift at 0.72-0.83x in fp64 and 1.3-2.6x in fp32 at
+  \f$n\f$ = 128-320. The real d&c of the complex matrix's tridiagonal costs 0.80-0.94x of the real
+  run's in fp64, and the lift 0.3% (fp64) to 1.2% (fp32) of `syevd`. Complex `syevd` costs
+  1.54-1.81x of `float` and 1.98-2.55x of `double` on random input.
+- **The one exception with vectors is fp32 \f$n = 64\f$:** back costs 3.1 ms against 0.34 ms
+  (0.44 of the real rate), 44% of that `syevd` launch.
+- **Without vectors complex was behind** (the "values (QL sweep)" rows): `syevd` values-only was
+  syev's path, bit for bit, and cost 2.2-2.8x the real run and more than complex `syevd` with
+  vectors (1.32-1.75x at \f$n \le 320\f$; real: 0.93-1.35x). The same real QL sweep ran twice as
+  slow (138 ms against 68 ms at fp64 \f$n = 160\f$): it is latency-bound, and the complex kernel
+  held one work-group per SM where the real one held two (221 and 154 registers a thread for
+  `complex<double>` and `complex<float>` against 126 and 122; two work-groups of 256 need at most
+  128). ncu at \f$n = 160\f$: 16.7% of the warps active against 33%.
+- **Ruled out:** `ormqr` panel width 16 for complex scalars (fp64 uses 16): 1.07-1.17x slower at
+  \f$n \ge 160\f$ in `complex<double>`, 1.02-1.12x in `complex<float>` (5 alternating reps).
+- **Values only now runs `stedc<NoEigenVectors>`** (2026-12-04, departing from LAPACK's xSTERF,
+  @ref algo_syevd). Same conditions, benchmark at 8cf4b2aa, 9 alternating reps (3 at \f$n = 512\f$); `syev`'s
+  values-only launch is the old path:
+
+| stedc values / QL values | 64 | 128 | 160 | 200 | 240 | 280 | 320 | 512 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `complex<double>`, random | 0.65 | 0.53 | 0.51 | 0.50 | 0.48 | 0.50 | 0.49 | 0.52 |
+| `complex<double>`, graded | 0.69 | 0.57 | 0.54 | 0.52 | 0.50 | 0.49 | 0.49 | 0.51 |
+| `complex<double>`, clustered | 0.77 | 0.66 | 0.62 | 0.60 | 0.58 | 0.57 | 0.57 | 0.59 |
+| `complex<float>`, random | 0.63 | 0.51 | 0.49 | 0.46 | 0.45 | 0.46 | 0.46 | 0.57 |
+| `complex<float>`, graded | 0.73 | 0.62 | 0.61 | 0.59 | 0.58 | 0.59 | 0.60 | 0.73 |
+| `complex<float>`, clustered | 0.74 | 0.62 | 0.59 | 0.56 | 0.53 | 0.54 | 0.54 | 0.64 |
+| `double`, random | 0.85 | 0.66 | 0.65 | 0.63 | 0.58 | 0.61 | 0.57 | 0.57 |
+| `double`, graded | 0.87 | 0.69 | 0.64 | 0.59 | 0.56 | 0.55 | 0.52 | 0.51 |
+| `double`, clustered | 0.96 | 0.79 | 0.69 | 0.65 | 0.62 | 0.59 | 0.57 | 0.54 |
+| `float`, random | 0.93 | 0.72 | 0.69 | 0.65 | 0.63 | 0.66 | 0.66 | 0.59 |
+| `float`, graded | 1.12 | 0.90 | 0.83 | 0.82 | 0.81 | 0.83 | 0.83 | 0.67 |
+| `float`, clustered | 1.14 | 0.89 | 0.81 | 0.76 | 0.72 | 0.74 | 0.72 | 0.57 |
+
+Complex against real with the new path: 1.85-2.73x in fp64 and 1.58-2.42x in fp32 (QL sweep:
+2.32-2.72x and 2.15-2.84x). The one loss is `float` at \f$n = 64\f$ on graded and clustered input
+(1.12-1.14x). The values-only kernel now takes 168, 180, 202 and 227 registers a thread
+(`float`, `double`, `complex<float>`, `complex<double>`): one work-group per SM for every type,
+16.7% of the warps active (ncu, \f$n = 160\f$), so complex and real no longer differ in
+occupancy. Its W is bit for bit that of `syevd` with vectors.
+
 ## stedc: open debts
 
+- **The host route on fp64 glued Wilkinson at \f$n = 512\f$** still returns `info` 1 after the pair
+  test ([above](#stedc-the-pair-deflation-test)); the device op and LAPACKE do not.
 - **Direct eigenvalues-only calls** still build eigenvectors
   ([above](#stedc-eigenvalues-only-still-builds-eigenvectors)).
 

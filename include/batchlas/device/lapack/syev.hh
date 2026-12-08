@@ -370,15 +370,37 @@ BATCHLAS_DEVICE_INLINE void syev_cta_run(const SubGroupPartition<P, M>& part, co
 template <class Scalar> constexpr int ormqr_nb = larfb_default_nb<Scalar>();
 template <class Scalar, class Alg = alg::Default> using ormqr_tier = tier::Blocked<ormqr_nb<Scalar>, Alg>;
 
+// The tridiagonal step of syev_blocked_run, xSYEV's: steqr<J, Blocked<1>> on Z = I (the real
+// rotations apply to a complex Z directly). syevd.hh has the divide-and-conquer step. A step
+// names its workspace, whether it writes a real Z the driver lifts (real_z), and run(), which
+// leaves the eigenvalues in d (any order) and the vectors of the tridiagonal in z.
+template <bool V, class R, class Alg = alg::Default> struct SteqrStep {
+    static constexpr JobType J = V ? JobType::EigenVectors : JobType::NoEigenVectors;
+    static constexpr bool real_z = false;
+    SteqrOptions opts;
+    static constexpr WorkspaceSize buffer_size(int n) { return device::buffer_size<routine::steqr<J>, tier::Blocked<1, Alg>, R>(n); }
+    template <int WG, class D, class E, class Z>
+    BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z& z, const Workspace& ws) const {
+        using S = std::remove_cv_t<typename Z::value_type>;
+        if constexpr (V) {
+            for (int j = 0; j < d.size(); ++j)
+                for_each_owned(ex, d.size(), [&](int i) BATCHLAS_DEVICE_BODY { z(i, j) = i == j ? Arith<S>::one() : Arith<S>::zero(); });
+            ex.barrier(Mem::Global);
+        }
+        return steqr<J, tier::Blocked<1, Alg>>(ex, d, e, z, ws, opts);
+    }
+};
+
 // The Blocked tier's workspace: d, e, tau (A's scalar type), the real tridiagonal and the phase
-// chain S (complex), Z (n x n, vectors), the rank of each eigenvalue, then ONE slice the stages
-// take in turn (sytrd, steqr, ormqr: max of their global and of their local bytes).
-template <bool V, int NB, class Alg, class Scalar> struct syev_blocked_plan {
+// chain S (complex), Z (n x n, vectors), a real Z for a step that writes one (complex), the rank
+// of each eigenvalue, then ONE slice the stages take in turn (sytrd, the step, ormqr: max of
+// their global and of their local bytes).
+template <bool V, int NB, class Alg, class Scalar, class Step = SteqrStep<V, real_t<Scalar>, Alg>> struct syev_blocked_plan {
     using R = real_t<Scalar>;
     static constexpr bool kCplx = Arith<Scalar>::is_complex;
     Plan plan{};
     WsSlot<Scalar> d{}, e{}, tau{}, s{}, z{};
-    WsSlot<R> dr{}, er{};
+    WsSlot<R> dr{}, er{}, zr{};
     WsSlot<int> rank{};
     WsSlot<std::byte> sub_g{}, sub_l{};
     static constexpr std::size_t mx(std::size_t a, std::size_t b) { return a > b ? a : b; }
@@ -391,29 +413,29 @@ template <bool V, int NB, class Alg, class Scalar> struct syev_blocked_plan {
         er = plan.take<R>(WsSpace::Global, kCplx ? um : 0);
         s = plan.take<Scalar>(WsSpace::Global, kCplx && V ? un : 0);
         z = plan.take<Scalar>(WsSpace::Global, V ? un * un : 0);
+        zr = plan.take<R>(WsSpace::Global, kCplx && V && Step::real_z ? un * un : 0);
         rank = plan.take<int>(WsSpace::Global, un);
-        constexpr JobType J = V ? JobType::EigenVectors : JobType::NoEigenVectors;
         const WorkspaceSize s1 = buffer_size<routine::sytrd<Uplo::Lower>, tier::Blocked<NB, Alg>, Scalar>(n);
-        const WorkspaceSize s2 = buffer_size<routine::steqr<J>, tier::Blocked<1, Alg>, R>(n);
+        const WorkspaceSize s2 = Step::buffer_size(n);
         const WorkspaceSize s3 = V && n > 1 ? buffer_size<routine::ormqr<Side::Left, Transpose::NoTrans>, ormqr_tier<Scalar, Alg>, Scalar>(n - 1, n) : WorkspaceSize{};
         sub_g = plan.take<std::byte>(WsSpace::Global, mx(s1.global_bytes, mx(s2.global_bytes, s3.global_bytes)));
         sub_l = plan.take<std::byte>(WsSpace::Local, mx(s1.local_bytes, mx(s2.local_bytes, s3.local_bytes)));
     }
 };
 
-// xSYEV on one n x n matrix per work-group. Upper input is mirrored into the lower triangle
-// (conj), then sytrd<Lower, Blocked<NB>>; a Hermitian tridiagonal becomes real by the phase
-// similarity S (item 0); steqr<J, Blocked<1>> on Z = I; Z := S Z; Z(1:, :) := Q Z by ormqr on
-// sytrd's reflectors A(1:, 0:n-1). The eigenvalues leave ascending (NaN last, ties by index) in W,
-// column j of Z in column rank(j) of A. Returns steqr's info (uniform).
-template <bool V, Uplo UL, int NB, class Alg, int WG, class Scalar, class WV>
+// xSYEV (xSYEVD with the divide-and-conquer step) on one n x n matrix per work-group. Upper input
+// is mirrored into the lower triangle (conj), then sytrd<Lower, Blocked<NB>>; a Hermitian
+// tridiagonal becomes real by the phase similarity S (item 0); the step solves it into Z; Z := S Z;
+// Z(1:, :) := Q Z by ormqr on sytrd's reflectors A(1:, 0:n-1). The eigenvalues leave ascending
+// (NaN last, ties by index) in W, column j of Z in column rank(j) of A. Returns the step's info
+// (uniform).
+template <bool V, Uplo UL, int NB, class Alg, int WG, class Scalar, class WV, class Step>
 BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::Global<Scalar>& a, const WV& W, const Workspace& ws,
-                                         const SteqrOptions& opts) {
+                                         const Step& step) {
     using R = real_t<Scalar>;
     using Ar = Arith<Scalar>;
-    constexpr JobType J = V ? JobType::EigenVectors : JobType::NoEigenVectors;
     const int n = a.m, nm1 = n - 1, lda = a.ld;
-    const syev_blocked_plan<V, NB, Alg, Scalar> plan(n);
+    const syev_blocked_plan<V, NB, Alg, Scalar, Step> plan(n);
     Scalar* const dp = carve_global(ws, plan.d);
     Scalar* const ep = carve_global(ws, plan.e);
     Scalar* const tp = carve_global(ws, plan.tau);
@@ -444,18 +466,19 @@ BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::G
         erp = ep;
     }
     const auto z = mat(zp, n, n, n);
-    if constexpr (V) {
-        for (int j = 0; j < n; ++j)
-            for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY { z(i, j) = i == j ? Ar::one() : Ar::zero(); });
-        ex.barrier(Mem::Global);
-    }
-    const int info = steqr<J, tier::Blocked<1, Alg>>(ex, vec(drp, n), vec(erp, nm1), z, sub, opts);
+    R* const zrp = carve_global(ws, plan.zr);
+    int info;
+    if constexpr (Ar::is_complex && V && Step::real_z) info = step.run(ex, vec(drp, n), vec(erp, nm1), mat(zrp, n, n, n), sub);
+    else info = step.run(ex, vec(drp, n), vec(erp, nm1), z, sub);
     ex.barrier(Mem::Global);
     if constexpr (V) {
         if constexpr (Ar::is_complex) {
             const Scalar* const sp = carve_global(ws, plan.s);
             for (int j = 0; j < n; ++j)
-                for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY { z(i, j) = sp[i] * z(i, j); });
+                for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
+                    if constexpr (Step::real_z) z(i, j) = sp[i] * Scalar(zrp[i + static_cast<std::ptrdiff_t>(j) * n]);
+                    else z(i, j) = sp[i] * z(i, j);
+                });
             ex.barrier(Mem::Global);
         }
         if (n > 1)
@@ -650,7 +673,9 @@ BATCHLAS_DEVICE_INLINE int syev(const Ex& ex, const MA& A, const WV& W, const Wo
         if (!live) return 0;  // one matrix per work-group: the whole group is dead
         const auto a = l3::global_of(A);
         if (a.m < 1 || a.n != a.m) return -2;
-        return detail::syev_blocked_run<kVecs, UL, Tr::nb, typename Tr::alg_type>(ex, a, W, ws, SteqrOptions{opts.max_sweeps, opts.shift});
+        using Alg = typename Tr::alg_type;
+        return detail::syev_blocked_run<kVecs, UL, Tr::nb, Alg>(ex, a, W, ws,
+                                                                detail::SteqrStep<kVecs, real_t<T>, Alg>{SteqrOptions{opts.max_sweeps, opts.shift}});
     } else {
         constexpr int N = Tr::n_max;
         constexpr std::size_t P = N;

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // device_lapack_stedc_tests: the public device::stedc (include/batchlas/device/lapack/stedc.hh,
 // tier::Blocked<1>: in-group divide and conquer, any n) called from a user-style kernel, against
-// the host stedc route (design C.10, Blocked tiers: tolerance plus info parity). The device op
-// tears every off-diagonal (1 x 1 leaves), the host solves steqr leaves, so the two agree to
-// rounding, not bit for bit; the merge bodies (laed2, laed3, laed4) are the same code.
+// the host stedc route (design C.10, Blocked tiers: tolerance plus info parity). Both solve steqr
+// leaves of at most 32, but the trees and the device op's power-of-two scaling differ, so the two
+// agree to rounding, not bit for bit; the merge bodies (laed2, laed3, laed4) are the same code.
 // Guards (docs/developer/agent-guide.md section 8):
 //   - eigenvalues against the host route (Check::values, scaled by ||T||_inf), the device
 //     vectors by eigen_residual and orthogonality on the dense tridiagonal, the 1-D Laplacian
@@ -13,18 +13,21 @@
 //     finite value and still poisoned on return; d and e unchanged (the op does not write them)
 //   - representatives: the Laplacian (e < 0: rho < 0 at every tear), graded (d, e fall by 10 every
 //     4 rows, condition ~1e18 at n = 300) and split with repeated eigenvalues (exact deflation)
-//   - n = 1, 2, 3, 33, 64, 65, 300: NB = 1 multiples +-1 around the 64-wide gemm tile, and n = 300
-//     above the 256 items (each item owns two rows / roots per sub-group of 32)
+//   - n = 1, 2, 3, 31, 32, 33, 64, 65, 300: one leaf up to 32, two from 33 (the leaf cap), +-1
+//     around the 64-wide gemm tile, and n = 300 (16 leaves, four levels; above the 256 items)
 //   - info parity straddled: max_sec_iter = 1 gives info 1 on both the device op and the host's
 //     FusedCta merge (the arm that honours it), the default 50 gives 0 on both
 //   - eigenvalues only (J = NoEigenVectors) bit-identical to the vectors run's w
+//   - a glued Wilkinson tridiagonal and its copy scaled into the subnormal range: Z bit for bit,
+//     w with one rounding
 //   - with_tier picks Blocked<1>, filters a 1 KB local memory and a sub-group size of 16, throws
 //     "stedc: no device tier admits n=0"; buffer_size equals the carve plan
 // Deliberate breaks, one per axis, each red on the 4090 (2026-11-06):
 //   merge passes sign 1 to detail::laed2_merge_vector -> StedcMatchesHostRoute (residual)
 //   merge skips the final rank sort      -> StedcMatchesHostRoute (values)
-//   bottom_up drops the - |e(i)| tear    -> StedcMatchesHostRoute (values, residual)
+//   dc_run drops the - |e(i)| tear       -> StedcMatchesHostRoute (values, residual)
 //   dc_layout carves tmp onto qp         -> StedcMatchesHostRoute (residual)
+//   dc_run scales by the product with 2^-ilogb -> StedcSubnormalScaledCopy (2026-12-03)
 #include <gtest/gtest.h>
 #include <tests/test_utils.hh>
 
@@ -255,7 +258,7 @@ TYPED_TEST(DeviceApiStedc, StedcMatchesHostRoute) {
     using T = TypeParam;
     using MV = MatrixView<T, MatrixFormat::Dense>;
     auto& dev = this->dev;
-    for (int n : {1, 2, 3, 33, 64, 65, 300}) {
+    for (int n : {1, 2, 3, 31, 32, 33, 64, 65, 300}) {
         const std::size_t mark = dev.ptrs.size();
         Problem<T> P(n);
         T* d = dev.up(P.d);
@@ -339,6 +342,52 @@ TYPED_TEST(DeviceApiStedc, StedcValuesOnlyMatchesVectorsRun) {
     }
 }
 
+// W21+ with a 2^-6 glue (every entry exact) on even items, scaled into the subnormal range on odd
+// items (largest entry 10 * 2^-k, k = 140 fp32, 1060 fp64): the same Z bit for bit and w scaled
+// with one rounding. A product with 2^-ilogb(max) overflows there.
+TYPED_TEST(DeviceApiStedc, StedcSubnormalScaledCopyGivesTheSameVectors) {
+    using T = TypeParam;
+    using MV = MatrixView<T, MatrixFormat::Dense>;
+    auto& dev = this->dev;
+    const int k = std::is_same_v<T, float> ? 140 : 1060;
+    for (int n : {33, 65}) {
+        const std::size_t mark = dev.ptrs.size();
+        std::vector<T> hd(std::size_t(kBatch) * n), he(std::size_t(kBatch) * n, T(0)), dense(std::size_t(n) * n, T(0));
+        for (int b = 0; b < kBatch; ++b)
+            for (int i = 0; i < n; ++i) {
+                hd[std::size_t(b) * n + i] = static_cast<T>(std::ldexp(double(std::abs(10 - i % 21)), b % 2 ? -k : 0));
+                he[std::size_t(b) * n + i] = static_cast<T>(std::ldexp(i % 21 == 20 ? 0x1p-6 : 1.0, b % 2 ? -k : 0));
+            }
+        for (int i = 0; i < n; ++i) {
+            dense[i + std::size_t(i) * n] = hd[i];
+            if (i + 1 < n) dense[i + 1 + std::size_t(i) * n] = dense[i + std::size_t(i + 1) * n] = he[i];
+        }
+        T* d = dev.up(hd);
+        T* e = dev.up(he);
+        T* w = dev.up(std::vector<T>(std::size_t(kBatch) * n, poison<T>()));
+        T* z = dev.up(std::vector<T>(std::size_t(kBatch) * n * n, poison<T>()));
+        std::int32_t* info = dev.up(std::vector<std::int32_t>(kBatch, -7));
+        const auto gsz = device::buffer_size<device::routine::stedc<JobType::EigenVectors>, Tier, T>(n);
+        std::byte* gws = dev.up(std::vector<std::byte>(gsz.global_bytes * kBatch, std::byte{0xff}));
+        user_stedc<T, JobType::EigenVectors>(dev, VectorView<T>(d, n, kBatch, 1, n), VectorView<T>(e, n - 1, kBatch, 1, n), VectorView<T>(w, n, kBatch, 1, n),
+                                             MV(z, n, n, n, std::size_t(n) * n, kBatch), gws, info, 50, n);
+        const auto id = dev.down(info, 2);
+        EXPECT_EQ(id[0], 0) << "n=" << n;
+        EXPECT_EQ(id[1], 0) << "n=" << n;
+        const auto wd = dev.down(w, std::size_t(2) * n), zd = dev.down(z, std::size_t(2) * n * n);
+        int diff = 0;
+        for (int x = 0; x < n * n; ++x) diff += !same_bits(zd[std::size_t(n) * n + x], zd[x]);
+        for (int i = 0; i < n; ++i) diff += !same_bits(wd[n + i], static_cast<T>(std::ldexp(double(wd[i]), -k)));
+        EXPECT_EQ(diff, 0) << "n=" << n << " scale 2^-" << k;
+        T* a = dev.up(dense);
+        const std::vector<int> items = {0};
+        EXPECT_VERIFY(T, Check::eigen_residual, n, MV::eigen_residual(*dev.ctx, MV(a, n, n, n, n * n, 1), MV(z, n, n, n, n * n, kBatch), VectorView<T>(w, n, kBatch, 1, n), items))
+            << "n=" << n;
+        EXPECT_VERIFY(T, Check::orthogonality, n, MV::orthogonality(*dev.ctx, MV(z, n, n, n, n * n, kBatch), items)) << "n=" << n;
+        dev.release(mark);
+    }
+}
+
 // The secular cap reaches info on both sides: 1 step leaves roots unconverged (info 1), the
 // default 50 converges (info 0). The host's FusedCta merge is the arm that honours the cap.
 TYPED_TEST(DeviceApiStedc, StedcInfoParityStraddlesTheSecularCap) {
@@ -381,7 +430,8 @@ TYPED_TEST(DeviceApiStedc, StedcTierQueries) {
         EXPECT_EQ(sz, L.size);
         EXPECT_EQ(szn, device::detail::dc_layout<T>(n, true).size);
         EXPECT_GE(szn.global_bytes, sz.global_bytes + std::size_t(n) * n * sizeof(T)) << n;
-        EXPECT_GE(sz.local_bytes, device::l3::smem_bytes<device::detail::gemm_cfg<T>>() + sizeof(std::int32_t));
+        EXPECT_GE(sz.local_bytes, device::l3::smem_bytes<device::detail::gemm_cfg<T>>());
+        EXPECT_GE(sz.local_bytes, std::size_t(device::detail::leaf_slots<T>) * device::detail::leaf_elems * sizeof(T));
         const std::size_t nn = std::size_t(n) * n;
         for (const auto* s : {&L.qp, &L.tmp}) {
             EXPECT_LE(s->offset + nn * sizeof(T), sz.global_bytes) << n;
