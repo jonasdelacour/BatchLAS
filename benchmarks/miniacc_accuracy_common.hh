@@ -494,4 +494,71 @@ void run_gesvd_acc(miniacc::State& state, const char* impl, BufferSize&& buffer_
     }
 }
 
+// Shared tridiagonal steqr accuracy run. buffer_size and solve forward their arguments to one
+// driver (steqr, steqr_cta, ...).
+template <typename Real, Backend B, typename BufferSize, typename Solve>
+void run_steqr_acc(miniacc::State& state, const char* impl, BufferSize&& buffer_size, Solve&& solve) {
+    const int n = std::max(2, state.arg_int(0));
+    const double target_log10 = std::isfinite(state.target_log10_cond()) ? state.target_log10_cond() : 1.0;
+    const int chunk_batch = chunk_batch_from_samples(state.samples());
+
+    auto q = std::make_shared<Queue>(Device(B == Backend::NETLIB ? "cpu" : "gpu"), B);
+    state.SetTag("impl", impl);
+    state.SetTag("backend", backend_name<B>());
+    state.SetTag("dtype", dtype_name<Real>());
+
+    SteqrParams<Real> params{};
+    params.max_sweeps = 100;
+    params.sort = true;
+    params.transpose_working_vectors = false;
+    params.sort_order = SortOrder::Ascending;
+
+    size_t produced = 0;
+    while (produced < state.samples()) {
+        const int cur_batch = static_cast<int>(std::min<size_t>(static_cast<size_t>(chunk_batch), state.samples() - produced));
+        const unsigned seed = state.seed() + static_cast<unsigned>(produced);
+
+        auto A = random_hermitian_tridiagonal_with_log10_cond_metric<B, Real>(
+            *q, n, static_cast<Real>(target_log10), NormType::Spectral, cur_batch, seed);
+
+        Vector<Real> d(n, Real(0), cur_batch);
+        Vector<Real> e(std::max(0, n - 1), Real(0), cur_batch);
+        extract_tridiagonal(*q, A, d, e);
+
+        std::vector<std::vector<double>> ref_eigs;
+        std::vector<char> ref_ok;
+        make_tridiag_reference(VectorView<Real>(d), VectorView<Real>(e), ref_eigs, ref_ok);
+
+        auto evals = Vector<Real>::zeros(n, cur_batch);
+        auto evecs = Matrix<Real>::Identity(n, cur_batch);
+
+        try {
+            UnifiedVector<std::byte> ws(
+                buffer_size(*q, d, e, evals, JobType::EigenVectors, params));
+            (void)solve(*q, d, e, evals, ws.to_span(), JobType::EigenVectors, params, evecs);
+            q->wait();
+        } catch (const std::exception& ex) {
+            record_failed_samples(state, n, n, cur_batch, target_log10, std::string("solver_exception:") + ex.what());
+            produced += static_cast<size_t>(cur_batch);
+            continue;
+        }
+
+        auto conds = cond<B>(*q, A, NormType::Spectral);
+        q->wait();
+        record_eigensolver_metrics<B, Real>(
+            state,
+            *q,
+            n,
+            false,
+            A,
+            VectorView<Real>(evals),
+            evecs,
+            conds,
+            ref_eigs,
+            ref_ok);
+
+        produced += static_cast<size_t>(cur_batch);
+    }
+}
+
 }  // namespace miniacc_acc
