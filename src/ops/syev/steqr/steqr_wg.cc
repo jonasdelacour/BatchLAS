@@ -25,16 +25,6 @@ namespace {
 template <typename Real> struct SteqrWgFrancisKernel {};
 template <typename Real> struct SteqrWgRotationKernel {};
 
-// The per-pass scratch steqr_wg_impl carves off the pool it is handed; steqr_wg_layout sizes it
-// through workspace_bytes.
-inline std::pair<Span<int32_t>, VectorView<std::array<int32_t, 2>>> steqr_wg_pass_layout(Queue& ctx, BumpAllocator& pool,
-                                                                                          int64_t n, int64_t batch_size) {
-    auto scan = pool.allocate<int32_t>(ctx, batch_size);
-    auto tdi = pool.allocate<std::array<int32_t, 2>>(
-        ctx, VectorView<std::array<int32_t, 2>>::required_span_length(n / 2, 1, n / 2, batch_size));
-    return {scan, VectorView<std::array<int32_t, 2>>(tdi, n / 2, batch_size, 1, n / 2)};
-}
-
 template <typename Real>
 Event steqr_wg_impl(Queue& ctx,
                     const VectorView<Real>& d,
@@ -51,7 +41,7 @@ Event steqr_wg_impl(Queue& ctx,
     auto batch_size = d.batch_size();
     bool store_givens = jobz == JobType::EigenVectors;
     auto ncus = ctx.device().get_property(DeviceProperty::MAX_COMPUTE_UNITS);
-    auto [scan_view, temp_deflation_indices] = steqr_wg_pass_layout(ctx, allocator, n, batch_size);
+    auto [scan_view, temp_deflation_indices] = steqr_pass_layout(ctx, allocator, n, batch_size);
 
     {
         BATCHLAS_KERNEL_TRACE_SCOPE("steqr_wg:deflation_ranges");
@@ -218,7 +208,7 @@ auto steqr_wg_layout(Queue& ctx, BumpAllocator& pool, int64_t n, int64_t batch_s
     auto apply_order = pool.allocate<ApplyOrder>(ctx, batch_size * max_subproblems);
     auto deflation_indices = pool.allocate<std::array<int32_t, 3>>(ctx, batch_size * max_subproblems);
 
-    const size_t pass_scratch = workspace_bytes([&](BumpAllocator& p) { return steqr_wg_pass_layout(ctx, p, n, batch_size); });
+    const size_t pass_scratch = workspace_bytes([&](BumpAllocator& p) { return steqr_pass_layout(ctx, p, n, batch_size); });
     const MatrixView<Real, MatrixFormat::Dense> sort_shape(nullptr, n, n, n, n * n, batch_size);
     const size_t sort_scratch = params.sort ? sort_buffer_size<Real>(ctx, Span<Real>(), sort_shape, jobz) : 0;
     auto scratch = pool.allocate<std::byte>(ctx, std::max(pass_scratch, sort_scratch));
