@@ -934,8 +934,9 @@ struct NoReport {
 // The CTA tier's one body (the host steqr_cta kernel's too): load Q, d, e; solve; report(failed);
 // store. live == false (a dead chunk, a masked-off item) solves zeros, so every lane reaches every
 // collective, and writes nothing. True when a block did not converge within max_sweeps.
-template <typename Real, size_t P, bool ComputeVecs, typename Partition, typename D, typename E, typename Z, typename QCache,
-          typename Report = NoReport>
+// Lockstep (a full-warp partition): the lockstep solver, the same bits.
+template <typename Real, size_t P, bool ComputeVecs, bool Lockstep = false, typename Partition, typename D, typename E, typename Z,
+          typename QCache, typename Report = NoReport>
 BATCHLAS_DEVICE_INLINE bool steqr_cta_run(const Partition& partition, D d, E e, Z z, QCache& qcache, int32_t n,
                                        int32_t max_sweeps, SteqrShiftStrategy shift, bool live,
                                        Report report = {}) {
@@ -945,7 +946,9 @@ BATCHLAS_DEVICE_INLINE bool steqr_cta_run(const Partition& partition, D d, E e, 
     }
     Real diag = (live && lane < n) ? d(lane) : Real(0);
     Real offdiag = (live && lane < (n - 1)) ? e(lane) : Real(0);
-    const bool failed = steqr_cta_solve<Real, P>(partition, diag, offdiag, qcache, n, max_sweeps, shift);
+    bool failed;
+    if constexpr (Lockstep) failed = steqr_cta_solve_lockstep<Real, P>(partition, diag, offdiag, qcache, n, max_sweeps, shift);
+    else failed = steqr_cta_solve<Real, P>(partition, diag, offdiag, qcache, n, max_sweeps, shift);
     report(failed);
     if (live && lane < n) d(lane) = diag;
     if (live && lane < (n - 1)) e(lane) = offdiag;
@@ -1199,8 +1202,13 @@ BATCHLAS_DEVICE_INLINE int steqr(const Ex& ex, const D& d, const E& e, const Z& 
         using LP = typename local_mptr<T>::pointer;  // decorated: a generic pointer costs generic LD/ST
         const detail::steqr_cta_plan<kVecs, N, T> plan{};
         detail::QSharedCache<T, P, P, kVecs, LP> qcache(carve_local(ws, plan.q).get(), 0, ex.lid(), n);
-        const bool failed = detail::steqr_cta_run<T, P, kVecs>(ex.part, d, e, z, qcache, n, opts.max_sweeps,
-                                                                     opts.shift, live);
+        // Inlined into a caller's kernel the nested solver's early exits hold 10-11 of the 12
+        // convergence barriers ptxas allocates, and ptxas 12.x spilled a live one wrongly: the
+        // full-warp case runs the lockstep solver, whose loops have one exit each.
+        // evidence: docs/perf/steqr.md#the-sub-group-wide-form-steqr_cta_solve_lockstep
+        constexpr bool kLockstep = P == 32 && batchlas::lockstep_spans_subgroup_v<decltype(ex.part)>;
+        const bool failed = detail::steqr_cta_run<T, P, kVecs, kLockstep>(ex.part, d, e, z, qcache, n, opts.max_sweeps,
+                                                                          opts.shift, live);
         return live && failed ? 1 : 0;
     }
 }
