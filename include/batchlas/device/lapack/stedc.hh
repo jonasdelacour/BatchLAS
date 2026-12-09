@@ -161,12 +161,12 @@ template <int P, class Ex> struct DcParts {
 
 // One level's merges at once: node k's rows / columns [o, o + s) of Z hold diag(Q1, Q2) (Q1
 // m x m), ds(o..o + s) the halves' eigenvalues, rho the tear es(o + m - 1). On return they hold
-// the merged problems', ascending. Element-wise phases run flat over the level, the secular
+// the merged problems', ascending if sorted (a merge sorts its poles itself, not its columns). Element-wise phases run flat over the level, the secular
 // roots flat over its partitions; laed2 and the gemm run merge by merge. Returns this item's
 // count of unconverged roots.
 template <int P, class Ex, class Real>
 BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, int n, int levels, int l, const l3::Global<Real>& Z, const Ptrs<Real>& W,
-                                    std::int32_t max_iter) {
+                                    std::int32_t max_iter, bool sorted) {
     const int ld = Z.ld, sh = levels - l, nodes = 1 << l;
     int smax = 0;
     for (int k = 0; k < nodes; ++k) smax = sycl::max(smax, node_at(W.leaf_off, sh, k).s);
@@ -278,6 +278,11 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, i
             if (c >= dd) blk(nd.o, nd.s)(i, c) = tmp_at(nd, i, c);
         });
     });
+    if (!sorted) {
+        for_each_owned(ex, n, [&](int g) { W.ds[g] = W.d_b[g]; });
+        sync(ex, Mem::Global);
+        return bad;
+    }
     for_each_owned(ex, n, [&](int g) {
         const DcNode nd = node_of(g);
         const int r = sort_rank(W.d_b + nd.o, nd.s, g - nd.o);
@@ -294,8 +299,9 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, i
 
 // The op on Z (n x n, column-major, ld), xLAED0's order: scale (d, e) by a power of two to unit
 // max-norm (exact; LAPACK's xSTEDC scales too), tear at every leaf boundary, solve the leaves with
-// steqr<Cta<32>> (Q in local memory), merge level by level, sort a lone leaf, unscale.
-template <int P, class Ex, class D, class E, class W, class Real>
+// steqr<Cta<32>> (Q in local memory), merge level by level, sort a lone leaf, unscale. Without
+// Sorted the pairs leave in no order.
+template <int P, bool Sorted = true, class Ex, class D, class E, class W, class Real>
 BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W& w, const l3::Global<Real>& Z, const Ptrs<Real>& Wp,
                                std::int32_t max_iter) {
     const int n = d.size(), levels = dc_levels(n), leaves = 1 << levels;
@@ -352,9 +358,9 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
     sync(ex, Mem::Global);
 
     const DcParts<P, Ex> pt(ex);
-    for (int l = levels - 1; l >= 0; --l) bad += merge_level<P>(ex, pt, n, levels, l, Z, Wp, max_iter);
+    for (int l = levels - 1; l >= 0; --l) bad += merge_level<P>(ex, pt, n, levels, l, Z, Wp, max_iter, Sorted && l == 0);
 
-    if (levels == 0) {  // one leaf: steqr leaves it unsorted
+    if (Sorted && levels == 0) {  // one leaf: steqr leaves it unsorted
         for_each_owned(ex, n, [&](int i) { Wp.rank[i] = sort_rank(Wp.ds, n, i); });
         sync(ex, Mem::Global);
         for_each_owned(ex, n * n, [&](int t) { Wp.tmp[t % n + static_cast<std::ptrdiff_t>(Wp.rank[t / n]) * n] = Z(t % n, t / n); });

@@ -39,9 +39,9 @@ namespace detail {
 // item), whose stage the work-group already holds; a complex 4 x 4 register tile is 2x slower.
 template <class Scalar> using syevd_alg = std::conditional_t<Arith<Scalar>::is_complex, alg::Default, gemm_cfg<real_t<Scalar>>>;
 
-// The divide-and-conquer step of syev_blocked_run: stedc<EigenVectors, Blocked<1>> writes the
-// eigenvalues, ascending, over d (it reads d only before it writes w) and the vectors into a real
-// Z. The work-group must be stedc's, 256 items.
+// The divide-and-conquer step of syev_blocked_run: stedc's body writes the eigenvalues over d (it
+// reads d only before it writes w) and the vectors into a real Z, unsorted: syev_blocked_run sorts
+// the pairs itself. The work-group must be stedc's, 256 items.
 template <class R> struct StedcStep {
     static constexpr bool real_z = true;
     std::int32_t max_sec_iter;
@@ -51,10 +51,11 @@ template <class R> struct StedcStep {
     template <int WG, class D, class E, class Z>
     BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z& z, const Workspace& ws) const {
         static_assert(WG == wg_size, "syevd: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
-        return stedc<JobType::EigenVectors, tier::Blocked<1>>(ex, d, e, d, z, ws, StedcOptions<R>{max_sec_iter});
+        const int n = d.size();
+        return dc_run<part_size, false>(ex, d, e, d, l3::global_of(z), ptrs(ws, dc_layout<R>(n, false)), max_sec_iter);
     }
 };
-// The values-only step: stedc<NoEigenVectors, Blocked<1>>, its Z in the step's workspace. It
+// The values-only step, its Z in the step's workspace (stedc<NoEigenVectors>'s). It
 // writes the eigenvalues over d as StedcStep does and leaves z untouched.
 template <class R> struct StedcValuesStep {
     static constexpr bool real_z = false;
@@ -65,7 +66,9 @@ template <class R> struct StedcValuesStep {
     template <int WG, class D, class E, class Z>
     BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z&, const Workspace& ws) const {
         static_assert(WG == wg_size, "syevd: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
-        return stedc<JobType::NoEigenVectors, tier::Blocked<1>>(ex, d, e, d, ws, StedcOptions<R>{max_sec_iter});
+        const int n = d.size();
+        const auto L = dc_layout<R>(n, true);
+        return dc_run<part_size, false>(ex, d, e, d, l3::Global<R>{carve_global(ws, L.z), n, n, n}, ptrs(ws, L), max_sec_iter);
     }
 };
 template <bool V, class R> using syevd_step = std::conditional_t<V, StedcStep<R>, StedcValuesStep<R>>;
