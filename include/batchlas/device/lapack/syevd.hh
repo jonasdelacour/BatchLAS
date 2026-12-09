@@ -35,6 +35,10 @@ template <class Real> struct SyevdOptions {
 };
 
 namespace detail {
+// sytrd's and ormqr's level 3 configuration: for a real type stedc's 64 x 64 x 16 tile (4 x 4 per
+// item), whose stage the work-group already holds; a complex 4 x 4 register tile is 2x slower.
+template <class Scalar> using syevd_alg = std::conditional_t<Arith<Scalar>::is_complex, alg::Default, gemm_cfg<real_t<Scalar>>>;
+
 // The divide-and-conquer step of syev_blocked_run: stedc<EigenVectors, Blocked<1>> writes the
 // eigenvalues, ascending, over d (it reads d only before it writes w) and the vectors into a real
 // Z. The work-group must be stedc's, 256 items.
@@ -94,7 +98,7 @@ template <JobType J, Uplo UL, int NB, class Alg, class Scalar> struct tier_info<
     static constexpr bool admits(int n) { return n >= 1; }
     static constexpr WorkspaceSize buffer_size(int n) {
         constexpr bool V = J == JobType::EigenVectors;
-        return detail::syev_blocked_plan<V, NB, alg::Default, Scalar, detail::syevd_step<V, real_t<Scalar>>>(n).plan.size();
+        return detail::syev_blocked_plan<V, NB, detail::syevd_alg<Scalar>, Scalar, detail::syevd_step<V, real_t<Scalar>>>(n).plan.size();
     }
 };
 /// @brief The tiers `with_tier` tries for `syevd`: `tier::Blocked<32>`.
@@ -139,8 +143,8 @@ BATCHLAS_DEVICE_INLINE int syevd(const Ex& ex, const MA& A, const WV& W, const W
     if (!live) return 0;
     const auto a = l3::global_of(A);
     if (a.m < 1 || a.n != a.m) return -2;
-    if constexpr (kVecs) return detail::syev_blocked_run<true, UL, Tr::nb, alg::Default>(ex, a, W, ws, detail::StedcStep<Re>{opts.max_sec_iter});
-    else return detail::syev_blocked_run<false, UL, Tr::nb, alg::Default>(ex, a, W, ws, detail::StedcValuesStep<Re>{opts.max_sec_iter});
+    if constexpr (kVecs) return detail::syev_blocked_run<true, UL, Tr::nb, detail::syevd_alg<T>>(ex, a, W, ws, detail::StedcStep<Re>{opts.max_sec_iter});
+    else return detail::syev_blocked_run<false, UL, Tr::nb, detail::syevd_alg<T>>(ex, a, W, ws, detail::StedcValuesStep<Re>{opts.max_sec_iter});
 }
 
 }  // namespace batchlas::device

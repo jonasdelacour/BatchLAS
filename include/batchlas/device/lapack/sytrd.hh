@@ -462,17 +462,17 @@ template <class Scalar, l3::Config Alg> struct sytrd_cfg_of<Scalar, Alg> {
 };
 template <class Scalar, class Alg = alg::Default> using blocked_cfg = typename sytrd_cfg_of<Scalar, Alg>::type;
 
-// The Blocked tier's workspace: W (n x NB, ld n), v and wcol (n each) in global memory; vip, wip
-// (NB each), the panel's dot products and the L3 stage in local memory. O(NB) local bytes, so any n fits.
+// The Blocked tier's workspace: W (n x NB, ld n), v and wcol (n each) in global memory; in local
+// memory one slot, which the panel (vip and wip, NB each, then its dot products) and the L3 stage
+// take in turn. O(NB) local bytes, so any n fits.
 template <int NB, class Scalar, class Cfg = blocked_cfg<Scalar>> struct sytrd_blocked_plan {
     Plan plan{};
-    WsSlot<Scalar> w{}, v{}, wc{}, vip{}, wip{}, dots{}, smem{};
+    WsSlot<Scalar> w{}, v{}, wc{}, smem{};
     constexpr explicit sytrd_blocked_plan(int n)
         : w(plan.take<Scalar>(WsSpace::Global, static_cast<std::size_t>(n) * NB)), v(plan.take<Scalar>(WsSpace::Global,
                                                                                                        n)),
-          wc(plan.take<Scalar>(WsSpace::Global, n)), vip(plan.take<Scalar>(WsSpace::Local, NB)), wip(plan.take<Scalar>(WsSpace::Local, NB)),
-          dots(plan.take<Scalar>(WsSpace::Local, latrd_dot_slots(Cfg::threads, NB))),
-          smem(plan.take<Scalar>(WsSpace::Local, l3::smem_elems<Cfg>())) {}
+          wc(plan.take<Scalar>(WsSpace::Global, n)),
+          smem(plan.take<Scalar>(WsSpace::Local, std::max<std::size_t>(l3::smem_elems<Cfg>(), 2 * NB + latrd_dot_slots(Cfg::threads, NB)))) {}
 };
 
 // xSYTRD UPLO = 'L' on one n x n matrix per work-group (the host sytrd_blocked's panel loop): per
@@ -491,9 +491,8 @@ BATCHLAS_DEVICE_INLINE void sytrd_blocked_run(const WorkGroup<WG>& ex, const l3:
     Scalar* const wp = carve_global(ws, plan.w);
     Scalar* const vp = carve_global(ws, plan.v);
     Scalar* const wcp = carve_global(ws, plan.wc);
-    const auto vip = carve_local(ws, plan.vip).get();
-    const auto wip = carve_local(ws, plan.wip).get();
-    const auto dots = carve_local(ws, plan.dots).get();
+    const auto vip = carve_local(ws, plan.smem).get();
+    const auto wip = vip + NB, dots = wip + NB;
     const Workspace sm = sub_workspace(ws, plan.smem);
 
     if constexpr (Ar::is_complex) {
