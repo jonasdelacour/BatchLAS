@@ -63,6 +63,10 @@ template <Uplo UL, bool HermDiag = false> struct TriMask {
     /// @param row the row in `C`.
     /// @param col the column in `C`.
     BATCHLAS_DEVICE_INLINE bool keep(int row, int col) const { return UL == Uplo::Lower ? row >= col : row <= col; }
+    /// @brief Whether any element of the `TR` x `TC` block at `(row, col)` is written.
+    template <int TR, int TC> BATCHLAS_DEVICE_INLINE bool meets(int row, int col) const {
+        return UL == Uplo::Lower ? keep(row + TR - 1, col) : keep(row, col + TC - 1);
+    }
     /// @brief The value written at `(row, col)`: `v`, or its real part on the diagonal under `HermDiag`.
     /// @param row the row in `C`.
     /// @param col the column in `C`.

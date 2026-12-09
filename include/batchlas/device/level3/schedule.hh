@@ -45,9 +45,11 @@ inline int slab_count(int value, int divisor) { return (value + divisor - 1) / d
 ///   `dst_b(r, c)`, both zero outside the matrix.
 /// @param k the depth.
 /// @param[in,out] accum this item's register tile.
+/// @param live false for an item whose register tile is never stored: it stages and syncs, and
+///   skips the arithmetic.
 template <class G, bool Exact, class Ops = arith::Native, class Ex, class Mem, class Stage, class Scalar>
 BATCHLAS_DEVICE_INLINE void reg_tile_mma(const Ex& ex, int local_row, int local_col, const Mem& tile_a, const Mem& tile_b, Stage&& stage,
-                                      const int& k, Tile<Scalar, G::ThreadTileRows, G::ThreadTileCols>& accum) {
+                                      const int& k, Tile<Scalar, G::ThreadTileRows, G::ThreadTileCols>& accum, bool live = true) {
     auto load_stage = [&](int kk0, int s) BATCHLAS_DEVICE_BODY {
         auto* tile_a_stage = &tile_a[s * G::StageASize];
         auto* tile_b_stage = &tile_b[s * G::StageBSize];
@@ -56,6 +58,7 @@ BATCHLAS_DEVICE_INLINE void reg_tile_mma(const Ex& ex, int local_row, int local_
         stage(kk0, dst_a, dst_b);
     };
     auto accumulate_stage = [&](int stage, int kk0) {
+        if (!live) return;
         const auto* tile_a_stage = &tile_a[stage * G::StageASize];
         const auto* tile_b_stage = &tile_b[stage * G::StageBSize];
         mma_slab<G::TileK, G::UnrollK, Exact, Ops>(

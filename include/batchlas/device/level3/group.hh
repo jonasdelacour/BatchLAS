@@ -173,13 +173,17 @@ BATCHLAS_DEVICE_INLINE void run_tile(const Ex& ex, const device::detail::Smem<C>
     const auto tile_b = tile_a + G::Stages * G::StageASize;
     Tile<Scalar, G::ThreadTileRows, G::ThreadTileCols> accum;
     fill(accum, Arith<Scalar>::zero());
+    // An item whose register tile lies past C's edge, or off the mask's triangle, stores nothing.
+    const int row0 = m0 + local_row * G::ThreadTileRows, col0 = n0 + local_col * G::ThreadTileCols;
+    bool live = row0 < m && col0 < n;
+    if constexpr (!std::is_same_v<Mask, NoMask>) live = live && mask.template meets<G::ThreadTileRows, G::ThreadTileCols>(row0, col0);
     auto one_pass = [&](const auto& ps) BATCHLAS_DEVICE_BODY {
         using PS = std::remove_cvref_t<decltype(ps)>;
         auto stage = [&](int kk0, auto& dst_a, auto& dst_b) BATCHLAS_DEVICE_BODY {
             stage_block_read<pass_a_rows<PS>, G::TileM, G::TileK, Thr, Scalar>(lid, m0, kk0, m, ps.k, ps.a, dst_a);
             stage_block_read<pass_b_rows<PS>, G::TileK, G::TileN, Thr, Scalar>(lid, kk0, n0, ps.k, n, ps.b, dst_b);
         };
-        reg_tile_mma<G, false, Ops>(ex, local_row, local_col, tile_a, tile_b, stage, ps.k, accum);
+        reg_tile_mma<G, false, Ops>(ex, local_row, local_col, tile_a, tile_b, stage, ps.k, accum, live);
     };
     (one_pass(passes), ...);
     store_tile_staged<G::TileM, G::TileN, Thr, G::Stages * G::StageASize, G::Stages * G::StageBSize, 2, Ops>(
