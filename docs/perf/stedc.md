@@ -185,6 +185,14 @@ FMA its solve kernel ran 16% more FP64 instructions than the old solver (ncu).
 - The public `stedc` clears `info` once; callers running `stedc` twice on the same items (`gesvd`)
   must use the no-clear entry point.
 
+Until 2026-12-10 the report was false for some roots. The origin pole came from the sign of the
+secular function at \f$(d_j + d_{j+1})/2\f$, which rounds to one ulp of \f$d_j\f$. Between poles a
+few ulps apart that sign could select the half of the gap without the root; \f$\tau\f$ then stuck at
+the bracket's end, its step 0, for any `max_sec_iter`. The eigenpairs were at the rounding floor, the
+merge returned 1. The sign is now taken at \f$d_j + \Delta/2\f$, formed relative to the pole. On the
+C60 GFN2 overlap problems of an AdaptiveCpp consumer (1024 isomers, \f$n = 240\f$, fp32 `device::syevd`)
+5 items had `info` 1 before and none after.
+
 ## stedc: the in-group device stedc and syevd
 
 `device::stedc` runs xLAED0's tree inside one work-group (@ref algo_syevd); `device::syevd` is

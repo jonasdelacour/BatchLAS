@@ -577,7 +577,7 @@ void expect_host_sytrd_native(Queue& ctx) {
 // kernel returns before the blocked path's trailing update.
 template <typename Scalar>
 void expect_local_small_scaled(Queue& ctx, bool force) {
-    SCOPED_TRACE(is_std_complex_v<Scalar> ? "complex<float>" : std::is_same_v<Scalar, double> ? "double" : "float");
+    SCOPED_TRACE((std::is_same_v<Scalar, double> ? "double" : is_std_complex_v<Scalar> ? "complex<float>" : "float"));
     const int n = 48, batch = 3, nb = 32;
     const Matrix<Scalar, MatrixFormat::Dense> R = Matrix<Scalar, MatrixFormat::Dense>::Random(n, n, true, batch, 20261122);
     std::optional<ScopedEnvVar> pin;

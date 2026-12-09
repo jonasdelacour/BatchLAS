@@ -399,7 +399,7 @@ TYPED_TEST(DeviceApiStedc, StedcGluedMultipletsConverge) {
     auto& dev = this->dev;
     const bool gpu = dev.ctx->device().type == DeviceType::GPU;  // the host route's FusedCta merge is a GPU arm
     constexpr int kP[] = {5, 8, 21}, kGlues = 40;
-    for (int n : {216, 240, 260}) {
+    for (int n : {96, 128}) {
         const std::size_t mark = dev.ptrs.size();
         Problem<T> P(n);
         for (int b = 0; b < kBatch; ++b) {

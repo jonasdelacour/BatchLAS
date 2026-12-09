@@ -86,6 +86,15 @@ short hexadecimal ids are commits of the 1.0 release branch.
 - `device::stedc` ranked NaN poles with collisions, so on a non-finite matrix its merges read
   columns through unwritten workspace indices (an illegal address in `device::syevd`). NaN now
   ranks last; such a matrix returns `info` 1.
+- `stedc` and `syevd` (the host route's merges and the device ops) returned `info` 1 for accurate
+  eigenpairs when two poles of a merge lay a few ulps apart: `laed4` chose a root's origin at a
+  rounded midpoint ([evidence](perf/stedc.md#stedc-convergence-reporting-through-info)).
+- `sytrd`, `gebrd` and the band reductions scaled a double reflector norm over float's exponent
+  range only: a matrix near \f$10^{-250}\f$ gave wrong eigenpairs with `info` 0, one near
+  \f$10^{250}\f$ NaN.
+- `device::stedc`'s leaves use the lockstep `steqr` solver. In a very large consumer kernel the
+  nested one exhausted the convergence barriers and triggered a ptxas 12 miscompile
+  ([evidence](perf/steqr.md#the-sub-group-wide-form-steqr_cta_solve_lockstep)).
 
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 
