@@ -18,6 +18,8 @@
 //   - info parity straddled: max_sec_iter = 1 gives info 1 on both the device op and the host's
 //     FusedCta merge (the arm that honours it), the default 50 gives 0 on both
 //   - eigenvalues only (J = NoEigenVectors) bit-identical to the vectors run's w
+//   - glued multiplets (poles a few ulps apart in every merge), 120 problems: info 0 on every one,
+//     on the device op and on the host's FusedCta merge
 //   - a glued Wilkinson tridiagonal and its copy scaled into the subnormal range: Z bit for bit,
 //     w with one rounding
 //   - with_tier picks Blocked<1>, filters a 1 KB local memory and a sub-group size of 16, throws
@@ -28,6 +30,7 @@
 //   dc_run drops the - |e(i)| tear       -> StedcMatchesHostRoute (values, residual)
 //   dc_layout carves tmp onto qp         -> StedcMatchesHostRoute (residual)
 //   dc_run scales by the product with 2^-ilogb -> StedcSubnormalScaledCopy (2026-12-03)
+//   laed4 picks the origin at the rounded (d_k + d_k+1) / 2 -> StedcGluedMultipletsConverge (2026-12-10)
 #include <gtest/gtest.h>
 #include <tests/test_utils.hh>
 
@@ -384,6 +387,39 @@ TYPED_TEST(DeviceApiStedc, StedcSubnormalScaledCopyGivesTheSameVectors) {
         EXPECT_VERIFY(T, Check::eigen_residual, n, MV::eigen_residual(*dev.ctx, MV(a, n, n, n, n * n, 1), MV(z, n, n, n, n * n, kBatch), VectorView<T>(w, n, kBatch, 1, n), items))
             << "n=" << n;
         EXPECT_VERIFY(T, Check::orthogonality, n, MV::orthogonality(*dev.ctx, MV(z, n, n, n, n * n, kBatch), items)) << "n=" << n;
+        dev.release(mark);
+    }
+}
+
+// Item b: d = |i mod p - p / 2|, e = 1 and a glue 2^-g every p rows (p = 5, 8, 21; g = 4 .. 43), so
+// every merge has poles a few ulps apart with roots at the middle of the gaps. Info 0 on every item:
+// the rounded midpoint of the two poles once chose the half of the gap without the root.
+TYPED_TEST(DeviceApiStedc, StedcGluedMultipletsConverge) {
+    using T = TypeParam;
+    auto& dev = this->dev;
+    const bool gpu = dev.ctx->device().type == DeviceType::GPU;  // the host route's FusedCta merge is a GPU arm
+    constexpr int kP[] = {5, 8, 21}, kGlues = 40;
+    for (int n : {216, 240, 260}) {
+        const std::size_t mark = dev.ptrs.size();
+        Problem<T> P(n);
+        for (int b = 0; b < kBatch; ++b) {
+            const int p = kP[b % 3], g = 4 + (b / 3) % kGlues;
+            for (int i = 0; i < n; ++i) {
+                const T di = static_cast<T>(std::abs(i % p - p / 2)), ei = static_cast<T>((i + 1) % p == 0 ? std::ldexp(1.0, -g) : 1.0);
+                P.d[std::size_t(b) * P.sd + i * kInc] = P.dn[std::size_t(b) * n + i] = di;
+                if (i + 1 < n) P.e[std::size_t(b) * P.se + i * kInc] = P.en[std::size_t(b) * (n - 1) + i] = ei;
+            }
+        }
+        const auto D = run_device<T, JobType::EigenVectors>(dev, P, dev.up(P.d), dev.up(P.e), 50);
+        const auto id = dev.down(D.info, kBatch);
+        const auto ih = gpu ? dev.down(run_host<T>(dev, P, 50, true).info, kBatch) : std::vector<std::int32_t>(kBatch, 0);
+        int bad_d = 0, bad_h = 0;
+        for (int b = 0; b < 3 * kGlues; ++b) {
+            bad_d += id[b] != 0;
+            bad_h += ih[b] != 0;
+        }
+        EXPECT_EQ(bad_d, 0) << "n=" << n << ": device items with info != 0";
+        EXPECT_EQ(bad_h, 0) << "n=" << n << ": host FusedCta items with info != 0";
         dev.release(mark);
     }
 }
