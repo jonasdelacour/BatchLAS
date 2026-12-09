@@ -241,7 +241,8 @@ BATCHLAS_DEVICE_INLINE void run_tile(const Ex& ex, const device::detail::Smem<C>
     // An item whose register tile lies past C's edge, or off the mask's triangle, stores nothing.
     const int row0 = m0 + local_row * G::ThreadTileRows, col0 = n0 + local_col * G::ThreadTileCols;
     bool live = row0 < m && col0 < n;
-    if constexpr (!std::is_same_v<Mask, NoMask>) live = live && mask.template meets<G::ThreadTileRows, G::ThreadTileCols>(row0, col0);
+    if constexpr (!std::is_same_v<Mask, NoMask>)
+        live = live && (mask.keep(row0 + G::ThreadTileRows - 1, col0) || mask.keep(row0, col0 + G::ThreadTileCols - 1));
     auto one_pass = [&](const auto& ps) BATCHLAS_DEVICE_BODY {
         using PS = std::remove_cvref_t<decltype(ps)>;
         if constexpr (G::Stages == 1) {
@@ -251,7 +252,7 @@ BATCHLAS_DEVICE_INLINE void run_tile(const Ex& ex, const device::detail::Smem<C>
                 stage_block_read<pass_a_rows<PS>, G::TileM, G::TileK, Thr, Scalar>(lid, m0, kk0, m, ps.k, ps.a, dst_a);
                 stage_block_read<pass_b_rows<PS>, G::TileK, G::TileN, Thr, Scalar>(lid, kk0, n0, ps.k, n, ps.b, dst_b);
             };
-            reg_tile_mma<G, false, Ops>(ex, local_row, local_col, tile_a, tile_b, stage, ps.k, accum, live);
+            reg_tile_mma<G, false, Ops>(ex, local_row, local_col, tile_a, tile_b, stage, ps.k, accum);
         }
     };
     (one_pass(passes), ...);
