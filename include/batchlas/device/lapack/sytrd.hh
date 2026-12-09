@@ -292,6 +292,44 @@ BATCHLAS_DEVICE_INLINE void latrd_col_update_run(const AB& Ab, const WB& Wb, con
     }
 }
 
+// w -= V (W^H v) + W (V^H v) over rows i + 1 .. n - 1, the panel's first i columns: the 2 i dot
+// products at once, G items each on every G-th row, then each row's update. No collective (one
+// group reduction per panel column was 29% of syevd: float, n = 240).
+// part: latrd_dot_slots elements of local memory. COLLECTIVE, ends without a barrier.
+constexpr std::size_t latrd_dot_slots(int wg, int nb) { return static_cast<std::size_t>(std::max(wg, 2 * nb) + 2 * nb); }
+template <int WG, class Scalar, class AB, class WB, class Loc>
+BATCHLAS_DEVICE_INLINE void latrd_wy_update(const WorkGroup<WG>& ex, const AB& Ab, const WB& Wb, int n, int i, int ib, const Scalar* v,
+                                         Scalar* w, const Loc& part) {
+    using Ar = arith_t<arith::ExplicitInline, Scalar>;
+    const int lid = ex.lid(), nd = 2 * i, base = std::max(WG, 2 * ib);
+    if (nd == 0) return;
+    const int G = sycl::clamp(WG / nd, 1, 8);
+    for (int e = lid; e < nd * G; e += WG) {
+        const int q = e / G;
+        const Scalar* const x = q < i ? &Ab(0, q) : &Wb(0, q - i);
+        Scalar acc = Ar::zero();
+#pragma unroll 4
+        for (int r = i + 1 + e % G; r < n; r += G) Ar::mac_conj(acc, x[r], v[r]);
+        part[e] = acc;
+    }
+    ex.barrier(Mem::Local);
+    for (int q = lid; q < nd; q += WG) {
+        Scalar acc = part[q * G];
+        for (int t = 1; t < G; ++t) acc = Ar::add(acc, Scalar(part[q * G + t]));
+        part[base + q] = acc;
+    }
+    ex.barrier(Mem::Local);
+    for (int r = i + 1 + lid; r < n; r += WG) {
+        Scalar wr = w[r];
+#pragma unroll 4
+        for (int p = 0; p < i; ++p) {
+            Ar::msub(wr, Ab(r, p), Scalar(part[base + i + p]));
+            Ar::msub(wr, Wb(r, p), Scalar(part[base + p]));
+        }
+        w[r] = wr;
+    }
+}
+
 // The lower panel's one body (the host LatrdLowerPanelKernelLegacy's too): reduces columns 0 ..
 // ib-1 of the n x n matrix Ab (lower triangle read; ib <= n - 1) and forms W (n x ib), as xLATRD
 // UPLO = 'L'. Reflector i leaves in Ab(i+2:, i) with its unit Ab(i+1, i) := 1 (the trailing update
@@ -299,9 +337,12 @@ BATCHLAS_DEVICE_INLINE void latrd_col_update_run(const AB& Ab, const WB& Wb, con
 // is formed. Ab / Wb: (r, c), data(), ld(). v / wcol: n elements each in memory VM, shared by the
 // work-group; vip / wip: ib elements of local memory. The hand kernel's expressions (std::complex
 // operators, Native and ExplicitInline policies). Ends on a global barrier. COLLECTIVE.
-template <int WG, Mem VM = Mem::Local, class Scalar, class AB, class WB, class Loc, class F>
+// dots: latrd_wy_update's local memory, or NoDots: one group reduction per panel column (the host
+// kernel's bits).
+struct NoDots {};
+template <int WG, Mem VM = Mem::Local, class Scalar, class AB, class WB, class Loc, class F, class Dots = NoDots>
 BATCHLAS_DEVICE_INLINE void latrd_lower_run(const WorkGroup<WG>& ex, const AB& Ab, const WB& Wb, int n, int ib, Scalar* v_ptr, Scalar* wcol_ptr,
-                                         const Loc& vip_local, const Loc& wip_local, F&& on_reflector) {
+                                         const Loc& vip_local, const Loc& wip_local, F&& on_reflector, const Dots& dots = {}) {
     using Real = real_t<Scalar>;
     using arith::Native;
     const int lid = ex.lid();
@@ -382,7 +423,8 @@ BATCHLAS_DEVICE_INLINE void latrd_lower_run(const WorkGroup<WG>& ex, const AB& A
         hemv<Uplo::Lower, alg::RowOwnerSplitStoredDiag, arith::ExplicitInline>(
             ex, One{}, trailing(Ab, i + 1, n), ex.publish(trailing(vfull, i + 1)), Zero{}, trailing(wfull, i + 1));
 
-        for (int p = 0; p < i; ++p) {
+        if constexpr (!std::is_same_v<Dots, NoDots>) latrd_wy_update(ex, Ab, Wb, n, i, ib, v_ptr, wcol_ptr, dots);
+        else for (int p = 0; p < i; ++p) {
             const auto vcol = unit_head(A.col(p), p + 1).tail(i + 1);
             const auto wcol = W.col(p).tail(i + 1);
             const auto gd = dot_many<Transpose::ConjTrans, Scope::Group, Native>(ex, v, wcol, vcol);
@@ -421,14 +463,15 @@ template <class Scalar, l3::Config Alg> struct sytrd_cfg_of<Scalar, Alg> {
 template <class Scalar, class Alg = alg::Default> using blocked_cfg = typename sytrd_cfg_of<Scalar, Alg>::type;
 
 // The Blocked tier's workspace: W (n x NB, ld n), v and wcol (n each) in global memory; vip, wip
-// (NB each) and the L3 stage in local memory. O(NB) local bytes, so any n fits.
+// (NB each), the panel's dot products and the L3 stage in local memory. O(NB) local bytes, so any n fits.
 template <int NB, class Scalar, class Cfg = blocked_cfg<Scalar>> struct sytrd_blocked_plan {
     Plan plan{};
-    WsSlot<Scalar> w{}, v{}, wc{}, vip{}, wip{}, smem{};
+    WsSlot<Scalar> w{}, v{}, wc{}, vip{}, wip{}, dots{}, smem{};
     constexpr explicit sytrd_blocked_plan(int n)
         : w(plan.take<Scalar>(WsSpace::Global, static_cast<std::size_t>(n) * NB)), v(plan.take<Scalar>(WsSpace::Global,
                                                                                                        n)),
           wc(plan.take<Scalar>(WsSpace::Global, n)), vip(plan.take<Scalar>(WsSpace::Local, NB)), wip(plan.take<Scalar>(WsSpace::Local, NB)),
+          dots(plan.take<Scalar>(WsSpace::Local, latrd_dot_slots(Cfg::threads, NB))),
           smem(plan.take<Scalar>(WsSpace::Local, l3::smem_elems<Cfg>())) {}
 };
 
@@ -450,6 +493,7 @@ BATCHLAS_DEVICE_INLINE void sytrd_blocked_run(const WorkGroup<WG>& ex, const l3:
     Scalar* const wcp = carve_global(ws, plan.wc);
     const auto vip = carve_local(ws, plan.vip).get();
     const auto wip = carve_local(ws, plan.wip).get();
+    const auto dots = carve_local(ws, plan.dots).get();
     const Workspace sm = sub_workspace(ws, plan.smem);
 
     if constexpr (Ar::is_complex) {
@@ -467,7 +511,7 @@ BATCHLAS_DEVICE_INLINE void sytrd_blocked_run(const WorkGroup<WG>& ex, const l3:
                                          [&, j0](int i, const Scalar& beta, const Scalar& t) BATCHLAS_DEVICE_BODY {  // j0 by value: see the latrd i
                                              e(j0 + i) = beta;
                                              tau(j0 + i) = t;
-                                         });
+                                         }, dots);
         if (n2 > 0)
             her2k<Uplo::Lower, Transpose::NoTrans, Cfg>(ex, NegOne{},
                                                         l3::Global<Scalar>{a.p + j2 + j0 * lda, lda, n2, ib},
