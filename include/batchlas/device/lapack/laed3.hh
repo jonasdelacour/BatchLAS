@@ -2,12 +2,12 @@
 #pragma once
 /// @file
 /// @brief `laed3` (xLAED3): a deflated divide-and-conquer merge's roots and eigenvectors, as
-/// `stedc` and the host merges run it. Not covered by the compatibility promise: its signature
+/// the host merges run it. Not covered by the compatibility promise: its signature
 /// follows those callers.
 /// @ingroup api_device_lowlevel
 // xLAED3: a deflated merge's roots (laed4) and eigenvectors Q(:, j) = z~ ./ (d - lambda_j),
-// z~ the Löwner-rescaled weights (Gu-Eisenstat). laed3 is the host fused merges' body and
-// device::stedc's; detail holds its steps (moved from src/ops/syev/stedc unchanged).
+// z~ the Löwner-rescaled weights (Gu-Eisenstat). laed3 is the host fused merges' body (device::stedc
+// has its own, one root per work-item); detail holds its steps (moved from src/ops/syev/stedc unchanged).
 
 #include <cstdint>
 #include <limits>

@@ -52,7 +52,7 @@ template <class R> struct StedcStep {
     BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z& z, const Workspace& ws) const {
         static_assert(WG == wg_size, "syevd: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
         const int n = d.size();
-        return dc_run<part_size, false>(ex, d, e, d, l3::global_of(z), ptrs(ws, dc_layout<R>(n, false)), max_sec_iter);
+        return dc_run<false>(ex, d, e, d, l3::global_of(z), ptrs(ws, dc_layout<R>(n, false)), max_sec_iter);
     }
 };
 // The values-only step, its Z in the step's workspace (stedc<NoEigenVectors>'s). It
@@ -68,7 +68,7 @@ template <class R> struct StedcValuesStep {
         static_assert(WG == wg_size, "syevd: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
         const int n = d.size();
         const auto L = dc_layout<R>(n, true);
-        return dc_run<part_size, false>(ex, d, e, d, l3::Global<R>{carve_global(ws, L.z), n, n, n}, ptrs(ws, L), max_sec_iter);
+        return dc_run<false>(ex, d, e, d, l3::Global<R>{carve_global(ws, L.z), n, n, n}, ptrs(ws, L), max_sec_iter);
     }
 };
 template <bool V, class R> using syevd_step = std::conditional_t<V, StedcStep<R>, StedcValuesStep<R>>;
