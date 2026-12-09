@@ -343,6 +343,8 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
     });
     amax = allreduce(ex, amax, sycl::maximum<Real>());
     const int ex2 = amax > Real(0) && sycl::isfinite(amax) ? static_cast<int>(sycl::ilogb(amax)) : 0;
+    // Scaling back into the subnormal range makes new ties, which a later sort would order by column.
+    const bool sort = Sorted || ex2 < std::numeric_limits<Real>::min_exponent / 2;
     // ldexp on each entry, not a product with 2^-ex2: that factor overflows for a subnormal amax.
     const auto scaled = [&](Real x) { return sycl::ldexp(x, -ex2); };
 
@@ -388,9 +390,9 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
     }
     sync(ex, Mem::Global);
 
-    for (int l = levels - 1; l >= 0; --l) bad += merge_level(ex, n, levels, l, Z, Wp, max_iter, Sorted && l == 0);
+    for (int l = levels - 1; l >= 0; --l) bad += merge_level(ex, n, levels, l, Z, Wp, max_iter, sort && l == 0);
 
-    if (Sorted && levels == 0) {  // one leaf: steqr leaves it unsorted
+    if (sort && levels == 0) {  // one leaf: steqr leaves it unsorted
         for_each_owned(ex, n, [&](int i) { Wp.rank[i] = sort_rank(Wp.ds, n, i); });
         sync(ex, Mem::Global);
         for_each_owned(ex, n * n, [&](int t) { Wp.tmp[t % n + static_cast<std::ptrdiff_t>(Wp.rank[t / n]) * n] = Z(t % n, t / n); });
