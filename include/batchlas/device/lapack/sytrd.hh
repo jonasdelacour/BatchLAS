@@ -545,8 +545,9 @@ template <class Scalar, class Alg = alg::Default> using blocked_cfg = typename s
 
 // The Blocked tier's workspace: W (n x NB, ld n), v and wcol (n each) in global memory; in local
 // memory one slot, which the panel (vip and wip, NB each, then its dot products or latrd_symv's
-// accumulators) and the L3 stage take in turn. latrd_symv runs while that slot is at most 24 KB
-// (float to n = 675, 8-byte scalars to 334); past it local memory is O(NB), so any n fits.
+// accumulators) and the L3 stage take in turn. latrd_symv runs while that slot is at most 16 KB
+// (float to n = 448, double to 220; double gains nothing from it), 24 KB for complex (complex<float>
+// to 334); past it local memory is O(NB), so any n fits.
 template <int NB, class Scalar, class Cfg = blocked_cfg<Scalar>> struct sytrd_blocked_plan {
     Plan plan{};
     WsSlot<Scalar> w{}, v{}, wc{}, smem{};
@@ -555,7 +556,7 @@ template <int NB, class Scalar, class Cfg = blocked_cfg<Scalar>> struct sytrd_bl
         : w(plan.take<Scalar>(WsSpace::Global, static_cast<std::size_t>(n) * NB)), v(plan.take<Scalar>(WsSpace::Global,
                                                                                                        n)),
           wc(plan.take<Scalar>(WsSpace::Global, n)),
-          symv((2 * NB + latrd_symv_slots(Cfg::threads, n)) * sizeof(Scalar) <= 24 * 1024) {
+          symv((2 * NB + latrd_symv_slots(Cfg::threads, n)) * sizeof(Scalar) <= (Arith<Scalar>::is_complex ? 24 : 16) * 1024) {
         const std::size_t panel = std::max(latrd_dot_slots(Cfg::threads, NB), symv ? latrd_symv_slots(Cfg::threads, n) : 0);
         smem = plan.take<Scalar>(WsSpace::Local, std::max<std::size_t>(l3::smem_elems<Cfg>(), 2 * NB + panel));
     }
