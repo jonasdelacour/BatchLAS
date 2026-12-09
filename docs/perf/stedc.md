@@ -214,8 +214,9 @@ matrices (`bench_sycl_linalg_words`), so that column is a target, not an A/B.
 - `syevd` costs 3.1-4.0x less than `syev` at fp64 (1.8-3.0x at fp32), and 0.61-1.03x the d&c time.
 - In one kernel `syevd` costs about 10% (fp64) to 66% (fp32 \f$n = 160\f$) more than its two stage
   kernels added up.
-- The secular partition width is precision-dependent: \f$P = 8\f$ is 12% faster at fp64,
-  \f$P = 32\f$ 25-31% faster at fp32. The default stays 32 until an alternating A/B confirms it.
+- The secular partition width was precision-dependent (\f$P = 8\f$ 12% faster at fp64,
+  \f$P = 32\f$ 25-31% faster at fp32). Since 2026-12-09 each root has one work-item and there is no
+  width: fp64 `syevd` 5-8% faster, fp32 within 2%. The table's timings predate that.
 
 ## stedc: complex syevd
 
