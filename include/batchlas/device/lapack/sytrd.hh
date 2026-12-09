@@ -410,7 +410,7 @@ BATCHLAS_UNROLL_FULL
 // work-group; vip / wip: ib elements of local memory. The hand kernel's expressions (std::complex
 // operators, Native and ExplicitInline policies). Ends on a global barrier. COLLECTIVE.
 // dots: latrd_wy_update's local memory, or NoDots: one group reduction per panel column (the host
-// kernel's bits). symv: A v by latrd_symv in that memory, on 32-wide sub-groups.
+// kernel's bits). symv: A v by latrd_symv in that memory, on 256 items in 32-wide sub-groups.
 struct NoDots {};
 template <int WG, Mem VM = Mem::Local, class Scalar, class AB, class WB, class Loc, class F, class Dots = NoDots>
 BATCHLAS_DEVICE_INLINE void latrd_lower_run(const WorkGroup<WG>& ex, const AB& Ab, const WB& Wb, int n, int ib, Scalar* v_ptr, Scalar* wcol_ptr,
@@ -493,7 +493,7 @@ BATCHLAS_DEVICE_INLINE void latrd_lower_run(const WorkGroup<WG>& ex, const AB& A
         // barrier loop's counter gives NaN eigenvalues (syev_blocked Upper n = 96).
         for_each_owned(ex, i + 1, n, [&, i](int r) { vfull(r) = (r == i + 1) ? Scalar(1) : A(r, i); });
         bool done = false;
-        if constexpr (!std::is_same_v<Dots, NoDots> && WG % 32 == 0) {
+        if constexpr (!std::is_same_v<Dots, NoDots> && WG == 256) {
             if (symv) {
                 ex.barrier(Mem::Global);
                 latrd_symv(ex, Ab, n, i + 1, v_ptr, wcol_ptr, dots);
@@ -545,7 +545,7 @@ template <class Scalar, class Alg = alg::Default> using blocked_cfg = typename s
 
 // The Blocked tier's workspace: W (n x NB, ld n), v and wcol (n each) in global memory; in local
 // memory one slot, which the panel (vip and wip, NB each, then its dot products or latrd_symv's
-// accumulators) and the L3 stage take in turn. latrd_symv runs while that slot is at most 16 KB
+// accumulators) and the L3 stage take in turn. latrd_symv runs on 256 items while that slot is at most 16 KB
 // (float to n = 448, double to 220; double gains nothing from it), 24 KB for complex (complex<float>
 // to 334); past it local memory is O(NB), so any n fits.
 template <int NB, class Scalar, class Cfg = blocked_cfg<Scalar>> struct sytrd_blocked_plan {
@@ -556,7 +556,7 @@ template <int NB, class Scalar, class Cfg = blocked_cfg<Scalar>> struct sytrd_bl
         : w(plan.take<Scalar>(WsSpace::Global, static_cast<std::size_t>(n) * NB)), v(plan.take<Scalar>(WsSpace::Global,
                                                                                                        n)),
           wc(plan.take<Scalar>(WsSpace::Global, n)),
-          symv((2 * NB + latrd_symv_slots(Cfg::threads, n)) * sizeof(Scalar) <= (Arith<Scalar>::is_complex ? 24 : 16) * 1024) {
+          symv(Cfg::threads == 256 && (2 * NB + latrd_symv_slots(Cfg::threads, n)) * sizeof(Scalar) <= (Arith<Scalar>::is_complex ? 24 : 16) * 1024) {
         const std::size_t panel = std::max(latrd_dot_slots(Cfg::threads, NB), symv ? latrd_symv_slots(Cfg::threads, n) : 0);
         smem = plan.take<Scalar>(WsSpace::Local, std::max<std::size_t>(l3::smem_elems<Cfg>(), 2 * NB + panel));
     }
