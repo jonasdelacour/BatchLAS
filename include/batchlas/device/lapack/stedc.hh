@@ -181,12 +181,39 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, int n, int levels, int l, c
         sync(ex, Mem::Global);
     }
 
-    // Kept poles first: merge k's secular problem is d_a(o..o + dd), z_a(o..o + dd).
+    // Kept poles first: merge k's secular problem is d_a(o..o + dd), z_a(o..o + dd). A kept column
+    // is zero outside Q1's rows (kind 0) or Q2's (2) unless laed2 rotated it with the other half's
+    // (1): a rotated partner is a deflated pole just before it, with weight 0.
+    std::int32_t *const kind = W.scan_inc, *const pos = W.scan_exc, *const n1 = W.rank, *const n12 = W.plocal;
     for_each_owned(ex, n, [&](int g) {
-        const int src = node_of(g).o + W.perm[g];
+        const DcNode nd = node_of(g);
+        const int src = nd.o + W.perm[g];
+        const bool q1 = W.map_b[src] < nd.m;
+        int kd = q1 ? 0 : 2;
+        for (int j = src - 1; j >= nd.o && !W.keep[j]; --j)
+            if (W.z_b[j] == Real(0) && (W.map_b[j] < nd.m) != q1) kd = 1;
+        kind[g] = kd;
         W.d_a[g] = W.d_b[src];
         W.z_a[g] = W.z_b[src];
         W.map_a[g] = W.map_b[src];
+    });
+    sync(ex, Mem::Global);
+    // The gemm's column order: by kind, so merge k's Q1 rows meet kept columns [0, n12) and its Q2
+    // rows [n1, dd).
+    for_each_owned(ex, n, [&](int g) {
+        const int k = W.leaf_of[g] >> sh, o = node_at(W.leaf_off, sh, k).o, c = g - o, dd = W.kept[k];
+        int p = c;
+        if (c < dd) {
+            p = 0;
+            for (int j = 0; j < dd; ++j) p += kind[o + j] < kind[g] || (kind[o + j] == kind[g] && j < c);
+        }
+        pos[g] = p;
+    });
+    for_each_owned(ex, nodes, [&](int k) {
+        const int o = node_at(W.leaf_off, sh, k).o;
+        int a = 0, b = 0;
+        for (int j = 0; j < W.kept[k]; ++j) a += kind[o + j] == 0, b += kind[o + j] <= 1;
+        n1[k] = a, n12[k] = b;
     });
     sync(ex, Mem::Global);
 
@@ -238,7 +265,7 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, int n, int levels, int l, c
         for (int j = first; j < dd; j += wg_size) {
             const Real origin = W.d_b[nd.o + j], tau = W.z_b[nd.o + j];
             const auto q = mat(W.qp + nd.o + static_cast<std::ptrdiff_t>(nd.o) * n, dd, dd, n).row(j);
-            for (int i = 0; i < dd; ++i) q(i) = W.z_a[nd.o + i] / shifted(W.d_a[nd.o + i], origin, tau);
+            for (int i = 0; i < dd; ++i) q(pos[nd.o + i]) = W.z_a[nd.o + i] / shifted(W.d_a[nd.o + i], origin, tau);
             const Real nrm = nrm2<alg::Blue>(Thread{}, q);
             for (int i = 0; i < dd; ++i) q(i) /= nrm;
         }
@@ -246,14 +273,19 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, int n, int levels, int l, c
     sync(ex, Mem::Global);
 
     // Back-transform: Z(:, c) = Q[:, map_a(c)] for the deflated c >= dd, Q[:, map_a(0..dd)] Q'
-    // for the rest, then every column to its eigenvalue's rank. t walks (row i, column g) pairs.
+    // for the rest, a gemm per half's rows, then every column to its eigenvalue's rank. t walks (row i, column g) pairs.
     const auto pair = [&](int t, auto&& f) {
         const int g = t / smax, i = t % smax, k = W.leaf_of[g] >> sh;
         const DcNode nd = node_at(W.leaf_off, sh, k);
         if (i < nd.s) f(nd, i, g - nd.o, W.kept[k]);
     };
     const auto tmp_at = [&](const DcNode& nd, int i, int c) -> Real& { return W.tmp[nd.o + i + static_cast<std::ptrdiff_t>(nd.o + c) * n]; };
-    for_each_owned(ex, n * smax, [&](int t) { pair(t, [&](const DcNode& nd, int i, int c, int) { tmp_at(nd, i, c) = blk(nd.o, nd.s)(i, W.map_a[nd.o + c]); }); });
+    for_each_owned(ex, n * smax, [&](int t) { 
+        pair(t, [&](const DcNode& nd, int i, int c, int dd) {
+            const int kd = c < dd ? kind[nd.o + c] : 1;
+            if (kd == 1 || (kd == 0) == (i < nd.m)) tmp_at(nd, i, pos[nd.o + c]) = blk(nd.o, nd.s)(i, W.map_a[nd.o + c]);
+        });
+    });
     for_each_owned(ex, n, [&](int g) {
         const int k = W.leaf_of[g] >> sh;
         W.d_b[g] = g - node_at(W.leaf_off, sh, k).o < W.kept[k] ? W.lam[g] : W.d_a[g];
@@ -264,9 +296,13 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, int n, int levels, int l, c
         const int dd = W.kept[k], o = nd.o, s = nd.s;
         if (dd == 0) continue;
         const std::ptrdiff_t oo = o + static_cast<std::ptrdiff_t>(o) * n;
-        gemm<Transpose::NoTrans, Transpose::Trans, gemm_cfg<Real>>(ex, One{}, l3::Global<Real>{W.tmp + oo, n, s, dd}, l3::Global<Real>{W.qp + oo, n, dd, dd},
-                                                                     Zero{}, l3::Global<Real>{Z.p + o + static_cast<std::ptrdiff_t>(o) * ld, ld, s, dd}, W.smem);
-        sync(ex, Mem::Global);  // the next merge's gemm restages the same local memory
+        for (const bool q2 : {false, true}) {
+            const int r0 = q2 ? nd.m : 0, rows = q2 ? s - nd.m : nd.m, k0 = q2 ? n1[k] : 0, kk = q2 ? dd - k0 : n12[k];
+            const std::ptrdiff_t ko = oo + static_cast<std::ptrdiff_t>(k0) * n;
+            gemm<Transpose::NoTrans, Transpose::Trans, gemm_cfg<Real>>(ex, One{}, l3::Global<Real>{W.tmp + ko + r0, n, rows, kk}, l3::Global<Real>{W.qp + ko, n, dd, kk},
+                                                                       Zero{}, l3::Global<Real>{Z.p + o + r0 + static_cast<std::ptrdiff_t>(o) * ld, ld, rows, dd}, W.smem);
+            sync(ex, Mem::Global);  // the next gemm restages the same local memory
+        }
     }
     for_each_owned(ex, n * smax, [&](int t) {
         pair(t, [&](const DcNode& nd, int i, int c, int dd) {
