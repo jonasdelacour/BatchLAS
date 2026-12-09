@@ -121,6 +121,8 @@ says which rule its routines follow, and each routine lists its values under "Re
   through the LAPACK headers built on it (`potrf.hh`, `getrf.hh`, `sytrd.hh` and others).
 - `#include <batchlas/device/sparse.hh>`: CSR operands, spmm and ILU(k). Neither umbrella
   includes it.
+- `#include <batchlas/device/diagnose.hh>` and `<batchlas/device/level3/launch_check.hh>`: host
+  diagnostics of tiers, `info` values and level 3 launches. Neither umbrella includes them.
 
 @par What it contains
 - @ref api_device_launch &ndash; turning a routine and a tier into a kernel launch.
@@ -177,7 +179,9 @@ workspace). On the host, `with_tier` visits the first tier the device admits for
 workspace slices, so the host sizes exactly what the kernel carves, and `run` calls the routine in
 that tier. Include `<batchlas/device.hh>` (`tier.hh`, `launch.hh`, `workspace.hh`); `run` needs
 `<batchlas/device/lapack.hh>` (`lapack_run.hh`) for a LAPACK routine and
-`<batchlas/device/sparse_run.hh>` for a sparse one. Guide: @ref guide_device_api.
+`<batchlas/device/sparse_run.hh>` for a sparse one. `tier_name`, `explain_tier`, `describe_info`
+and `check_info` (`<batchlas/device/diagnose.hh>`) explain a tier choice and an `info` on the
+host. Guide: @ref guide_device_api.
 */
 
 /**
@@ -251,7 +255,9 @@ The register tier keeps whole operands in registers. The in-group forms take ope
 memory, stage tiles in the local memory at the start of the workspace, take the host's run-time
 modes as template parameters and are tuned through an `l3::` configuration. Include
 `<batchlas/device.hh>` for the register tier (`level3.hh`) and
-`<batchlas/device/level3/group.hh>` for the in-group forms. Guide: @ref guide_device_api.
+`<batchlas/device/level3/group.hh>` for the in-group forms; `l3::can_launch` and
+`l3::require_launch` (`<batchlas/device/level3/launch_check.hh>`) check on the host that a device
+runs an in-group configuration. Guide: @ref guide_device_api.
 */
 
 /**

@@ -40,6 +40,7 @@ set(TEST_TARGETS
     device_core_scalar_tests
     device_core_tier_tests
     device_core_view_tests
+    device_diagnose_tests
     device_lapack_bdsqr-bdsdc_tests
     device_lapack_chol_tests
     device_lapack_gebrd_tests
@@ -324,6 +325,7 @@ set(BATCHLAS_TEST_LABELS_blas
     device_core_scalar_tests
     device_core_tier_tests
     device_core_view_tests
+    device_diagnose_tests
     gemm_candidates_tests
     gemm_mask_tests
     gemm_tests
