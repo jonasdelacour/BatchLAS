@@ -228,7 +228,12 @@ TYPED_TEST(DeviceCoreLapackAuxTest, LarfFormsLoopsAndLaneLarfg) {
     T* v = d.up(v_h);
     const auto xl_h = vals<T>(16, 14);
     T* xl = d.up(xl_h);
-    T* tau_out = d.template alloc<T>(1, T(0));
+    T* tau_out = d.template alloc<T>(2, T(0));
+    // The same larfg on 2^lg xl, whose squares underflow: the same v and tau, beta scaled by 2^lg.
+    const int lg = std::is_same_v<R, float> ? -80 : -830;
+    auto xs_h = xl_h;
+    for (auto& x : xs_h) x *= std::ldexp(R(1), lg);
+    T* xs = d.up(xs_h);
     d.template run<WG>(1, 0, [=](sycl::nd_item<1> it, unsigned char*) {
         const batchlas::device::Teams<WG, 8> tm{it};
         const auto V = batchlas::device::assume_published(batchlas::device::vec(v, m));
@@ -250,6 +255,10 @@ TYPED_TEST(DeviceCoreLapackAuxTest, LarfFormsLoopsAndLaneLarfg) {
         // address, which Metal (no generic address space) rejects.
         if (g < 16 && l < 11) xl[l] = e;
         if (g == 0) tau_out[0] = t;
+        T es = xs[l];
+        const T ts = batchlas::device::larfg_lanes(part, 11, 0, es, es, l >= 1 && l < 11);
+        if (g < 16 && l < 11) xs[l] = es;
+        if (g == 0) tau_out[1] = ts;
     });
     const auto g1 = d.down(c1, c_h.size()), g2 = d.down(c2, c_h.size()), gf = d.down(cf, c_h.size());
     for (int j = 0; j < n; ++j) {
@@ -266,7 +275,12 @@ TYPED_TEST(DeviceCoreLapackAuxTest, LarfFormsLoopsAndLaneLarfg) {
     // larfg (alg::Phase, complex beta = -phase(alpha) ||(alpha, x)||): H [alpha; x] = [beta; 0]
     // with v = [1; x_out], H = I - tau v v^H
     const auto out = d.down(xl, 16);
-    const T tg = d.down(tau_out, 1)[0];
+    const auto taus = d.down(tau_out, 2);
+    const T tg = taus[0];
+    const auto scaled = d.down(xs, 16);
+    EXPECT_EQ(taus[1], tg) << "scaled by 2^" << lg;
+    EXPECT_EQ(scaled[0], out[0] * std::ldexp(R(1), lg)) << "beta scaled by 2^" << lg;
+    for (int i = 1; i < 11; ++i) EXPECT_EQ(scaled[i], out[i]) << "v scaled by 2^" << lg << ", " << i;
     std::vector<LD<T>> vv(11);
     vv[0] = 1;
     for (int i = 1; i < 11; ++i) vv[i] = wide(out[i]);

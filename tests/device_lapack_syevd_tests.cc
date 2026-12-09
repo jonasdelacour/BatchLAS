@@ -11,7 +11,7 @@
 //   - lda = n + 3 with NaN pads, W at inc 2 with NaN pads (both untouched), the workspace filled
 //     with 1e30; Upper input with NaN in the lower triangle
 //   - batch 1024 of one matrix: every item bit-identical to item 0 (Saturating, heavy tier)
-//   - a 2^60 (fp32) / 2^500 (fp64) scaled copy, up and down: the same vectors bit for bit, W
+//   - a 2^60 (fp32) / 2^830 (fp64, past the squares' range) scaled copy, up and down: the same vectors bit for bit, W
 //     scaled exactly (stedc's power-of-two scaling)
 //   - info straddled on random input: max_sec_iter 1 gives 1, 50 gives 0
 //   - J = NoEigenVectors (stedc<NoEigenVectors>): values against LAPACKE and W bit for bit the
@@ -419,10 +419,10 @@ template <JobType J, class T> void saturating_batch(Dev& dev) {
 TYPED_TEST(DeviceApiSyevd, SaturatingBatchIsBitIdentical) { saturating_batch<kV, TypeParam>(this->dev); }
 TYPED_TEST(DeviceApiSyevd, SaturatingValuesOnlyBatchIsBitIdentical) { saturating_batch<kN, TypeParam>(this->dev); }
 
-// Items: A, 2^k A, 2^-k A (k = 60 fp32, 500 fp64; random symmetric, no underflow on the way).
+// Items: A, 2^k A, 2^-k A (k = 60 fp32, 830 fp64; random symmetric, no underflow on the way).
 TYPED_TEST(DeviceApiSyevd, PowerOfTwoScaledCopyGivesTheSameVectors) {
     using T = TypeParam;
-    const int k = std::is_same_v<Re<T>, float> ? 60 : 500;
+    const int k = std::is_same_v<Re<T>, float> ? 60 : 830;
     for (int n : {33, 65}) {
         const auto m = random_sym<T>(n, 977 + n);
         const double f[3] = {1.0, std::ldexp(1.0, k), std::ldexp(1.0, -k)};

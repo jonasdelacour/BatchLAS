@@ -22,6 +22,7 @@
 #include <batchlas/util/sycl-span.hh>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <random>
@@ -253,7 +254,7 @@ TYPED_TEST(Sb2stHhTest, StoredReflectorsReproduceSimilarity) {
 }
 
 // The chase's reflector norm when the squares of the band leave the float range: one band at 2^0
-// (control) and at 2^-64 and 2^-70; the tridiagonal's spectrum against the band's, from the host
+// (control) and at 2^-64 and 2^-70 (double 2^-70 and 2^-830); the tridiagonal's spectrum against the band's, from the host
 // references in double, relative to the band's own largest eigenvalue (no floor at 1, which
 // hides a tiny matrix). BREAK (2026-11-21, apple_m5_max): the unscaled ||x|| flushed to zero at
 // 2^-64, every tau was 0 and the band came back unreduced; the power-of-two scaled norm passes.
@@ -264,7 +265,8 @@ TYPED_TEST(Sb2stHhTest, ReflectorNormSurvivesSquaresBelowTheNormalRange) {
     constexpr Backend B = TestFixture::BackendType;
     auto& ctx = *this->ctx;
     const int n = 48, kd = 8, batch = 2;
-    for (int scale_exp : {0, -64, -70}) {
+    const std::array<int, 3> exps = std::is_same_v<Real, float> ? std::array{0, -64, -70} : std::array{0, -70, -830};
+    for (int scale_exp : exps) {
         SCOPED_TRACE(::testing::Message() << "band scaled by 2^" << scale_exp);
         std::vector<std::vector<T>> Adense;
         for (int b = 0; b < batch; ++b) {
@@ -287,11 +289,13 @@ TYPED_TEST(Sb2stHhTest, ReflectorNormSurvivesSquaresBelowTheNormalRange) {
         (void)detail::sytrd_sb2st_hh<B, T>(ctx, ab, ab_tri, d, e, vmat, tau, Uplo::Lower, kd, ws.to_span());
         ctx.wait();
         for (int b = 0; b < batch; ++b) {
+            const double up = std::ldexp(1.0, -scale_exp);  // exact: the host references see the unscaled band
             std::vector<P> a(Adense[b].begin(), Adense[b].end());
+            for (auto& x : a) x *= up;
             const auto want = test_utils::host_hermitian_eigenvalues<P>(n, a);
             std::vector<double> dd(n), ee(n - 1);
-            for (int i = 0; i < n; ++i) dd[i] = d(i, b);
-            for (int i = 0; i + 1 < n; ++i) ee[i] = std::abs(double(e(i, b)));
+            for (int i = 0; i < n; ++i) dd[i] = d(i, b) * up;
+            for (int i = 0; i + 1 < n; ++i) ee[i] = std::abs(double(e(i, b))) * up;
             const auto got = test_utils::host_tridiagonal_eigenvalues(dd, ee);
             double err = 0, norm2 = 0;
             for (int i = 0; i < n; ++i) {

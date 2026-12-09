@@ -10,6 +10,7 @@
 #include <batchlas/util/sycl-span.hh>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -216,7 +217,7 @@ TYPED_TEST(SytrdBlockedTest, RandomSymmetricLower33) {
 
 // The latrd panel's ||x|| when the squares of the entries leave the float range: the same
 // Hermitian matrix at 2^0 (control), 2^-70 and 2^-76 (squares near 2^-140 and 2^-152, subnormal
-// or zero), padded storage. Both latrd paths pinned: legacy (the panel body latrd_lower_run) and
+// or zero; double 2^-520 and 2^-830), padded storage. Both latrd paths pinned: legacy (the panel body latrd_lower_run) and
 // grid (3 work-groups at n = 96 on CUDA; Metal and the host never take it and run legacy).
 // BREAK (2026-11-21, apple_m5_max, Backend::SYCL float): latrd_lower_run's unscaled sum of
 // squares gives spectrum error 0.82 relative at both 2^-70 and 2^-76 (Metal flushes the
@@ -228,8 +229,9 @@ TYPED_TEST(SytrdBlockedTest, LatrdPanelNormSurvivesSquaresBelowTheNormalRange) {
     const int n = 96, batch = 4, nb = 32;
     const Matrix<Real, MatrixFormat::Dense> R =
         Matrix<Real, MatrixFormat::Dense>::Random(n, n, /*hermitian=*/true, batch, /*seed=*/20261121);
+    const std::array<int, 3> exps = std::is_same_v<Real, float> ? std::array{0, -70, -76} : std::array{0, -520, -830};
     for (const char* latrd : {"legacy", "grid"})
-    for (int scale_exp : {0, -70, -76}) {
+    for (int scale_exp : exps) {
         ScopedEnvVar impl("BATCHLAS_LATRD_IMPL", latrd);
         SCOPED_TRACE(::testing::Message() << "latrd " << latrd << ", entries scaled by 2^" << scale_exp);
         Matrix<Real, MatrixFormat::Dense> A0 = test_support::padded<Real>(n, n, batch);
@@ -570,17 +572,19 @@ void expect_host_sytrd_native(Queue& ctx) {
 }
 
 // sytrd_lower_local_small_legacy at n = 48 (33..64) on the same Hermitian matrix at 2^0, 2^-70 and
-// 2^-76 (squares near 2^-140, subnormal, and 2^-152, zero), padded storage; float by default,
-// complex<float> under BATCHLAS_SYTRD_FORCE_LOCAL_SMALL. No level-3 child is reached: the legacy
+// 2^-76 (squares near 2^-140, subnormal, and 2^-152, zero; double 2^-520 and 2^-830), padded storage;
+// float by default, complex<float> and double under BATCHLAS_SYTRD_FORCE_LOCAL_SMALL. No level-3 child is reached: the legacy
 // kernel returns before the blocked path's trailing update.
 template <typename Scalar>
 void expect_local_small_scaled(Queue& ctx, bool force) {
-    SCOPED_TRACE(is_std_complex_v<Scalar> ? "complex<float>" : "float");
+    SCOPED_TRACE(is_std_complex_v<Scalar> ? "complex<float>" : std::is_same_v<Scalar, double> ? "double" : "float");
     const int n = 48, batch = 3, nb = 32;
     const Matrix<Scalar, MatrixFormat::Dense> R = Matrix<Scalar, MatrixFormat::Dense>::Random(n, n, true, batch, 20261122);
     std::optional<ScopedEnvVar> pin;
     if (force) pin.emplace("BATCHLAS_SYTRD_FORCE_LOCAL_SMALL", "1");
-    for (int scale_exp : {0, -70, -76}) {
+    using Real = typename base_type<Scalar>::type;
+    const std::array<int, 3> exps = std::is_same_v<Real, float> ? std::array{0, -70, -76} : std::array{0, -520, -830};
+    for (int scale_exp : exps) {
         SCOPED_TRACE(::testing::Message() << "entries scaled by 2^" << scale_exp);
         Matrix<Scalar, MatrixFormat::Dense> A0 = test_support::padded<Scalar>(n, n, batch);
         Matrix<Scalar, MatrixFormat::Dense> A = test_support::padded<Scalar>(n, n, batch);
@@ -588,7 +592,7 @@ void expect_local_small_scaled(Queue& ctx, bool force) {
             for (int c = 0; c < n; ++c)
                 for (int r = 0; r < n; ++r) {
                     const Scalar v = R.data_ptr()[std::size_t(b) * R.stride() + std::size_t(c) * R.ld() + r] *
-                                     std::ldexp(1.0f, scale_exp);
+                                     std::ldexp(Real(1), scale_exp);
                     A0.data_ptr()[std::size_t(b) * A0.stride() + std::size_t(c) * A0.ld() + r] = v;
                     A.data_ptr()[std::size_t(b) * A.stride() + std::size_t(c) * A.ld() + r] = v;
                 }
@@ -612,6 +616,7 @@ TEST(SytrdBlockedHostTest, LocalSmallNormSurvivesSquaresBelowTheNormalRange) {
     Queue ctx(Device("cpu"), Backend::NETLIB, true);
     expect_local_small_scaled<float>(ctx, false);
     expect_local_small_scaled<std::complex<float>>(ctx, true);
+    expect_local_small_scaled<double>(ctx, true);
 }
 
 TEST(SytrdBlockedHostTest, VendorFreeTrailingUpdateIsNative) {

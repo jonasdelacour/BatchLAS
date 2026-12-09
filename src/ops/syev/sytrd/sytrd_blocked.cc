@@ -190,7 +190,7 @@ Event sytrd_lower_local_small_legacy(Queue& q,
                         else mag = sycl::fabs(xk);
                     }
                     const Real xmax = ex.group_reduce(mag, sycl::maximum<Real>());
-                    const int xexp = (xmax > Real(0) && sycl::isfinite(xmax)) ? sycl::clamp(static_cast<int>(sycl::ilogb(xmax)), -120, 120) : 0;
+                    const int xexp = device::detail::pow2_exponent(xmax);
                     const Real xsc = sycl::ldexp(Real(1), -xexp);
                     Real sumsq = Real(0);
                     if (x_lane) {

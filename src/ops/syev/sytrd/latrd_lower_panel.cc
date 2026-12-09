@@ -98,11 +98,7 @@ inline typename base_type<Scalar>::type part_max(const Scalar& x) {
     else return sycl::fabs(x);
 }
 
-// e with 2^e <= m < 2^(e+1), clamped to [-120, 120]; 0 for m = 0 or not finite.
-template <typename Real>
-inline int pow2_exponent(Real m) {
-    return (m > Real(0) && sycl::isfinite(m)) ? sycl::clamp(static_cast<int>(sycl::ilogb(m)), -120, 120) : 0;
-}
+using device::detail::pow2_exponent;
 
 using GridBarrierWord = uint32_t;
 

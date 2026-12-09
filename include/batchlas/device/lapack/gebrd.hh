@@ -50,7 +50,7 @@ template <class Alg, class Ex, class X> BATCHLAS_DEVICE_INLINE auto pow2_scaled_
         mag = sycl::fmax(mag, sycl::fmax(sycl::fabs(A::re(v)), sycl::fabs(A::im(v))));
     });
     const R m = scope_reduce<Scope::Own>(ex, mag, sycl::maximum<R>());
-    const int e = (m > R(0) && sycl::isfinite(m)) ? sycl::clamp(static_cast<int>(sycl::ilogb(m)), -120, 120) : 0;
+    const int e = pow2_exponent(m);
     const R sc = sycl::ldexp(R(1), -e);
     const R ss = sumsq<Alg>(ex, mapped(x, [sc](const T& v) { return A::make(A::re(v) * sc, A::im(v) * sc); }));
     return sycl::sqrt(ss) * sycl::ldexp(R(1), e);

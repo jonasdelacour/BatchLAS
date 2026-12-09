@@ -2296,7 +2296,7 @@ TYPED_TEST(GesvdTest, BlockedChunksAtSaturatingBatchAreBitIdentical) {
 
 // gebrd's reflector norms when the squares of the entries leave the range: the same 40 x 33
 // matrix at 2^0 (control), then with squares subnormal and below the smallest subnormal (float
-// 2^-70 / 2^-76, double 2^-520 / 2^-560); padded A, d / e / tau at gapped strides, d / e poisoned.
+// 2^-70 / 2^-76, double 2^-520 / 2^-830); padded A, d / e / tau at gapped strides, d / e poisoned.
 // gebrd_unblocked runs gebd2 (one matrix per work-item), gebrd_blocked the labrd panel (device
 // backends). Oracle: the bidiagonal's singular values (host Jacobi in double, rescaled by the
 // exact 2^-x) against the unscaled matrix's.
@@ -2316,7 +2316,7 @@ TYPED_TEST(GebrdScaledTest, ReflectorNormsSurviveSquaresBelowTheNormalRange) {
     constexpr Backend B = TestFixture::B;
     const int m = 40, n = 33, batch = 3, nb = 8, sd = n + 2, se = n + 1;
     const auto R0 = Matrix<Scalar, MatrixFormat::Dense>::Random(m, n, false, batch, 20261123);
-    const std::array<int, 3> exps = std::is_same_v<Real, float> ? std::array<int, 3>{0, -70, -76} : std::array<int, 3>{0, -520, -560};
+    const std::array<int, 3> exps = std::is_same_v<Real, float> ? std::array<int, 3>{0, -70, -76} : std::array<int, 3>{0, -520, -830};
     for (const std::string kernel : {"unblocked", "blocked"})
     for (int x : exps) {
         if (B == Backend::NETLIB && kernel == "blocked") continue;  // the host's gesvd runs gebd2 only

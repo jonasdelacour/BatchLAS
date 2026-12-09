@@ -336,7 +336,7 @@ BATCHLAS_DEVICE_INLINE void latrd_lower_run(const WorkGroup<WG>& ex, const AB& A
             else mag = sycl::fmax(mag, sycl::fabs(xk));
         });
         const Real xmax = detail::scope_reduce<Scope::Group>(ex, mag, sycl::maximum<Real>());
-        const int xexp = (xmax > Real(0) && sycl::isfinite(xmax)) ? sycl::clamp(static_cast<int>(sycl::ilogb(xmax)), -120, 120) : 0;
+        const int xexp = detail::pow2_exponent(xmax);
         const Real sc = sycl::ldexp(Real(1), -xexp);
         const Real sumsq = reduce<Scope::Group>(ex, x.size(), [&](int k) {
             const Scalar& xk = x(k);
