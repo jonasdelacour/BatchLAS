@@ -75,12 +75,6 @@ template <class Real> BATCHLAS_DEVICE_HELPER Real bounded_step(Real step, Real t
     return step;
 }
 
-// The step is below tau's last bit: every later iteration would evaluate the same root, which is as
-// good as the arithmetic gives. Without it such a root ran to the iteration cap and set info.
-template <class Ex, class Real> BATCHLAS_DEVICE_HELPER bool stalled(const Ex& ex, Real tau, Real step) {
-    return uniform(ex, sycl::isfinite(tau) && tau + step == tau);
-}
-
 // The secular function at x = origin + tau without the terms i in [lower_end, upper_start):
 // per item the sums of z_i^2 / (d_i - x), of (z_i / (d_i - x))^2 and of the running sums (the
 // laed4 error term) below and above that window, then six reductions over the executor.
@@ -284,10 +278,6 @@ BATCHLAS_DEVICE_HELPER SecularRoot<Real> solve_inner(const Ex& ex_in, const DV& 
 
         step = roc_step(eval, sk, sk1, zk2, zk12, pole_k, pole_k1, origin_lower, use_fixed, ratio_sq);
         step = bounded_step(step, tau, lower_bound, upper_bound, eval.secular_value);
-        if (stalled(ex, tau, step)) {
-            converged = true;
-            break;
-        }
 
         prev_f = eval.secular_value;
         tau += step;
@@ -422,10 +412,6 @@ BATCHLAS_DEVICE_HELPER SecularRoot<Real> solve_last(const Ex& ex_in, const DV& d
         }
 
         step = bounded_step(step, tau, lower_bound, upper_bound, eval.secular_value);
-        if (stalled(ex, tau, step)) {
-            converged = true;
-            break;
-        }
         tau += step;
 
         eval = evaluate<Real>(ex, dv, z_prob, dd, prev, -1, o, tau, rho_inv);
