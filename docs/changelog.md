@@ -77,8 +77,7 @@ short hexadecimal ids are commits of the 1.0 release branch.
   \f$6 \cdot 10^{-12}\f$, on 0.2-3% of matrices with an exactly repeated spectrum, and on the fp64 glued
   Wilkinson matrix at \f$n = 511, 512\f$. `laed2` now uses xLAED2's deflation test, \f$|t c s| \le
   \mathrm{tol}\f$ against the last kept pole, in place of a gap test on adjacent poles
-  ([evidence](perf/stedc.md#stedc-the-pair-deflation-test)). The host route still stalls on the
-  fp64 glued Wilkinson matrix at \f$n = 512\f$.
+  ([evidence](perf/stedc.md#stedc-the-pair-deflation-test)).
 - `device::stedc` scaled a tridiagonal whose largest entry is subnormal by an infinite factor;
   each entry is now scaled with `ldexp`.
 - `device::stedc` called the host `VectorView` accessors, whose debug asserts left
@@ -86,9 +85,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
 - `device::stedc` ranked NaN poles with collisions, so on a non-finite matrix its merges read
   columns through unwritten workspace indices (an illegal address in `device::syevd`). NaN now
   ranks last; such a matrix returns `info` 1.
-- `stedc` and `syevd` (the host route's merges and the device ops) returned `info` 1 for accurate
-  eigenpairs when two poles of a merge lay a few ulps apart: `laed4` chose a root's origin at a
-  rounded midpoint ([evidence](perf/stedc.md#stedc-convergence-reporting-through-info)).
+- `stedc` and `device::syevd` (the host route's merges and the device ops) could return `info` 1 when
+  two poles of a merge lay a few ulps apart: `laed4` chose a root's origin at a rounded midpoint
+  ([evidence](perf/stedc.md#stedc-convergence-reporting-through-info)).
 - `sytrd`, `gebrd` and the band reductions scaled a double reflector norm over float's exponent
   range only: a matrix near \f$10^{-250}\f$ gave wrong eigenpairs with `info` 0, one near
   \f$10^{250}\f$ NaN.

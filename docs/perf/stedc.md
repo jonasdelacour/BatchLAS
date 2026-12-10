@@ -142,8 +142,8 @@ item's own reflectors, their LAPACKE `?sytrd` tridiagonals solved by every arm; 
   same items, so the defect predates `device::syevd`; its wider leaves only meet more such pairs.
 - fp64 glued Wilkinson \f$W_{21}^+\f$ (glue \f$10^{-7}\f$), 4 items: the gap test gave `info` 1 on the host
   route at \f$n = 511, 512\f$, on main's device op at both, and on the 32-wide device op at 512.
-  LAPACKE gives 0. With the pair test the device op gives 0 at both; the host route still stalls
-  at \f$n = 512\f$ ([open debts](#stedc-open-debts)).
+  LAPACKE gives 0. With the pair test the device op gives 0 at both; the host route still stalled
+  at \f$n = 512\f$, until the [origin fix](#stedc-convergence-reporting-through-info).
 
 ## stedc: the rejected private-pole fast path
 
@@ -188,10 +188,11 @@ FMA its solve kernel ran 16% more FP64 instructions than the old solver (ncu).
 Until 2026-12-10 the report was false for some roots. The origin pole came from the sign of the
 secular function at \f$(d_j + d_{j+1})/2\f$, which rounds to one ulp of \f$d_j\f$. Between poles a
 few ulps apart that sign could select the half of the gap without the root; \f$\tau\f$ then stuck at
-the bracket's end, its step 0, for any `max_sec_iter`. The eigenpairs were at the rounding floor, the
-merge returned 1. The sign is now taken at \f$d_j + \Delta/2\f$, formed relative to the pole. On the
-C60 GFN2 overlap problems of an AdaptiveCpp consumer (1024 isomers, \f$n = 240\f$, fp32 `device::syevd`)
-5 items had `info` 1 before and none after.
+the bracket's end, its step 0, for any `max_sec_iter`, and the merge returned 1. The sign is now taken
+at \f$d_j + \Delta/2\f$, formed relative to the pole. In an AdaptiveCpp consumer's C60 GFN2 run (1024
+isomers, \f$n = 240\f$, fp32 `device::syevd`) 5 items had `info` 1 before, with eigenpairs at the
+rounding floor, and none after; the host route on fp64 glued Wilkinson at \f$n = 512\f$, every item
+before and none after.
 
 ## stedc: the in-group device stedc and syevd
 
@@ -315,8 +316,6 @@ occupancy. Its W is bit for bit that of `syevd` with vectors.
 
 ## stedc: open debts
 
-- **The host route on fp64 glued Wilkinson at \f$n = 512\f$** still returns `info` 1 after the pair
-  test ([above](#stedc-the-pair-deflation-test)); the device op and LAPACKE do not.
 - **Direct eigenvalues-only calls** still build eigenvectors
   ([above](#stedc-eigenvalues-only-still-builds-eigenvectors)).
 
