@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <stdexcept>
 #include <type_traits>
@@ -190,7 +191,8 @@ Event sytrd_lower_local_small_legacy(Queue& q,
                         else mag = sycl::fabs(xk);
                     }
                     const Real xmax = ex.group_reduce(mag, sycl::maximum<Real>());
-                    const int xexp = device::detail::pow2_exponent(xmax);
+                    using L = std::numeric_limits<Real>;
+                    const int xexp = (xmax > Real(0) && sycl::isfinite(xmax)) ? sycl::clamp(static_cast<int>(sycl::ilogb(xmax)), L::min_exponent + 5, L::max_exponent - 8) : 0;
                     const Real xsc = sycl::ldexp(Real(1), -xexp);
                     Real sumsq = Real(0);
                     if (x_lane) {

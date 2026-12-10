@@ -21,6 +21,7 @@
 #include <complex>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -98,7 +99,12 @@ inline typename base_type<Scalar>::type part_max(const Scalar& x) {
     else return sycl::fabs(x);
 }
 
-using device::detail::pow2_exponent;
+// e with 2^e <= m < 2^(e+1), clamped to device::detail::pow2_exponent's range; 0 for m = 0 or not finite.
+template <typename Real>
+inline int pow2_exponent(Real m) {
+    using L = std::numeric_limits<Real>;
+    return (m > Real(0) && sycl::isfinite(m)) ? sycl::clamp(static_cast<int>(sycl::ilogb(m)), L::min_exponent + 5, L::max_exponent - 8) : 0;
+}
 
 using GridBarrierWord = uint32_t;
 
