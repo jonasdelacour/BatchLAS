@@ -1,6 +1,6 @@
 # syevd: the in-kernel divide-and-conquer eigensolver {#algo_syevd}
 
-> **Status:** current · checked 2026-12-09 against `include/batchlas/device/lapack/syevd.hh`.
+> **Status:** current · checked 2026-12-10 against `include/batchlas/device/lapack/syevd.hh`.
 
 `device::syevd<J, UL, tier::Blocked<32>>` is xSYEVD inside a user kernel: one symmetric or
 Hermitian matrix per `WorkGroup<256>`, the eigenvalues ascending and, with
@@ -15,7 +15,11 @@ conquer (@ref algo_stedc). Timings are in @ref perf_stedc.
    similarity \f$S\f$.
 2. `stedc<EigenVectors, Blocked<1>>` solves \f$T = Z \Lambda Z^T\f$ into a real \f$Z\f$ (a complex
    matrix's \f$Z\f$ goes to scratch and is lifted, \f$Z := S Z\f$).
-3. `ormqr` applies the reflectors: \f$V = Q Z\f$.
+3. `ormqr` applies the reflectors: \f$V = Q Z\f$. The pairs are sorted last.
+
+For a real type `sytrd` and `ormqr` run level 3 on `stedc`'s tile configuration
+(`RegTiled<64, 64, 16>`), a complex one on the default
+([timings](../perf/stedc.md#stedc-syevd-after-the-sytrd-and-merge-rework)).
 
 Without vectors, `syevd` runs `stedc<NoEigenVectors>`, which forms the vectors in its own
 workspace ([stedc: eigenvalues-only still builds eigenvectors](../perf/stedc.md#stedc-eigenvalues-only-still-builds-eigenvectors)),
@@ -42,8 +46,8 @@ The work-group runs xLAED0's tree, level-synchronous:
 - **Tree.** Every node splits at half (left \f$\lfloor s/2 \rfloor\f$) until all leaves are at most
   32, so the \f$2^L\f$ leaves sit at one depth; each boundary tears
   \f$d_{m-1}, d_m \mathrel{-}= |e_{m-1}|\f$.
-- **Leaves.** `steqr<Cta<32>>`, one leaf per sub-group, with Q in local memory (8 KB per fp64
-  leaf). The leaves reuse the merge gemm's local staging, so as many run at once as fit there
+- **Leaves.** `steqr<Cta<32>>` (its lockstep solver), one leaf per sub-group, with Q in local memory
+  (8 KB per fp64 leaf). The leaves reuse the merge gemm's local staging, so as many run at once as fit there
   (`leaf_slots`, 2 for both precisions); no extra local memory is taken.
 - **Merges.** Level by level. Element-wise phases (the rank-one vector, the sort, the gather and the
   back-transform's copies) run flat over every merge of the level with one barrier each. The
@@ -59,8 +63,8 @@ node, \f$n - 1\f$ serial merges, about 2,500 barriers at \f$n = 320\f$. Its defl
 adjacent poles less than the tolerance apart; `laed2` now uses xLAED2's \f$|t c s|\f$ test, without
 which exactly repeated eigenvalues stalled a secular root
 ([evidence](../perf/stedc.md#stedc-the-pair-deflation-test)). Kept unchanged: the absolute
-deflation tolerance, the Gu-Eisenstat rescale, the Blue `nrm2`, `laed4`, the per-merge ascending
-sort, and `info` = 1 when a root reaches `max_sec_iter` (now also when a leaf does not converge).
+deflation tolerance, the Gu-Eisenstat rescale, the Blue `nrm2`, `laed4`, and `info` = 1 when a root
+reaches `max_sec_iter` (now also when a leaf does not converge).
 `bdsdc` runs this `stedc` on its Golub-Kahan tridiagonal.
 
 ## syevd: workspace

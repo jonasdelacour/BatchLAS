@@ -64,6 +64,11 @@ short hexadecimal ids are commits of the 1.0 release branch.
   leaves of at most 32 solved by `steqr<Cta<32>>`, the merges level by level. Its eigenvalues and
   vectors change in the last bits, its `buffer_size` changes, and `info` is also 1 when a leaf does
   not converge.
+- `device::syevd` with vectors takes 0.48-0.65x its earlier time in real types and 0.51-0.80x in
+  complex ones (\f$n\f$ = 160 to 320, RTX 4090;
+  [evidence](perf/stedc.md#stedc-syevd-after-the-sytrd-and-merge-rework)), and device `sytrd` in
+  `tier::Blocked<NB>` 0.46-0.68x. Their last bits change, and so does their local workspace, which now
+  grows with \f$n\f$ up to 16 KB (real) or 24 KB (complex).
 
 ### Fixed {#changelog-unreleased-fixed}
 

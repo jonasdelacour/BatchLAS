@@ -280,7 +280,7 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, int n, int levels, int l, c
         if (i < nd.s) f(nd, i, g - nd.o, W.kept[k]);
     };
     const auto tmp_at = [&](const DcNode& nd, int i, int c) -> Real& { return W.tmp[nd.o + i + static_cast<std::ptrdiff_t>(nd.o + c) * n]; };
-    for_each_owned(ex, n * smax, [&](int t) { 
+    for_each_owned(ex, n * smax, [&](int t) {
         pair(t, [&](const DcNode& nd, int i, int c, int dd) {
             const int kd = c < dd ? kind[nd.o + c] : 1;
             if (kd == 1 || (kd == 0) == (i < nd.m)) tmp_at(nd, i, pos[nd.o + c]) = blk(nd.o, nd.s)(i, W.map_a[nd.o + c]);

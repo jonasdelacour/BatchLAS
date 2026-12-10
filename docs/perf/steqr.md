@@ -64,8 +64,9 @@ routine after its lanes had diverged and restored the wrong mask, so unrelated c
 kernel returned NaN or faulted (`CUDA_ERROR_ILLEGAL_ADDRESS`). Removing that one restore from the
 machine code removed the failures, and ptxas 13.3 does not emit it (2026-12-10).
 
-It is a compiler bug, and the lockstep leaf only avoids its trigger: 11 barriers are live there now
-(5 in the solver, 6 in its callers), and the division routine takes the twelfth. None is spare, so a
+It is a compiler bug, and the lockstep leaf only avoids its trigger: in that kernel 10 barriers are
+live at the fp64 divisions of the leaf now (5 in the solver, 5 in its callers) and 10 at those of the merges'
+secular roots (4 and 6), and the division routine takes one more. That leaves one spare, so a
 consumer whose kernel is that large should assemble with ptxas 13. Two routes still run the nested
 solver, so the trigger remains in them: `device::steqr<tier::Cta<32>>` on a masked partition, which
 `make_partition<32>` returns by default on every device backend, and `device::syev<tier::Cta<32>>`
