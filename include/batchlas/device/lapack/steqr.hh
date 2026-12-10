@@ -1202,9 +1202,9 @@ BATCHLAS_DEVICE_INLINE int steqr(const Ex& ex, const D& d, const E& e, const Z& 
         using LP = typename local_mptr<T>::pointer;  // decorated: a generic pointer costs generic LD/ST
         const detail::steqr_cta_plan<kVecs, N, T> plan{};
         detail::QSharedCache<T, P, P, kVecs, LP> qcache(carve_local(ws, plan.q).get(), 0, ex.lid(), n);
-        // Inlined into a caller's kernel the nested solver's early exits hold 10-11 of the 12
-        // convergence barriers ptxas allocates, and ptxas 12.x spilled a live one wrongly: the
-        // full-warp case runs the lockstep solver, whose loops have one exit each.
+        // The nested solver's early exits took the last of a large caller's 12 convergence barriers,
+        // and ptxas 12.x spilled one wrongly. The lockstep solver leaves 11 live, none spare. An
+        // unmasked partition only (stedc's leaf): the default one still runs the nested solver.
         // evidence: docs/perf/steqr.md#the-sub-group-wide-form-steqr_cta_solve_lockstep
         constexpr bool kLockstep = P == 32 && batchlas::lockstep_spans_subgroup_v<decltype(ex.part)>;
         const bool failed = detail::steqr_cta_run<T, P, kVecs, kLockstep>(ex.part, d, e, z, qcache, n, opts.max_sweeps,
