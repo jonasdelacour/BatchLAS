@@ -8,7 +8,7 @@
 /// in xLAED0's order: (d, e) scaled by a power of two to unit max-norm, the tree halved down to
 /// leaves of at most 32 solved by `steqr<tier::Cta<32>>` (Q in local memory), then the merges
 /// level by level. Each merge deflates (`laed2`), solves the secular equation (`laed4`, the
-/// roots of a whole level spread over the sub-groups) and back-transforms with the in-group
+/// roots of a whole level spread over the work-items) and back-transforms with the in-group
 /// gemm. The tier needs 32-wide sub-groups. Real types only. The merge kernels are in
 /// @ref api_device_lowlevel.
 /// @ingroup api_device_lapack_eig
@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <type_traits>
 
 #include <sycl/sycl.hpp>
@@ -25,7 +26,6 @@
 #include <batchlas/blas/enums.hh>
 #include <batchlas/device.hh>
 #include <batchlas/device/lapack/laed2.hh>
-#include <batchlas/device/lapack/laed3.hh>
 #include <batchlas/device/lapack/laed4.hh>
 #include <batchlas/device/lapack/steqr.hh>
 #include <batchlas/device/level3/group.hh>
@@ -47,10 +47,9 @@ template <class Real> struct StedcOptions {
 namespace detail {
 
 // The executor the tier is written for (the gemm's 16 x 16 items), the leaf cap (one
-// steqr<Cta<32>> per sub-group; past 32 the work-group solver is ~14x slower) and the default
-// secular partition width.
+// steqr<Cta<32>> per sub-group; past 32 the work-group solver is ~14x slower).
 // evidence: docs/perf/stedc.md#stedc-the-leaf-cap-at-the-sub-group-width
-inline constexpr int wg_size = 256, sg_size = 32, part_size = 32, leaf_max = 32;
+inline constexpr int wg_size = 256, sg_size = 32, leaf_max = 32;
 template <class Real> using gemm_cfg = l3::cfg::RegTiled<Real, 64, 64, 16, 4, 4>;
 // One leaf's Q in local memory; the leaves share the gemm's staging, leaf_slots of them at once.
 inline constexpr int leaf_elems = leaf_max * leaf_max;
@@ -68,7 +67,7 @@ constexpr int dc_levels(int n) {
 // The workspace plan (design C.5). Local: the back-transform's staging, which the leaves reuse.
 // Global, per matrix: the scaled tridiagonal (ds, es), the poles and weights before (A) and after
 // (B) the sort, the roots, |.| scratch, the column maps and deflation scans (n each), the leaf
-// table, each merge's kept count, the secular vectors Q' and the gathered columns (n x n each,
+// table, each merge's kept count, the secular vectors Q' (transposed) and the gathered columns (n x n each,
 // every merge in its diagonal block), and Z itself when no vectors are wanted.
 template <class Real> struct StedcLayout {
     WsSlot<Real> smem;
@@ -124,17 +123,6 @@ template <class Real> BATCHLAS_DEVICE_INLINE Ptrs<Real> ptrs(const Workspace& ws
             carve_global(ws, L.kept),     sub_workspace(ws, L.smem)};
 }
 
-// A merge's weights as rescale and form_vectors address them, v(i, b) and vec(v.batch_item(b)).
-// Not the host VectorView: its accessors assert, and an acpp CUDA kernel built without NDEBUG
-// cannot link __assert_fail.
-template <class Real> struct Weights {
-    Real* p;
-    int n;
-    BATCHLAS_DEVICE_INLINE Real& operator()(int i, int) const { return p[i]; }
-    BATCHLAS_DEVICE_INLINE Weights batch_item(int) const { return *this; }
-    friend BATCHLAS_DEVICE_INLINE auto vec(const Weights& w) { return device::vec(w.p, w.n); }
-};
-
 // DcNode k of a level spans leaves [k << sh, (k + 1) << sh) (sh = levels - l); its halves meet at
 // leaf (2k + 1) << (sh - 1).
 struct DcNode {
@@ -145,28 +133,18 @@ BATCHLAS_DEVICE_INLINE DcNode node_at(const std::int32_t* leaf_off, int sh, int 
     return {o, mid - o, end - o};
 }
 
-// This item's secular partition: part_id of parts, P items each.
-template <int P, class Ex> struct DcParts {
-    SgpPartition<P> pex;
-    int part_id, parts;
-    explicit DcParts(const Ex& ex) : pex{ex.it.get_sub_group()} {
-        const int sg_id = static_cast<int>(ex.it.get_sub_group().get_group_linear_id());
-        part_id = sg_id * (sg_size / P) + static_cast<int>(pex.part.get_group_linear_id());
-        parts = Ex::size / P;
-    }
-    // The first of a merge's indices this partition owns: the level's indices are dealt round
-    // robin over the partitions, merge after merge (cum indices precede the merge).
-    BATCHLAS_DEVICE_INLINE int first(int cum) const { return ((part_id - cum) % parts + parts) % parts; }
-};
+// The first of a merge's roots item lid solves: a level's roots are dealt round robin over the
+// items, merge after merge (cum roots precede the merge).
+BATCHLAS_DEVICE_INLINE int first_root(int lid, int cum) { return ((lid - cum) % wg_size + wg_size) % wg_size; }
 
 // One level's merges at once: node k's rows / columns [o, o + s) of Z hold diag(Q1, Q2) (Q1
 // m x m), ds(o..o + s) the halves' eigenvalues, rho the tear es(o + m - 1). On return they hold
-// the merged problems', ascending. Element-wise phases run flat over the level, the secular
-// roots flat over its partitions; laed2 and the gemm run merge by merge. Returns this item's
+// the merged problems', ascending if sorted (a merge sorts its poles itself, not its columns). Element-wise phases run flat over the level, the secular
+// roots flat over the items; laed2 and the gemm run merge by merge. Returns this item's
 // count of unconverged roots.
-template <int P, class Ex, class Real>
-BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, int n, int levels, int l, const l3::Global<Real>& Z, const Ptrs<Real>& W,
-                                    std::int32_t max_iter) {
+template <class Ex, class Real>
+BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, int n, int levels, int l, const l3::Global<Real>& Z, const Ptrs<Real>& W,
+                                    std::int32_t max_iter, bool sorted) {
     const int ld = Z.ld, sh = levels - l, nodes = 1 << l;
     int smax = 0;
     for (int k = 0; k < nodes; ++k) smax = sycl::max(smax, node_at(W.leaf_off, sh, k).s);
@@ -203,62 +181,111 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, i
         sync(ex, Mem::Global);
     }
 
-    // Kept poles first: merge k's secular problem is d_a(o..o + dd), z_a(o..o + dd).
+    // Kept poles first: merge k's secular problem is d_a(o..o + dd), z_a(o..o + dd). A kept column
+    // is zero outside Q1's rows (kind 0) or Q2's (2) unless laed2 rotated it with the other half's
+    // (1): a rotated partner is a deflated pole just before it, with weight 0.
+    std::int32_t *const kind = W.scan_inc, *const pos = W.scan_exc, *const n1 = W.rank, *const n12 = W.plocal;
     for_each_owned(ex, n, [&](int g) {
-        const int src = node_of(g).o + W.perm[g];
+        const DcNode nd = node_of(g);
+        const int src = nd.o + W.perm[g];
+        const bool q1 = W.map_b[src] < nd.m;
+        int kd = q1 ? 0 : 2;
+        for (int j = src - 1; j >= nd.o && !W.keep[j]; --j)
+            if (W.z_b[j] == Real(0) && (W.map_b[j] < nd.m) != q1) kd = 1;
+        kind[g] = kd;
         W.d_a[g] = W.d_b[src];
         W.z_a[g] = W.z_b[src];
         W.map_a[g] = W.map_b[src];
     });
     sync(ex, Mem::Global);
+    // The gemm's column order: by kind, so merge k's Q1 rows meet kept columns [0, n12) and its Q2
+    // rows [n1, dd).
+    for_each_owned(ex, n, [&](int g) {
+        const int k = W.leaf_of[g] >> sh, o = node_at(W.leaf_off, sh, k).o, c = g - o, dd = W.kept[k];
+        int p = c;
+        if (c < dd) {
+            p = 0;
+            for (int j = 0; j < dd; ++j) p += kind[o + j] < kind[g] || (kind[o + j] == kind[g] && j < c);
+        }
+        pos[g] = p;
+    });
+    for_each_owned(ex, nodes, [&](int k) {
+        const int o = node_at(W.leaf_off, sh, k).o;
+        int a = 0, b = 0;
+        for (int j = 0; j < W.kept[k]; ++j) a += kind[o + j] == 0, b += kind[o + j] <= 1;
+        n1[k] = a, n12[k] = b;
+    });
+    sync(ex, Mem::Global);
 
-    // xLAED3 over the level: the roots, the Löwner rescale, the vectors, each phase flat over
-    // every merge's indices with one barrier after it.
+    // xLAED3 over the level: the roots, the Löwner rescale, the vectors (laed3.hh's steps, one
+    // root per item), each phase flat over every merge's indices with one barrier after it.
     int bad = 0;
     const auto secular = [&](auto&& body) {
         int cum = 0;
         for (int k = 0; k < nodes; ++k) {
             const int dd = W.kept[k];
-            if (dd > 0) body(node_at(W.leaf_off, sh, k), dd, pt.first(cum));
+            if (dd > 0) body(node_at(W.leaf_off, sh, k), dd, first_root(ex.lid(), cum));
             cum += dd;
         }
     };
-    const auto qp_of = [&](const DcNode& nd, int dd) { return mat(W.qp + nd.o + static_cast<std::ptrdiff_t>(nd.o) * n, dd, dd, n); };
+    // Root j lives in d_b(o + j) = origin, z_b(o + j) = tau.
+    const auto shifted = [](Real di, Real origin, Real tau) {
+        const Real q = (di - origin) - tau;
+        return q == Real(0) ? std::numeric_limits<Real>::epsilon() * (sycl::fabs(di) + Real(1)) : q;
+    };
     secular([&](const DcNode& nd, int dd, int first) {
         const auto dv = vec(W.d_a + nd.o, dd);
         const auto zv = vec(W.z_a + nd.o, dd);
         const Real abs_2rho = sycl::fabs(Real(2) * rho_of(nd));
-        const auto Qp = qp_of(nd, dd);
-        for (int j = first; j < dd; j += pt.parts) {
-            const SecularRoot<Real> root = j == dd - 1 ? solve_last<Real>(pt.pex, dv, zv, dd, abs_2rho, max_iter)
-                                                       : solve_inner<Real>(pt.pex, dv, zv, dd, j, abs_2rho, max_iter);
-            if (pt.pex.leader()) {
-                W.lam[nd.o + j] = root.origin + root.tau;
-                bad += root.converged ? 0 : 1;
-            }
-            denominators<Real>(pt.pex, Qp.col(j).head(dd), dv, root.origin, root.tau);
+        for (int j = first; j < dd; j += wg_size) {
+            const SecularRoot<Real> root = j == dd - 1 ? solve_last<Real>(Thread{}, dv, zv, dd, abs_2rho, max_iter)
+                                                       : solve_inner<Real>(Thread{}, dv, zv, dd, j, abs_2rho, max_iter);
+            W.lam[nd.o + j] = root.origin + root.tau;
+            W.d_b[nd.o + j] = root.origin;
+            W.z_b[nd.o + j] = root.tau;
+            bad += root.converged ? 0 : 1;
         }
     });
     sync(ex, Mem::Global);
     secular([&](const DcNode& nd, int dd, int first) {
-        auto Qp = qp_of(nd, dd);
-        rescale<Real>(true, pt.pex, first, pt.parts, dd, Qp, vec(W.d_a + nd.o, dd), Weights<Real>{W.z_a + nd.o, dd}, 0);
+        const Real *const d = W.d_a + nd.o, *const origin = W.d_b + nd.o, *const tau = W.z_b + nd.o;
+        for (int i = first; i < dd; i += wg_size) {
+            const Real di = d[i];
+            const auto prod = prod_scaled(Thread{}, dd, [&](int j) {
+                const Real q = shifted(di, origin[j], tau[j]);
+                return j == i ? q : q / (di - d[j]);
+            });
+            Real& z = W.z_a[nd.o + i];
+            z = (z >= Real(0) ? Real(1) : Real(-1)) * sqrt_scaled(prod);
+        }
     });
     sync(ex, Mem::Global);
+    // Q' is stored transposed, one item per row: a sub-group's writes are contiguous.
     secular([&](const DcNode& nd, int dd, int first) {
-        form_vectors<Real>(pt.pex, first, pt.parts, dd, qp_of(nd, dd), Weights<Real>{W.z_a + nd.o, dd}, 0);
+        for (int j = first; j < dd; j += wg_size) {
+            const Real origin = W.d_b[nd.o + j], tau = W.z_b[nd.o + j];
+            const auto q = mat(W.qp + nd.o + static_cast<std::ptrdiff_t>(nd.o) * n, dd, dd, n).row(j);
+            for (int i = 0; i < dd; ++i) q(pos[nd.o + i]) = W.z_a[nd.o + i] / shifted(W.d_a[nd.o + i], origin, tau);
+            const Real nrm = nrm2<alg::Blue>(Thread{}, q);
+            for (int i = 0; i < dd; ++i) q(i) /= nrm;
+        }
     });
     sync(ex, Mem::Global);
 
     // Back-transform: Z(:, c) = Q[:, map_a(c)] for the deflated c >= dd, Q[:, map_a(0..dd)] Q'
-    // for the rest, then every column to its eigenvalue's rank. t walks (row i, column g) pairs.
+    // for the rest, a gemm per half's rows, then every column to its eigenvalue's rank. t walks (row i, column g) pairs.
     const auto pair = [&](int t, auto&& f) {
         const int g = t / smax, i = t % smax, k = W.leaf_of[g] >> sh;
         const DcNode nd = node_at(W.leaf_off, sh, k);
         if (i < nd.s) f(nd, i, g - nd.o, W.kept[k]);
     };
     const auto tmp_at = [&](const DcNode& nd, int i, int c) -> Real& { return W.tmp[nd.o + i + static_cast<std::ptrdiff_t>(nd.o + c) * n]; };
-    for_each_owned(ex, n * smax, [&](int t) { pair(t, [&](const DcNode& nd, int i, int c, int) { tmp_at(nd, i, c) = blk(nd.o, nd.s)(i, W.map_a[nd.o + c]); }); });
+    for_each_owned(ex, n * smax, [&](int t) { 
+        pair(t, [&](const DcNode& nd, int i, int c, int dd) {
+            const int kd = c < dd ? kind[nd.o + c] : 1;
+            if (kd == 1 || (kd == 0) == (i < nd.m)) tmp_at(nd, i, pos[nd.o + c]) = blk(nd.o, nd.s)(i, W.map_a[nd.o + c]);
+        });
+    });
     for_each_owned(ex, n, [&](int g) {
         const int k = W.leaf_of[g] >> sh;
         W.d_b[g] = g - node_at(W.leaf_off, sh, k).o < W.kept[k] ? W.lam[g] : W.d_a[g];
@@ -269,15 +296,24 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, i
         const int dd = W.kept[k], o = nd.o, s = nd.s;
         if (dd == 0) continue;
         const std::ptrdiff_t oo = o + static_cast<std::ptrdiff_t>(o) * n;
-        gemm<Transpose::NoTrans, Transpose::NoTrans, gemm_cfg<Real>>(ex, One{}, l3::Global<Real>{W.tmp + oo, n, s, dd}, l3::Global<Real>{W.qp + oo, n, dd, dd},
-                                                                     Zero{}, l3::Global<Real>{Z.p + o + static_cast<std::ptrdiff_t>(o) * ld, ld, s, dd}, W.smem);
-        sync(ex, Mem::Global);  // the next merge's gemm restages the same local memory
+        for (const bool q2 : {false, true}) {
+            const int r0 = q2 ? nd.m : 0, rows = q2 ? s - nd.m : nd.m, k0 = q2 ? n1[k] : 0, kk = q2 ? dd - k0 : n12[k];
+            const std::ptrdiff_t ko = oo + static_cast<std::ptrdiff_t>(k0) * n;
+            gemm<Transpose::NoTrans, Transpose::Trans, gemm_cfg<Real>>(ex, One{}, l3::Global<Real>{W.tmp + ko + r0, n, rows, kk}, l3::Global<Real>{W.qp + ko, n, dd, kk},
+                                                                       Zero{}, l3::Global<Real>{Z.p + o + r0 + static_cast<std::ptrdiff_t>(o) * ld, ld, rows, dd}, W.smem);
+            sync(ex, Mem::Global);  // the next gemm restages the same local memory
+        }
     }
     for_each_owned(ex, n * smax, [&](int t) {
         pair(t, [&](const DcNode& nd, int i, int c, int dd) {
             if (c >= dd) blk(nd.o, nd.s)(i, c) = tmp_at(nd, i, c);
         });
     });
+    if (!sorted) {
+        for_each_owned(ex, n, [&](int g) { W.ds[g] = W.d_b[g]; });
+        sync(ex, Mem::Global);
+        return bad;
+    }
     for_each_owned(ex, n, [&](int g) {
         const DcNode nd = node_of(g);
         const int r = sort_rank(W.d_b + nd.o, nd.s, g - nd.o);
@@ -294,8 +330,9 @@ BATCHLAS_DEVICE_HELPER int merge_level(const Ex& ex, const DcParts<P, Ex>& pt, i
 
 // The op on Z (n x n, column-major, ld), xLAED0's order: scale (d, e) by a power of two to unit
 // max-norm (exact; LAPACK's xSTEDC scales too), tear at every leaf boundary, solve the leaves with
-// steqr<Cta<32>> (Q in local memory), merge level by level, sort a lone leaf, unscale.
-template <int P, class Ex, class D, class E, class W, class Real>
+// steqr<Cta<32>> (Q in local memory), merge level by level, sort a lone leaf, unscale. Without
+// Sorted the pairs leave in no order.
+template <bool Sorted = true, class Ex, class D, class E, class W, class Real>
 BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W& w, const l3::Global<Real>& Z, const Ptrs<Real>& Wp,
                                std::int32_t max_iter) {
     const int n = d.size(), levels = dc_levels(n), leaves = 1 << levels;
@@ -306,6 +343,8 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
     });
     amax = allreduce(ex, amax, sycl::maximum<Real>());
     const int ex2 = amax > Real(0) && sycl::isfinite(amax) ? static_cast<int>(sycl::ilogb(amax)) : 0;
+    // Scaling back into the subnormal range makes new ties, which a later sort would order by column.
+    const bool sort = Sorted || ex2 < std::numeric_limits<Real>::min_exponent / 2;
     // ldexp on each entry, not a product with 2^-ex2: that factor overflows for a subnormal amax.
     const auto scaled = [&](Real x) { return sycl::ldexp(x, -ex2); };
 
@@ -351,10 +390,9 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
     }
     sync(ex, Mem::Global);
 
-    const DcParts<P, Ex> pt(ex);
-    for (int l = levels - 1; l >= 0; --l) bad += merge_level<P>(ex, pt, n, levels, l, Z, Wp, max_iter);
+    for (int l = levels - 1; l >= 0; --l) bad += merge_level(ex, n, levels, l, Z, Wp, max_iter, sort && l == 0);
 
-    if (levels == 0) {  // one leaf: steqr leaves it unsorted
+    if (sort && levels == 0) {  // one leaf: steqr leaves it unsorted
         for_each_owned(ex, n, [&](int i) { Wp.rank[i] = sort_rank(Wp.ds, n, i); });
         sync(ex, Mem::Global);
         for_each_owned(ex, n * n, [&](int t) { Wp.tmp[t % n + static_cast<std::ptrdiff_t>(Wp.rank[t / n]) * n] = Z(t % n, t / n); });
@@ -436,7 +474,7 @@ BATCHLAS_DEVICE_HELPER int stedc(const Ex& ex, const D& d, const E& e, const W& 
     if (n <= 0) return 0;
     const auto g = l3::global_of(z);
     const auto L = detail::dc_layout<Real>(n, false);
-    return detail::dc_run<detail::part_size>(ex, d, e, w, l3::Global<Real>{g.p, g.ld, n, n}, detail::ptrs(ws, L), opts.max_sec_iter);
+    return detail::dc_run(ex, d, e, w, l3::Global<Real>{g.p, g.ld, n, n}, detail::ptrs(ws, L), opts.max_sec_iter);
 }
 
 /// @brief xSTEDC without eigenvectors on one real symmetric tridiagonal (d, e) inside a kernel:
@@ -464,7 +502,7 @@ BATCHLAS_DEVICE_HELPER int stedc(const Ex& ex, const D& d, const E& e, const W& 
     const int n = d.size();
     if (n <= 0) return 0;
     const auto L = detail::dc_layout<Real>(n, true);
-    return detail::dc_run<detail::part_size>(ex, d, e, w, l3::Global<Real>{carve_global(ws, L.z), n, n, n}, detail::ptrs(ws, L), opts.max_sec_iter);
+    return detail::dc_run(ex, d, e, w, l3::Global<Real>{carve_global(ws, L.z), n, n, n}, detail::ptrs(ws, L), opts.max_sec_iter);
 }
 
 }  // namespace batchlas::device

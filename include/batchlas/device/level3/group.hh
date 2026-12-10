@@ -36,6 +36,7 @@
 /// Not included by `<batchlas/device.hh>`; `<batchlas/device/lapack.hh>` includes it.
 /// @ingroup api_device_blas3
 
+#include <array>
 #include <cstdint>
 #include <type_traits>
 
@@ -142,9 +143,73 @@ template <class PS> inline constexpr bool pass_b_rows = false;
 /// @ingroup api_device_lowlevel
 template <bool AR, bool BR, class RA, class RB> inline constexpr bool pass_b_rows<Pass<AR, BR, RA, RB>> = BR;
 
+// One k pass of run_tile, reg_tile_mma's sums in its order: every item loads its elements of the
+// next slab while it computes the current one, and a full slab has no per-step tail test. The
+// registers hold one slab's share: TileM * TileK / threads + TileN * TileK / threads elements.
+template <class C, class Ex, class Scalar, class LP, class PS>
+BATCHLAS_DEVICE_INLINE void tile_pass(const Ex& ex, int lid, int local_row, int local_col, LP tile_a, LP tile_b, int m0, int n0, int m, int n,
+                                   const PS& ps, bool live, Tile<Scalar, C::geom::ThreadTileRows, C::geom::ThreadTileCols>& accum) {
+    using G = typename C::geom;
+    constexpr int Thr = C::threads;
+    constexpr int NA = (G::TileM * G::TileK + Thr - 1) / Thr, NB = (G::TileK * G::TileN + Thr - 1) / Thr;
+    // Element e of an R x C block, walked rows first or columns first.
+    const auto rc = [](bool rows, int e, int R, int Cc) BATCHLAS_DEVICE_BODY { return rows ? std::array<int, 2>{e % R, e / R} : std::array<int, 2>{e / Cc, e % Cc}; };
+    Scalar va[NA], vb[NB];
+    const auto load = [&](int kk0) BATCHLAS_DEVICE_BODY {
+BATCHLAS_UNROLL_FULL
+        for (int q = 0; q < NA; ++q) {
+            const auto [r, c] = rc(pass_a_rows<PS>, lid + q * Thr, G::TileM, G::TileK);
+            va[q] = (m0 + r < m && kk0 + c < ps.k) ? ps.a(m0 + r, kk0 + c) : Arith<Scalar>::zero();
+        }
+BATCHLAS_UNROLL_FULL
+        for (int q = 0; q < NB; ++q) {
+            const auto [r, c] = rc(pass_b_rows<PS>, lid + q * Thr, G::TileK, G::TileN);
+            vb[q] = (kk0 + r < ps.k && n0 + c < n) ? ps.b(kk0 + r, n0 + c) : Arith<Scalar>::zero();
+        }
+    };
+    const auto store = [&]() BATCHLAS_DEVICE_BODY {
+BATCHLAS_UNROLL_FULL
+        for (int q = 0; q < NA; ++q) {
+            const int e = lid + q * Thr;
+            const auto [r, c] = rc(pass_a_rows<PS>, e, G::TileM, G::TileK);
+            if (e < G::TileM * G::TileK) tile_a[c * G::TileAStride + r] = va[q];
+        }
+BATCHLAS_UNROLL_FULL
+        for (int q = 0; q < NB; ++q) {
+            const int e = lid + q * Thr;
+            const auto [r, c] = rc(pass_b_rows<PS>, e, G::TileK, G::TileN);
+            if (e < G::TileK * G::TileN) tile_b[G::b_slot(c, r)] = vb[q];
+        }
+    };
+    const auto a_at = [&](int t, int i) BATCHLAS_DEVICE_BODY { return Scalar(tile_a[t * G::TileAStride + local_row * G::ThreadTileRows + i]); };
+    const auto b_at = [&](int t, int j) BATCHLAS_DEVICE_BODY { return Scalar(tile_b[G::b_slot(local_col * G::ThreadTileCols + j, t)]); };
+    load(0);
+    for (int kk0 = 0; kk0 < ps.k; kk0 += G::TileK) {
+        store();
+        ex.barrier();
+        if (kk0 + G::TileK < ps.k) load(kk0 + G::TileK);
+        if (live) {
+            if (kk0 + G::TileK <= ps.k) {
+BATCHLAS_UNROLL_FULL
+                for (int t = 0; t < G::TileK; ++t) {
+                    Scalar a_frag[G::ThreadTileRows];
+                    Scalar b_frag[G::ThreadTileCols];
+                    for (int i = 0; i < G::ThreadTileRows; ++i) a_frag[i] = a_at(t, i);
+                    for (int j = 0; j < G::ThreadTileCols; ++j) b_frag[j] = b_at(t, j);
+                    outer_mac<false, typename C::ops>(accum, a_frag, b_frag);
+                }
+            } else {
+                mma_slab<G::TileK, G::UnrollK, false, typename C::ops>(accum, kk0, ps.k, a_at, b_at);
+            }
+        }
+        ex.barrier();
+    }
+}
+
 /// @brief `C(m0 :, n0 :) := alpha (the sum of the passes) + beta C` over one `C` tile; `c` is m x n with leading dimension `ldc`.
 ///
-/// The tile body: each pass staged and accumulated in registers (`reg_tile_mma`), then one staged
+/// The tile body: each pass staged and accumulated in registers (one stage: the next slab loads
+/// while the current one multiplies; two: `reg_tile_mma`), then one staged
 /// epilogue (`store_tile_staged`) that writes the elements `mask` keeps. COLLECTIVE over the
 /// executor.
 /// @ingroup api_device_lowlevel
@@ -173,13 +238,22 @@ BATCHLAS_DEVICE_INLINE void run_tile(const Ex& ex, const device::detail::Smem<C>
     const auto tile_b = tile_a + G::Stages * G::StageASize;
     Tile<Scalar, G::ThreadTileRows, G::ThreadTileCols> accum;
     fill(accum, Arith<Scalar>::zero());
+    // An item whose register tile lies past C's edge, or off the mask's triangle, stores nothing.
+    const int row0 = m0 + local_row * G::ThreadTileRows, col0 = n0 + local_col * G::ThreadTileCols;
+    bool live = row0 < m && col0 < n;
+    if constexpr (!std::is_same_v<Mask, NoMask>)
+        live = live && (mask.keep(row0 + G::ThreadTileRows - 1, col0) || mask.keep(row0, col0 + G::ThreadTileCols - 1));
     auto one_pass = [&](const auto& ps) BATCHLAS_DEVICE_BODY {
         using PS = std::remove_cvref_t<decltype(ps)>;
-        auto stage = [&](int kk0, auto& dst_a, auto& dst_b) BATCHLAS_DEVICE_BODY {
-            stage_block_read<pass_a_rows<PS>, G::TileM, G::TileK, Thr, Scalar>(lid, m0, kk0, m, ps.k, ps.a, dst_a);
-            stage_block_read<pass_b_rows<PS>, G::TileK, G::TileN, Thr, Scalar>(lid, kk0, n0, ps.k, n, ps.b, dst_b);
-        };
-        reg_tile_mma<G, false, Ops>(ex, local_row, local_col, tile_a, tile_b, stage, ps.k, accum);
+        if constexpr (G::Stages == 1) {
+            tile_pass<C>(ex, lid, local_row, local_col, tile_a, tile_b, m0, n0, m, n, ps, live, accum);
+        } else {
+            auto stage = [&](int kk0, auto& dst_a, auto& dst_b) BATCHLAS_DEVICE_BODY {
+                stage_block_read<pass_a_rows<PS>, G::TileM, G::TileK, Thr, Scalar>(lid, m0, kk0, m, ps.k, ps.a, dst_a);
+                stage_block_read<pass_b_rows<PS>, G::TileK, G::TileN, Thr, Scalar>(lid, kk0, n0, ps.k, n, ps.b, dst_b);
+            };
+            reg_tile_mma<G, false, Ops>(ex, local_row, local_col, tile_a, tile_b, stage, ps.k, accum);
+        }
     };
     (one_pass(passes), ...);
     store_tile_staged<G::TileM, G::TileN, Thr, G::Stages * G::StageASize, G::Stages * G::StageBSize, 2, Ops>(

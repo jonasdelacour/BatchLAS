@@ -6,11 +6,11 @@
 //   0 syev Blocked, whole       1 sytrd only
 //   2 syev Blocked without steqr (Z = I into ormqr, then the sort and copy-out)
 //   3 stedc<EigenVectors, Blocked<1>> alone   4 steqr<EigenVectors, Blocked<1>> alone (Z = I)
-//   5 syevd Blocked, whole   6, 7 stedc alone with 8- and 16-wide secular partitions (32 is arm 3)
+//   5 syevd Blocked, whole   6, 7 gone (the secular partition widths)
 //   8 syevd's driver with a Z = I step (sytrd, the lift, ormqr, the sort and copy-out)
 //   9 syevd values only (stedc<NoEigenVectors>)   10 syev values only (the QL sweep)
 //   11 the complex lift alone (Z := S Zr)
-// Arms 2, 3, 4, 6, 7 are real only, 11 complex only.
+// Arms 2, 3, 4 are real only, 11 complex only.
 // "Time (ms) / matrix" is the per-problem time Avery's d&c reports.
 #include <batchlas/util/minibench.hh>
 
@@ -38,7 +38,7 @@ namespace dv = batchlas::device;
 
 template <typename Benchmark> inline void DeviceSyevdBenchSizes(Benchmark* b) {
     for (int n : {160, 240, 280, 320})
-        for (int arm = 0; arm < 8; ++arm) b->Args({n, 512, arm, 0});
+        for (int arm = 0; arm < 6; ++arm) b->Args({n, 512, arm, 0});
 }
 
 using SyevR = dv::routine::syev<JobType::EigenVectors, Uplo::Lower>;
@@ -221,8 +221,7 @@ template <int Mode, class T> sycl::event launch_driver(sycl::queue sq, T* a, int
     });
 }
 
-// P: the secular partition width (dv::detail::part_size is the public op's).
-template <int P, class T> sycl::event launch_stedc(sycl::queue sq, const T* d0, const T* e0, T* w, T* z, std::byte* gws, int n, int batch) {
+template <class T> sycl::event launch_stedc(sycl::queue sq, const T* d0, const T* e0, T* w, T* z, std::byte* gws, int n, int batch) {
     using L = StedcL<T>;
     const auto sz = L::buffer_size(n);
     return sq.submit([&](sycl::handler& h) {
@@ -232,7 +231,7 @@ template <int P, class T> sycl::event launch_stedc(sycl::queue sq, const T* d0, 
             const auto s = L::slot(it, batch);
             const long b = s.b;
             const auto L0 = dv::detail::dc_layout<T>(n, false);
-            (void)dv::detail::dc_run<P>(ex, dv::vec(d0 + b * n, n), dv::vec(e0 + b * n, n - 1), dv::vec(w + b * n, n), dv::l3::Global<T>{z + b * n * n, n, n, n},
+            (void)dv::detail::dc_run<true>(ex, dv::vec(d0 + b * n, n), dv::vec(e0 + b * n, n - 1), dv::vec(w + b * n, n), dv::l3::Global<T>{z + b * n * n, n, n, n},
                                         dv::detail::ptrs(L::workspace(it, slm, gws, sz), L0), 50);
         });
     });
@@ -269,8 +268,8 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
     const int batch = static_cast<int>(state.range(1));
     const int arm = static_cast<int>(state.range(2));
     const int kind = static_cast<int>(state.range(3));
-    const bool real_arm = arm == 2 || arm == 3 || arm == 4 || arm == 6 || arm == 7;
-    if ((kCplx<T> && real_arm) || (!kCplx<T> && arm == 11) || arm < 0 || arm > 11 || kind < 0 || kind > 3)
+    const bool real_arm = arm == 2 || arm == 3 || arm == 4;
+    if ((kCplx<T> && real_arm) || (!kCplx<T> && arm == 11) || arm < 0 || arm > 11 || arm == 6 || arm == 7 || kind < 0 || kind > 3)
         throw std::invalid_argument("device_syevd_benchmark: arm " + std::to_string(arm) + " / input " + std::to_string(kind) + " not for this type");
 
     auto q = std::make_shared<Queue>(Device("gpu"), B, /*in_order=*/true);
@@ -305,7 +304,7 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
     std::byte* gws = sycl::malloc_device<std::byte>(std::max<std::size_t>(gbytes, 16) * ub, sq);
     sq.memset(gws, 0, std::max<std::size_t>(gbytes, 16) * ub).wait();
     Re* w = sycl::malloc_device<Re>(un * ub, sq);
-    // The tridiagonals and the steqr scratch of the real arms 3, 4, 6, 7.
+    // The tridiagonals and the steqr scratch of the real arms 3, 4.
     const std::size_t tn = kCplx<T> ? 1 : un * ub;
     T* d0 = sycl::malloc_device<T>(tn, sq);
     T* e0 = sycl::malloc_device<T>(tn, sq);
@@ -357,10 +356,8 @@ template <typename T, Backend B> void BM_DEVICE_SYEVD_STAGES(minibench::State& s
                 } else {
                     switch (arm) {
                         case 2: ev = launch_stages<2, T>(sq, a, ld, stride, w, gws, n, batch, nullptr, nullptr); break;
-                        case 3: ev = launch_stedc<dv::detail::part_size, T>(sq, d0, e0, w, z, gws, n, batch); break;
-                        case 4: ev = launch_steqr<T>(sq, d0, e0, dw, ew, z, gws, n, batch); break;
-                        case 6: ev = launch_stedc<8, T>(sq, d0, e0, w, z, gws, n, batch); break;
-                        default: ev = launch_stedc<16, T>(sq, d0, e0, w, z, gws, n, batch); break;
+                        case 3: ev = launch_stedc<T>(sq, d0, e0, w, z, gws, n, batch); break;
+                        default: ev = launch_steqr<T>(sq, d0, e0, dw, ew, z, gws, n, batch); break;
                     }
                 }
         }
