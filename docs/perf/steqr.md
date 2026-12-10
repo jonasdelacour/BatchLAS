@@ -64,7 +64,9 @@ AdaptiveCpp consumer kernel that exhausted them: ptxas 12.8 spilled a live barri
 unrelated code in the same kernel returned NaN or faulted (`CUDA_ERROR_ILLEGAL_ADDRESS`). Removing
 that one restore from the machine code removed the failures, and ptxas 13.3 does not emit it
 (2026-12-10). It is a compiler bug: the lockstep leaf only keeps the pressure below its trigger, so
-a consumer whose kernel is that large should assemble with ptxas 13.
+a consumer whose kernel is that large should assemble with ptxas 13. Cost on an RTX 4090, batch 512,
+\f$n = 128, 240, 320\f$, against `main` at `9ed3b682`: `device::stedc` 1.008-1.018x the time in double and
+1.016-1.073x in float, `device::syevd` 1.003-1.006x and 1.007-1.016x.
 
 ## Full-warp partition
 
