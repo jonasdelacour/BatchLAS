@@ -47,6 +47,8 @@ and building those views (`Matrix`, `Queue`) needs the built library.
   headers built on it.
 - `<batchlas/device/sparse.hh>`: CSR operands, `spmm` and ILU(k). Neither umbrella includes it;
   `<batchlas/device/sparse_run.hh>` adds `launch<Routine, Tier, T>::run` for them.
+- `<batchlas/device/diagnose.hh>` and `<batchlas/device/level3/launch_check.hh>`: host-side
+  [diagnostics](#device-guide-diagnostics). Neither umbrella includes them.
 - `<batchlas/device/detail/...>` and `batchlas::device::detail` are private.
 
 ### Macros a kernel uses {#device-guide-macros}
@@ -305,7 +307,10 @@ its registers and its compile time. Choose on the host instead:
     rule it follows:
     - Cholesky (@ref api_device_lapack_chol), `syev`, `sytrd`, `steqr` and `sygst` count from
       the executor, `ex` being argument 1: -2 is `A` (not square, or `n` above the tier's bound)
-      and the next numbers are the next operands and the workspace.
+      and the next numbers are the next operands and the workspace. For `syev` and `sytrd` -2
+      also covers `n < 1`. `steqr` has no `A`: its -2 is `d` (`n < 1`, or `n` above the
+      `tier::Cta` bound). So `n = 0` gives -2 from `syev`, `sytrd` and `steqr`, and 0 from
+      `potrf` and `sygst`.
     - QR, `gebrd`, `ormbr`, `gesvd`, `sy2sb` and `sb2st` count from the first matrix, `A` being
       argument 1 (`geqrf`: -2 a short `tau`, -3 a null workspace).
     - `sytrf`, `sytrs` and `sysv` return LAPACK's own argument numbers (-1 the executor width,
@@ -317,6 +322,49 @@ its registers and its compile time. Choose on the host instead:
   `ex.leader()`, as the quick start does.
 - Host-side errors throw `batchlas::` types whose message opens with the routine's name (`with_tier`
   above); see [What gets thrown](../cpp-api.md#what-gets-thrown).
+- On the host, `describe_info` puts an `info` into words and `check_info` scans a batch of them
+  ([Diagnostics](#device-guide-diagnostics)).
+
+## Diagnostics {#device-guide-diagnostics}
+
+`<batchlas/device/diagnose.hh>` and `<batchlas/device/level3/launch_check.hh>` are host code
+only: pure functions of a device's limits or of returned `info` values. Nothing in them runs in or
+changes a kernel.
+
+- `tier_name<Tier>()` is the tier's spelling (`"Reg<8>"`, `"Blocked<32>"`; the algorithm only when
+  it is not `alg::Default`, Reg's `Exact` only when true) and `tier_kind<Tier>()` its kind
+  (`"Reg"`, `"Cta"`, `"Blocked"`, `"upto"`). Both are constexpr strings in static storage, usable
+  inside a with_tier callable.
+- `explain_tier<Routine, T, List>(device_or_limits, n[, extents...])` runs with_tier's selection
+  for `n`, in with_tier's order and with its predicate, without instantiating a kernel. It returns a
+  `TierChoice`: the chosen tier (`ok`, `tier`, `executor`, `wg_size`, `sg_size`, `per_group`), the
+  chosen tier's `workspace` at `extents` (else at `n`), and per listed tier a `TierCheck` with its
+  status and the `TierReject` reasons (bound, `admits`, fp64, work-group size, sub-group size,
+  local memory). When no tier admits `n`, `ok` is false and `error` holds with_tier's message;
+  nothing is thrown. A `TierChoice` prints, one line per tier, with `operator<<` or `to_string`.
+- `describe_info<Routine, Tier>(info)` (or `describe_info(name, info, kind)`) is the meaning of one
+  `info` by the routine's contract: the positive value with k filled in, refined by the tier kind
+  where it differs (syev, steqr), or the negative value's argument under the family's numbering
+  rule ([Info values and errors](#device-guide-info-and-errors)). A value the routine never
+  returns gets a message saying so. For example:
+
+```text
+potrf: the leading minor of order 3 is not positive definite: a pivot <= 0 or NaN (info 3)
+potrf: argument 2 (A) is invalid: not square, or n above the tier's bound (arguments counted from the executor: ex is 1)
+sytrs: argument 7 (B) is invalid: B does not have n rows (LAPACK's ?SYTRF/?SYTRS/?SYSV argument numbers, not positions in this call)
+```
+
+- `check_info<Routine>(infos)` scans a batch's infos after you copy them back (a span, or a
+  pointer and a count) and returns an `InfoCheck`: `ok`, `failures`, the `first` failing matrix and
+  its `info`, the first negative one, and `message()`. `check_info_or_throw<Routine>(infos)` throws
+  `batchlas::invalid_argument` when an info is negative and `batchlas::convergence_error` when one
+  is positive.
+- The in-group level 3 has no tier, so with_tier never checks its launch.
+  `l3::can_launch<Cfg, SG>(device_or_limits)` makes with_tier's checks for an `l3::cfg`
+  configuration (fp64, `Cfg::threads` against the maximum work-group size, `SG` among the
+  sub-group sizes, the stage rounded up to 16-byte slabs against the local memory less the launch
+  scratch), and `l3::require_launch<Cfg, SG>(device_or_limits, name)` throws
+  `batchlas::unsupported` naming the first that fails. `gemm_group.cc` calls it before its submit.
 
 ## Scalar types {#device-guide-scalar-types}
 
@@ -329,17 +377,17 @@ keeps a kernel's own pivot scratch narrow.
 | Routine | Scalar types | `info > 0` |
 | --- | --- | --- |
 | potrf | all four; `Reg<32>` not complex<double>, whose Blocked tier is `Blocked<16>` | the leading minor of order k is not positive definite |
-| potrs, posv, potri, trtri, lauum | all four (posv complex<double>: `Blocked<16>`) | posv as potrf |
+| potrs, posv, potri, trtri, lauum | all four (posv complex<double>: `Blocked<16>`) | posv as potrf; potri: the factor's diagonal entry k is exactly zero; trtri (`Diag::NonUnit` only): the diagonal entry k is exactly zero |
 | getrf, getrs, gesv, getri, inv | all four; getrf `Reg<32>` not complex<double> | getrf, gesv, getri, inv: `U(k, k)` is exactly zero |
 | sytrf, sytrs, sysv | all four | `D(k, k)` is exactly zero |
-| geqrf, orgqr, ormqr, larft, larfb, ortho | all four (ormqr, larfb: complex `Trans` does not compile, use `ConjTrans`) | |
+| geqrf, orgqr, ormqr, larft, larfb, ortho | all four (ormqr, larfb: complex `Trans` does not compile, use `ConjTrans`) | ortho, Cholesky algorithms: potrf's k when a pass's Gram matrix is not positive definite (A as the previous pass left it) |
 | syev, sytrd, sygst, sy2sb, sb2st | all four | syev: the tridiagonal solver did not converge |
 | steqr | real `d`, `e`; `z` real or complex on `Blocked<1>` | Cta: 1 when a block did not converge; Blocked: the number of `e(j) != 0` left |
-| stedc, stebz, stein | real only | stedc: a secular root did not converge |
+| stedc, stebz, stein | real only | stedc: a secular root or a leaf did not converge |
 | gebrd | all four on `Blocked`; `Cta<N>` real only | |
-| gesvd | all four | bdsqr did not converge |
-| bdsqr, bdsdc | real only | did not converge |
-| spmm, iluk_factorize, iluk_apply | all four | |
+| gesvd | all four | 1: bdsqr did not converge, or a singular value is NaN |
+| bdsqr, bdsdc | real only | did not converge; bdsqr: 1, also when a singular value is NaN |
+| spmm, iluk_factorize, iluk_apply | all four | iluk_factorize: row k's pivot is unusable (zero, and no shift is set) |
 
 ## Device requirements {#device-guide-device-requirements}
 

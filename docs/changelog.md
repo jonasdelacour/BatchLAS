@@ -16,6 +16,13 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ### Added {#changelog-unreleased-added}
 
+- Host-side device API diagnostics ([guide](guide/device-api.md#device-guide-diagnostics)):
+  `device::tier_name`, `explain_tier`, `describe_info`, `check_info` and `check_info_or_throw`
+  (`<batchlas/device/diagnose.hh>`) say which tier with_tier picks and why, and what an `info`
+  value means; `device::l3::can_launch` and `l3::require_launch`
+  (`<batchlas/device/level3/launch_check.hh>`) check that a device runs an in-group level 3
+  configuration. The device guide's `info` descriptions of syev, sytrd, steqr, potri, trtri,
+  ortho, gesvd, bdsqr, stedc and iluk_factorize now match the code.
 - `device::launch<Routine, Tier, T>::run(args...)` calls the routine `Routine` names in its tier,
   with the routine tag's modes, so one `launch` type describes the whole in-kernel call: with
   `using Potrf = device::launch<device::routine::potrf<Uplo::Lower>, Tier, T>`,

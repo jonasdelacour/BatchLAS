@@ -6,6 +6,7 @@
 // max |C - C_ref| / (k |alpha| max|A| max|B| + |beta| max|C0|) is small, else 1.
 #include <batchlas/device.hh>
 #include <batchlas/device/level3/group.hh>
+#include <batchlas/device/level3/launch_check.hh>
 
 #include <cmath>
 #include <cstdio>
@@ -33,6 +34,7 @@ int run(sycl::queue& q, int m, int n, int k, int batch) {
 
     // [device-guide-gemm] begin: the frame docs/guide/device-api.md quotes
     constexpr std::size_t stage = device::l3::smem_bytes<Cfg>();
+    device::l3::require_launch<Cfg, 32>(q.get_device(), "gemm_group");
     q.submit([&](sycl::handler& h) {
          device::LocalWorkspace slm(sycl::range<1>((stage + 15) / 16), h);
          const std::size_t items = std::size_t(batch) * Cfg::threads;
