@@ -35,6 +35,10 @@ using SytrfTrailingGemm = std::function<Event(Queue&, const MatrixView<Scalar, M
                                               const MatrixView<Scalar, MatrixFormat::Dense>&, Scalar, Scalar, Transpose,
                                               Transpose, ComputePrecision)>;
 
+// The native sytrf/sytrs kernels' device gate: a GPU (or the host-native build) offering
+// sub-group size 32; throws naming `who` otherwise. Defined in kernels/sytrf_kernels.cc.
+void check_device(Queue& ctx, const char* who);
+
 // The per-item status fallback when the caller's `info` span is short; zero bytes are never returned.
 template <typename Scalar>
 BATCHLAS_INTERNAL_API std::size_t sytrf_native_buffer_size(Queue& ctx, const MatrixView<Scalar,

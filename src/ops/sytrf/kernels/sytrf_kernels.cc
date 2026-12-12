@@ -40,6 +40,16 @@ template <typename Scalar> class SytrsKernel;
 template <typename Scalar> class SytrfBlockedStepKernel;
 template <typename Scalar> class SytrfBlockedTrailKernel;
 
+void check_device(Queue& ctx, const char* who) {
+    const auto dev = ctx.device();
+    // A vendor-free host runs these kernels too (select::kHostNative, the host-native gate).
+    if (dev.type != DeviceType::GPU && !select::kHostNative)
+        throw batchlas::invalid_argument(std::string(who) + ": GPU queues only");
+    // ENUMERATED, never MAX_SUB_GROUP_SIZE >= 32: that property reports entry [0].
+    if (!dev.supports_sub_group_size(32))
+        throw batchlas::unsupported(std::string(who) + ": device does not offer sub-group size 32");
+}
+
 namespace {
 
 template <typename D> using Tile = device::detail::RevMat<D>;
@@ -50,16 +60,6 @@ template <typename Scalar>
 using Dev = typename sycl_device::DevMap<Scalar>::type;
 template <typename Scalar>
 using Real = typename sycl_device::DevMap<Scalar>::real;
-
-void check_device(Queue& ctx, const char* who) {
-    const auto dev = ctx.device();
-    // A vendor-free host runs these kernels too (select::kHostNative, the host-native gate).
-    if (dev.type != DeviceType::GPU && !select::kHostNative)
-        throw batchlas::invalid_argument(std::string(who) + ": GPU queues only");
-    // ENUMERATED, never MAX_SUB_GROUP_SIZE >= 32: that property reports entry [0].
-    if (!dev.supports_sub_group_size(32))
-        throw batchlas::unsupported(std::string(who) + ": device does not offer sub-group size 32");
-}
 
 // A multiple of 32 no wider than the device takes or the order needs.
 int group_width(Queue& ctx, int n) {
