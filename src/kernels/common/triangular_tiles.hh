@@ -16,11 +16,12 @@
 namespace batchlas::backend::detail {
 
 // Replaces sycl::detail::is_complex, which is a DPC++ implementation detail and
-// absent from other SYCL implementations.
-template <typename T> struct is_std_complex : std::false_type {};
-template <typename Real> struct is_std_complex<std::complex<Real>> : std::true_type {};
+// absent from other SYCL implementations; unlike the public _v this one strips cv.
+template <typename T> using is_std_complex = ::batchlas::is_std_complex<T>;
 template <typename T>
 inline constexpr bool is_std_complex_v = is_std_complex<std::remove_cv_t<T>>::value;
+static_assert(is_std_complex_v<std::complex<float>> && is_std_complex_v<const std::complex<double>>);
+static_assert(!is_std_complex_v<float> && !is_std_complex_v<const double>);
 
 // A vector of four Scalar with the alignment the 128-bit load/store forms need.
 template <typename Scalar>

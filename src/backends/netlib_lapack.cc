@@ -366,7 +366,7 @@ Event trsm_vendor(Queue& ctx,
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.trsm", [=] {
         const int m = B_view.rows();
         const int n = B_view.cols();
-        constexpr bool is_complex = std::is_same_v<Scalar, std::complex<float>> || std::is_same_v<Scalar, std::complex<double>>;
+        constexpr bool is_complex = ::batchlas::is_std_complex_v<Scalar>;
         const bool do_conj = (transA == Transpose::ConjTrans) && is_complex;
         const bool do_trans = (transA != Transpose::NoTrans);
         const bool op_is_lower = (uplo == Uplo::Lower) ? !do_trans : do_trans;
