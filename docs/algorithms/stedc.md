@@ -74,6 +74,8 @@ The GPU solver is rocSOLVER's `seq_solve`/`seq_solve_ext` [6]: `dlaed4` [5] with
 1. **Origin.** If \f$g(\mu) = \tilde\psi(\mu) + 2(z_{j+1}^2 - z_j^2)/\Delta > 0\f$, then
    \f$o = d_j\f$, \f$\tau \in (0, \Delta/2)\f$; else \f$o = d_{j+1}\f$, \f$\tau \in (-\Delta/2, 0)\f$
    ([`src/ops/syev/stedc/stedc_merge_cta.cc:310-318`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/syev/stedc/stedc_merge_cta.cc#L310-L318)).
+   \f$g(\mu)\f$ is evaluated as \f$\tau = \Delta/2\f$ from \f$d_j\f$, the end of the bracket, as
+   `dlaed4` does ([why](../perf/stedc.md#stedc-convergence-reporting-through-info)).
 2. **Initial guess.** Freeze \f$c = \tilde\psi(\mu)\f$; for \f$o = d_j\f$ solve
    \f$c\tau^2 - a\tau + b = 0\f$, \f$a = c\Delta + z_j^2 + z_{j+1}^2\f$, \f$b = z_j^2 \Delta\f$:
    \f$\tau_0 = 2b/(a + r)\f$ if \f$a > 0\f$, else \f$(a - r)/(2c)\f$, with \f$r = |a^2 - 4bc|^{1/2}\f$

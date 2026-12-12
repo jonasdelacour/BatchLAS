@@ -1,6 +1,7 @@
 # STEDC: the divide-and-conquer merge {#perf_stedc}
 
-> **Status:** current · RTX 4090 (sm_89), CUDA · measured 2026-08-01; `syev` tuning 2026-08-07
+> **Status:** current · RTX 4090 (sm_89), CUDA · measured 2026-08-01; `syev` tuning 2026-08-07;
+> device `syevd` 2026-12-10
 
 The `stedc` merge is serialization- and latency-bound (Nsight: 8.8% SM, 4% achieved occupancy before
 this work). This page records why the merge, drivers and tuning constants are shaped as they are. The
@@ -142,8 +143,8 @@ item's own reflectors, their LAPACKE `?sytrd` tridiagonals solved by every arm; 
   same items, so the defect predates `device::syevd`; its wider leaves only meet more such pairs.
 - fp64 glued Wilkinson \f$W_{21}^+\f$ (glue \f$10^{-7}\f$), 4 items: the gap test gave `info` 1 on the host
   route at \f$n = 511, 512\f$, on main's device op at both, and on the 32-wide device op at 512.
-  LAPACKE gives 0. With the pair test the device op gives 0 at both; the host route still stalls
-  at \f$n = 512\f$ ([open debts](#stedc-open-debts)).
+  LAPACKE gives 0. With the pair test the device op gives 0 at both; the host route still stalled
+  at \f$n = 512\f$, until the [origin fix](#stedc-convergence-reporting-through-info).
 
 ## stedc: the rejected private-pole fast path
 
@@ -185,6 +186,15 @@ FMA its solve kernel ran 16% more FP64 instructions than the old solver (ncu).
 - The public `stedc` clears `info` once; callers running `stedc` twice on the same items (`gesvd`)
   must use the no-clear entry point.
 
+Until 2026-12-10 the report was false for some roots. The origin pole came from the sign of the
+secular function at \f$(d_j + d_{j+1})/2\f$, which rounds to one ulp of \f$d_j\f$. Between poles a
+few ulps apart that sign could select the half of the gap without the root; \f$\tau\f$ then stuck at
+the bracket's end, its step 0, for any `max_sec_iter`, and the merge returned 1. The sign is now taken
+at \f$d_j + \Delta/2\f$, formed relative to the pole. In an AdaptiveCpp consumer's C60 GFN2 run (1024
+isomers, \f$n = 240\f$, fp32 `device::syevd`) 5 items had `info` 1 before, with eigenpairs at the
+rounding floor, and none after; the host route on fp64 glued Wilkinson at \f$n = 512\f$, every item
+before and none after.
+
 ## stedc: the in-group device stedc and syevd
 
 `device::stedc` runs xLAED0's tree inside one work-group (@ref algo_syevd); `device::syevd` is
@@ -214,8 +224,51 @@ matrices (`bench_sycl_linalg_words`), so that column is a target, not an A/B.
 - `syevd` costs 3.1-4.0x less than `syev` at fp64 (1.8-3.0x at fp32), and 0.61-1.03x the d&c time.
 - In one kernel `syevd` costs about 10% (fp64) to 66% (fp32 \f$n = 160\f$) more than its two stage
   kernels added up.
-- The secular partition width is precision-dependent: \f$P = 8\f$ is 12% faster at fp64,
-  \f$P = 32\f$ 25-31% faster at fp32. The default stays 32 until an alternating A/B confirms it.
+- The secular partition width was precision-dependent (\f$P = 8\f$ 12% faster at fp64,
+  \f$P = 32\f$ 25-31% faster at fp32). Since 2026-12-09 each root has one work-item and there is no
+  width: fp64 `syevd` 5-8% faster, fp32 within 2%. The table's timings predate that, and the changes
+  below.
+
+### stedc: syevd after the sytrd and merge rework
+
+2026-12-10: `device::syevd` with vectors, ms per launch of 512 random matrices, `main` at `9ed3b682`
+-> the rework with the correctness fixes of the same pull request. RTX 4090 (GPU 1), DPC++, both
+binaries alternating under the box's measure lock, 4 passes of 16 launches (first pass and first
+launch dropped); every pass median is within 0.5% of the shown one.
+
+| type | n = 160 | n = 240 | n = 320 | time, against main |
+| --- | --- | --- | --- | --- |
+| `float` | 15.2 -> 8.2 | 31.7 -> 16.0 | 59.9 -> 28.6 | 0.54, 0.50, 0.48 |
+| `double` | 66.0 -> 40.7 | 134.3 -> 86.6 | 242.7 -> 156.3 | 0.62, 0.65, 0.64 |
+| `complex<float>` | 24.7 -> 12.5 | 49.5 -> 27.7 | 93.6 -> 54.2 | 0.51, 0.56, 0.58 |
+| `complex<double>` | 143.2 -> 96.5 | 327.0 -> 242.7 | 604.5 -> 481.2 | 0.67, 0.74, 0.80 |
+
+The GFN2 integration's benchmark (AdaptiveCpp, `bench_sycl_linalg_words`, same GPU and batch, 14
+alternating runs) shows the same: `float` 16.4 -> 9.9, 32.9 -> 19.4, 61.9 -> 34.3 ms, against 22.7,
+36.1, 58.5 for its own divide and conquer; `double` 63.2 -> 42.2, 131.0 -> 91.1, 237.8 -> 164.3,
+against 75.0, 129.3, 236.9.
+
+`sytrd` alone takes 0.46-0.59 of its time in real types and 0.50-0.68 in complex ones. The gain of
+each step is in its commit; in `float` (`syevd`, \f$n\f$ = 160, 240, 320):
+
+| step | time saved |
+| --- | --- |
+| `sytrd`'s panel forms its \f$2i\f$ dot products at once in local memory, with no collective | 32, 24, 17% |
+| `sytrd` and `ormqr` run level 3 on `stedc`'s 64 x 64 x 16 tile (real types) | 5, 11, 11% |
+| a level-3 tile loads its next slab while it multiplies the current one | 10, 14, 18% |
+| merges leave the eigenvalues unsorted; `syevd` sorts once, after `ormqr` | 7, 7, 9% |
+| `sytrd` reads the triangle once for \f$Av\f$ (256 items, accumulators within 16 KB of local memory, 24 KB complex) | 3, 7, 13% |
+
+One secular root per work-item and the merge gemm's structural zeros pay in `double` only (5-8% and
+6-9%).
+
+| Alternative | Result | Verdict |
+| --- | --- | --- |
+| `sytrd` on full symmetric storage | `float` -5% at 240, +3.5% at 320; `double` +3% at 320 | Rejected |
+| the read-once \f$Av\f$ with one load per statement | `float` 9-11% slower at 240 and 320 | Rejected: the eight loads of a row go out together |
+| `hemv` and panel loops unrolled 8x, 16x | -1 to +3%; +8 to +11% (`float`) | Rejected |
+| four leaves at a time in local memory | `float` -4, -2.5, +1% | Rejected, under the 5% bar; eight lose |
+| 64 x 64 x 16 tile for complex types | `complex<float>` 2x slower on a 4 x 4 register tile | Rejected |
 
 ## stedc: complex syevd
 
@@ -225,7 +278,10 @@ A Hermitian matrix runs the same kernel: `sytrd` on complex A, the phase similar
 precision is below the 4x of their flops. RTX 4090 (GPU 0), batch 512, 2026-12-04,
 `device_syevd_benchmark` at 6ecb723b: complex launch time / real launch time, median of the paired
 per-rep ratios (15 reps; 3 at \f$n = 512\f$), type and arm order alternating, under the box's
-measure lock. Batch 2048 at \f$n\f$ = 64 and 160 gives the same ratios within 0.03.
+measure lock. Batch 2048 at \f$n\f$ = 64 and 160 gives the same ratios within 0.03. These times
+predate [the rework](#stedc-syevd-after-the-sytrd-and-merge-rework), after which `complex<float>`
+takes 1.52-1.90x of `float` and `complex<double>` 2.37-3.08x of `double` (random,
+\f$160 \le n \le 320\f$): the real types gained more.
 
 | complex / real | 64 | 128 | 160 | 200 | 240 | 280 | 320 | 512 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -307,8 +363,6 @@ occupancy. Its W is bit for bit that of `syevd` with vectors.
 
 ## stedc: open debts
 
-- **The host route on fp64 glued Wilkinson at \f$n = 512\f$** still returns `info` 1 after the pair
-  test ([above](#stedc-the-pair-deflation-test)); the device op and LAPACKE do not.
 - **Direct eigenvalues-only calls** still build eigenvectors
   ([above](#stedc-eigenvalues-only-still-builds-eigenvectors)).
 

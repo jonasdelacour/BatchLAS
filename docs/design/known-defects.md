@@ -244,6 +244,14 @@ none is fixed in the toolchain.
   keeps the sub-group broadcast arm, 4fe69005). Other bodies using `device::load` at a run-time
   live count were not audited.
 
+- **ptxas 12.8 spills a convergence barrier on diverged lanes** (CUDA; ptxas 13.3 does not). Where
+  all 12 barrier registers of a kernel are live at a fp64 division, the shared
+  `__cuda_sm20_div_rn_f64_full` routine saves one after its lanes have split and restores the wrong
+  mask: NaN, or an illegal address, in code far from the division. Seen in one very large
+  AdaptiveCpp kernel (2026-12-10). `device::stedc` no longer reaches it there, with one barrier to
+  spare; `device::syev<tier::Cta<32>>` and `device::steqr<tier::Cta<32>>` on a masked partition still run
+  the nested solver that does ([evidence](../perf/steqr.md#the-sub-group-wide-form-steqr_cta_solve_lockstep)).
+
 ## LOBPCG picked a spurious zero Ritz value from a null P column
 
 Fixed 2026-10-09; kept because the symptom points at the wrong component. `syevx` Smallest returned

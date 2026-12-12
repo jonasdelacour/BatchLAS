@@ -35,9 +35,13 @@ template <class Real> struct SyevdOptions {
 };
 
 namespace detail {
-// The divide-and-conquer step of syev_blocked_run: stedc<EigenVectors, Blocked<1>> writes the
-// eigenvalues, ascending, over d (it reads d only before it writes w) and the vectors into a real
-// Z. The work-group must be stedc's, 256 items.
+// sytrd's and ormqr's level 3 configuration: for a real type stedc's 64 x 64 x 16 tile (4 x 4 per
+// item), whose stage the work-group already holds; a complex 4 x 4 register tile is 2x slower.
+template <class Scalar> using syevd_alg = std::conditional_t<Arith<Scalar>::is_complex, alg::Default, gemm_cfg<real_t<Scalar>>>;
+
+// The divide-and-conquer step of syev_blocked_run: stedc's body writes the eigenvalues over d (it
+// reads d only before it writes w) and the vectors into a real Z, unsorted: syev_blocked_run sorts
+// the pairs itself. The work-group must be stedc's, 256 items.
 template <class R> struct StedcStep {
     static constexpr bool real_z = true;
     std::int32_t max_sec_iter;
@@ -47,10 +51,11 @@ template <class R> struct StedcStep {
     template <int WG, class D, class E, class Z>
     BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z& z, const Workspace& ws) const {
         static_assert(WG == wg_size, "syevd: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
-        return stedc<JobType::EigenVectors, tier::Blocked<1>>(ex, d, e, d, z, ws, StedcOptions<R>{max_sec_iter});
+        const int n = d.size();
+        return dc_run<false>(ex, d, e, d, l3::global_of(z), ptrs(ws, dc_layout<R>(n, false)), max_sec_iter);
     }
 };
-// The values-only step: stedc<NoEigenVectors, Blocked<1>>, its Z in the step's workspace. It
+// The values-only step, its Z in the step's workspace (stedc<NoEigenVectors>'s). It
 // writes the eigenvalues over d as StedcStep does and leaves z untouched.
 template <class R> struct StedcValuesStep {
     static constexpr bool real_z = false;
@@ -61,7 +66,9 @@ template <class R> struct StedcValuesStep {
     template <int WG, class D, class E, class Z>
     BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z&, const Workspace& ws) const {
         static_assert(WG == wg_size, "syevd: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
-        return stedc<JobType::NoEigenVectors, tier::Blocked<1>>(ex, d, e, d, ws, StedcOptions<R>{max_sec_iter});
+        const int n = d.size();
+        const auto L = dc_layout<R>(n, true);
+        return dc_run<false>(ex, d, e, d, l3::Global<R>{carve_global(ws, L.z), n, n, n}, ptrs(ws, L), max_sec_iter);
     }
 };
 template <bool V, class R> using syevd_step = std::conditional_t<V, StedcStep<R>, StedcValuesStep<R>>;
@@ -94,7 +101,7 @@ template <JobType J, Uplo UL, int NB, class Alg, class Scalar> struct tier_info<
     static constexpr bool admits(int n) { return n >= 1; }
     static constexpr WorkspaceSize buffer_size(int n) {
         constexpr bool V = J == JobType::EigenVectors;
-        return detail::syev_blocked_plan<V, NB, alg::Default, Scalar, detail::syevd_step<V, real_t<Scalar>>>(n).plan.size();
+        return detail::syev_blocked_plan<V, NB, detail::syevd_alg<Scalar>, Scalar, detail::syevd_step<V, real_t<Scalar>>>(n).plan.size();
     }
 };
 /// @brief The tiers `with_tier` tries for `syevd`: `tier::Blocked<32>`.
@@ -139,8 +146,8 @@ BATCHLAS_DEVICE_INLINE int syevd(const Ex& ex, const MA& A, const WV& W, const W
     if (!live) return 0;
     const auto a = l3::global_of(A);
     if (a.m < 1 || a.n != a.m) return -2;
-    if constexpr (kVecs) return detail::syev_blocked_run<true, UL, Tr::nb, alg::Default>(ex, a, W, ws, detail::StedcStep<Re>{opts.max_sec_iter});
-    else return detail::syev_blocked_run<false, UL, Tr::nb, alg::Default>(ex, a, W, ws, detail::StedcValuesStep<Re>{opts.max_sec_iter});
+    if constexpr (kVecs) return detail::syev_blocked_run<true, UL, Tr::nb, detail::syevd_alg<T>>(ex, a, W, ws, detail::StedcStep<Re>{opts.max_sec_iter});
+    else return detail::syev_blocked_run<false, UL, Tr::nb, detail::syevd_alg<T>>(ex, a, W, ws, detail::StedcValuesStep<Re>{opts.max_sec_iter});
 }
 
 }  // namespace batchlas::device

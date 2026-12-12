@@ -55,6 +55,25 @@ phase under a sub-group vote with gated updates and the padded chase
 (`implicit_ql_step<..., Pad = true>`). On sm_89 it is bitwise equal to the native form, 1.2-1.25x
 slower in float and equal in double. Non-NVPTX targets use it.
 
+The in-kernel `device::steqr<tier::Cta<32>>` uses it when its partition is unmasked, as in
+`device::stedc`'s leaves (`make_partition<32, false>`). The nested solver's loops leave by `break`
+from several places, and each exit is a reconvergence point that holds a convergence barrier. In one
+very large AdaptiveCpp consumer kernel all 12 of ptxas's barrier registers, callers included, were
+live at a leaf's fp64 divisions: ptxas 12.8 spilled one in the shared `__cuda_sm20_div_rn_f64_full`
+routine after its lanes had diverged and restored the wrong mask, so unrelated code in the same
+kernel returned NaN or faulted (`CUDA_ERROR_ILLEGAL_ADDRESS`). Removing that one restore from the
+machine code removed the failures, and ptxas 13.3 does not emit it (2026-12-10).
+
+It is a compiler bug, and the lockstep leaf only avoids its trigger: in that kernel 10 barriers are
+live at the fp64 divisions of the leaf now (5 in the solver, 5 in its callers) and 10 at those of the merges'
+secular roots (4 and 6), and the division routine takes one more. That leaves one spare, so a
+consumer whose kernel is that large should assemble with ptxas 13. Two routes still run the nested
+solver, so the trigger remains in them: `device::steqr<tier::Cta<32>>` on a masked partition, which
+`make_partition<32>` returns by default on every device backend, and `device::syev<tier::Cta<32>>`
+on any partition. Cost of the lockstep leaf on an RTX 4090, batch 512,
+\f$n = 128, 240, 320\f$, against `main` at `9ed3b682`: `device::stedc` 1.008-1.018x the time in double and
+1.016-1.073x in float, `device::syevd` 1.003-1.006x and 1.007-1.016x.
+
 ## Full-warp partition
 
 On NVPTX, the native `chunked_partition` takes a runtime member mask, so ptxas wraps every

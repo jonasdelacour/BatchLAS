@@ -437,7 +437,7 @@ BATCHLAS_DEVICE_INLINE void sb2st_hh_chase(const Ex& ex, const Rows& rows, const
             mag = sycl::fmax(mag, sycl::fmax(sycl::fabs(Arith<Scalar>::re(xk)), sycl::fabs(Arith<Scalar>::im(xk))));
         });
         const Real xmax = detail::scope_reduce<Scope::Own>(ex, mag, sycl::maximum<Real>());
-        const int xexp = (xmax > Real(0) && sycl::isfinite(xmax)) ? sycl::clamp(static_cast<int>(sycl::ilogb(xmax)), -120, 120) : 0;
+        const int xexp = detail::pow2_exponent(xmax);
         const Real sc = sycl::ldexp(Real(1), -xexp);
         const auto x = fn_vec(m - 1, [A, col, r0, sc](int k) BATCHLAS_DEVICE_BODY {
             const Scalar xk = A.get(r0 + 1 + k, col);

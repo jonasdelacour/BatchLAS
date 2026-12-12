@@ -184,8 +184,9 @@ BATCHLAS_DEVICE_HELPER SecularRoot<Real> solve_inner(const Ex& ex_in, const DV& 
     const Real pole_k1 = d_prob(k + 1);
     const Real gap = pole_k1 - pole_k;
 
-    const Real midpoint = (pole_k + pole_k1) / Real(2);
-    auto eval = evaluate<Real>(ex, d_prob, z_prob, dd, k, 1, Real(0), midpoint, rho_inv);
+    // At pole_k + gap / 2, the end of the brackets below. The absolute midpoint is rounded to
+    // ulp(pole_k), coarser than a small gap: its sign can choose the half without the root.
+    auto eval = evaluate<Real>(ex, d_prob, z_prob, dd, k, 1, pole_k, gap / Real(2), rho_inv);
     const Real sec_no_poles = eval.secular_value;
     const Real zk2 = z_prob(k) * z_prob(k);
     const Real zk12 = z_prob(k + 1) * z_prob(k + 1);
@@ -356,7 +357,7 @@ BATCHLAS_DEVICE_HELPER SecularRoot<Real> solve_last(const Ex& ex_in, const DV& d
     Real err = eval.error_estimate + sycl::fabs(tau) * (eval.upper_derivative + eval.lower_derivative) -
             Real(8) * (eval.upper_sum + eval.lower_sum) - eval.upper_sum + rho_inv;
 
-    if (sycl::fabs(eval.secular_value) <= std::numeric_limits<Real>::epsilon() * err) {
+    if (uniform(ex, sycl::fabs(eval.secular_value) <= std::numeric_limits<Real>::epsilon() * err)) {
         return {origin, tau, true};  // converged before the first iteration
     }
 

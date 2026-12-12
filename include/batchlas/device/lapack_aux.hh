@@ -15,6 +15,7 @@
 /// @ingroup api_device_lapack_aux
 
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 
 #include <batchlas/device/level1.hh>
@@ -702,6 +703,15 @@ BATCHLAS_DEVICE_INLINE void larf(Frag<Scalar, N, L>& c, const V& vp, Scalar tau)
     for (int r = 0; r < N; ++r) A::msub(c[r], static_cast<Scalar>(v(r)), gamma);
 }
 
+namespace detail {
+// e with 2^e <= m < 2^(e + 1), clamped so that 2^e, 2^-e and the square of m 2^-e stay finite and
+// normal (+-120 for float, +-1016 for double); 0 for m = 0 or not finite.
+template <class R> BATCHLAS_DEVICE_INLINE int pow2_exponent(R m) {
+    using L = std::numeric_limits<R>;
+    return m > R(0) && sycl::isfinite(m) ? sycl::clamp(static_cast<int>(sycl::ilogb(m)), L::min_exponent + 5, L::max_exponent - 8) : 0;
+}
+}  // namespace detail
+
 /// @brief Generates a Householder reflector (LAPACK larfg) for a vector held one element per item.
 ///
 /// Item `alpha_item` holds `alpha` and the items with `x_active` hold `x`. `||x||` (scaled by a
@@ -732,7 +742,7 @@ BATCHLAS_DEVICE_INLINE Scalar larfg_lanes(const Ex& ex, int n, int alpha_item, S
     // overflow the bits are the unscaled sum's.
     const R mag = x_active ? sycl::fmax(sycl::fabs(A::re(x)), sycl::fabs(A::im(x))) : R(0);
     const R m = detail::scope_reduce<Scope::Own>(ex, mag, sycl::maximum<R>());
-    const int e = (m > R(0) && sycl::isfinite(m)) ? sycl::clamp(static_cast<int>(sycl::ilogb(m)), -120, 120) : 0;
+    const int e = detail::pow2_exponent(m);
     const R sc = sycl::ldexp(R(1), -e);
     const R xsq = x_active ? abs2(A::make(A::re(x) * sc, A::im(x) * sc)) : R(0);
     const R xnorm = sycl::sqrt(detail::scope_reduce<Scope::Own>(ex, xsq)) * sycl::ldexp(R(1), e);

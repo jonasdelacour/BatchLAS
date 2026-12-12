@@ -71,6 +71,11 @@ short hexadecimal ids are commits of the 1.0 release branch.
   leaves of at most 32 solved by `steqr<Cta<32>>`, the merges level by level. Its eigenvalues and
   vectors change in the last bits, its `buffer_size` changes, and `info` is also 1 when a leaf does
   not converge.
+- `device::syevd` with vectors takes 0.48-0.65x its earlier time in real types and 0.51-0.80x in
+  complex ones (\f$n\f$ = 160 to 320, RTX 4090;
+  [evidence](perf/stedc.md#stedc-syevd-after-the-sytrd-and-merge-rework)), and device `sytrd` in
+  `tier::Blocked<NB>` 0.46-0.68x. Their last bits change, and so does their local workspace, which now
+  grows with \f$n\f$ up to 16 KB (real) or 24 KB (complex).
 
 ### Fixed {#changelog-unreleased-fixed}
 
@@ -84,8 +89,7 @@ short hexadecimal ids are commits of the 1.0 release branch.
   \f$6 \cdot 10^{-12}\f$, on 0.2-3% of matrices with an exactly repeated spectrum, and on the fp64 glued
   Wilkinson matrix at \f$n = 511, 512\f$. `laed2` now uses xLAED2's deflation test, \f$|t c s| \le
   \mathrm{tol}\f$ against the last kept pole, in place of a gap test on adjacent poles
-  ([evidence](perf/stedc.md#stedc-the-pair-deflation-test)). The host route still stalls on the
-  fp64 glued Wilkinson matrix at \f$n = 512\f$.
+  ([evidence](perf/stedc.md#stedc-the-pair-deflation-test)).
 - `device::stedc` scaled a tridiagonal whose largest entry is subnormal by an infinite factor;
   each entry is now scaled with `ldexp`.
 - `device::stedc` called the host `VectorView` accessors, whose debug asserts left
@@ -93,6 +97,15 @@ short hexadecimal ids are commits of the 1.0 release branch.
 - `device::stedc` ranked NaN poles with collisions, so on a non-finite matrix its merges read
   columns through unwritten workspace indices (an illegal address in `device::syevd`). NaN now
   ranks last; such a matrix returns `info` 1.
+- `stedc` and `device::syevd` (the host route's merges and the device ops) could return `info` 1 when
+  two poles of a merge lay a few ulps apart: `laed4` chose a root's origin at a rounded midpoint
+  ([evidence](perf/stedc.md#stedc-convergence-reporting-through-info)).
+- `sytrd`, `gebrd` and the band reductions scaled a double reflector norm over float's exponent
+  range only: a matrix near \f$10^{-250}\f$ gave wrong eigenpairs with `info` 0, one near
+  \f$10^{250}\f$ NaN.
+- `device::stedc`'s leaves use the lockstep `steqr` solver. In a very large consumer kernel the
+  nested one exhausted the convergence barriers and triggered a ptxas 12 miscompile
+  ([evidence](perf/steqr.md#the-sub-group-wide-form-steqr_cta_solve_lockstep)).
 
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 
