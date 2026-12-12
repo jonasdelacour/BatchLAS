@@ -1,4 +1,9 @@
-# Source-only GitHub Release on a pushed v* tag.
+# Source-only GitHub Release, from either of two events:
+#
+# - a merge to main that changes include/batchlas/version.hh to a version with
+#   no tag yet: the weekly release PR (.claude/skills/weekly-release) does that,
+#   and `publish` creates the vX.Y.Z tag on the merge commit;
+# - a pushed v* tag, for a release cut by hand (docs/developer/releasing.md).
 #
 # The notes are the tag's section of docs/changelog.md, extracted by
 # .github/ci/release_notes.py; the assets are GitHub's own "Source code" zip and
@@ -11,7 +16,8 @@
 # disagrees with project(BatchLAS VERSION) in CMakeLists.txt or with
 # include/batchlas/version.hh, or whose changelog section is missing, undated,
 # [YANKED], empty or uses @ref. A refused tag fails the `notes` job and
-# publishes nothing.
+# publishes nothing. A version.hh change on main whose tag already exists is
+# not a release and skips both jobs' work.
 #
 # Two jobs, the same split as ci.yml's docs/docs-deploy: `notes` runs
 # repository code with a read-only token; `publish` holds the write token and
@@ -23,6 +29,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["include/batchlas/version.hh"]
 
 permissions:
   contents: read
@@ -31,19 +39,43 @@ jobs:
   notes:
     name: Notes from docs/changelog.md
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      skip: ${{ steps.tag.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
+      - name: Which tag
+        id: tag
+        # A tag push names it; a merge to main takes it from version.hh and
+        # skips when that tag exists already.
+        run: |
+          skip=false
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v$(sed -n 's/^#define BATCHLAS_VERSION_STRING "\(.*\)"$/\1/p' include/batchlas/version.hh)"
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+              echo "release: $tag is already tagged; this version.hh change is not a release"
+              skip=true
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
       - name: The extractor still reads the changelog
+        if: steps.tag.outputs.skip != 'true'
         run: python3 .github/ci/release_notes.py --self-test
       - name: Tag, CMake version, version.hh and changelog agree
-        run: python3 .github/ci/release_notes.py --check "$GITHUB_REF_NAME"
+        if: steps.tag.outputs.skip != 'true'
+        run: python3 .github/ci/release_notes.py --check "${{ steps.tag.outputs.tag }}"
       - name: Extract the notes
+        if: steps.tag.outputs.skip != 'true'
         # Relative links in docs/changelog.md resolve against docs/ at the tag.
         run: >-
-          python3 .github/ci/release_notes.py "$GITHUB_REF_NAME"
-          --link-base "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
+          python3 .github/ci/release_notes.py "${{ steps.tag.outputs.tag }}"
+          --link-base "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/${{ steps.tag.outputs.tag }}"
           > "$RUNNER_TEMP/notes.md"
       - uses: actions/upload-artifact@v4
+        if: steps.tag.outputs.skip != 'true'
         with:
           name: release-notes
           path: ${{ runner.temp }}/notes.md
@@ -53,12 +85,13 @@ jobs:
   publish:
     name: GitHub Release
     needs: notes
+    if: needs.notes.outputs.skip != 'true'
     runs-on: ubuntu-latest
     # Job-level: the write token exists in this job only.
     permissions:
       contents: write
     concurrency:
-      group: release-${{ github.ref_name }}
+      group: release-${{ needs.notes.outputs.tag }}
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
@@ -70,11 +103,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: ${{ runner.temp }}/notes/notes.md
+          TAG: ${{ needs.notes.outputs.tag }}
+        # From main, `gh release create --target` creates the tag on the merge
+        # commit; from a tag push, --verify-tag uses the pushed one.
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --notes-file "$NOTES"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$NOTES"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            gh release create "$TAG" --verify-tag \
+              --title "BatchLAS ${TAG#v}" --notes-file "$NOTES"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag \
-              --title "BatchLAS ${GITHUB_REF_NAME#v}" \
-              --notes-file "$NOTES"
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "BatchLAS ${TAG#v}" --notes-file "$NOTES"
           fi
