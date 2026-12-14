@@ -924,8 +924,6 @@ Event gesvd_native_impl(Queue& ctx,
         // untouched U without raising anything.
         const bool want_u = jobu != SvdVectors::None;
         const bool want_vh = jobvh != SvdVectors::None;
-        const int32_t u_cols = static_cast<int32_t>(svd_u_cols(jobu, m, k));
-        const int32_t vh_rows = static_cast<int32_t>(svd_vh_rows(jobvh, n, k));
         const GesvdStageProfiler profiler{ctx, where, std::max(m, n), batch, gesvd_stage_profile_enabled()};
 
         if (m < n) {
