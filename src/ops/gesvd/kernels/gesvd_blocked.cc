@@ -746,6 +746,186 @@ size_t gesvd_native_buffer_size(Queue& ctx,
                                 GesvdNativeMode mode,
                                 const char* where);
 
+// gesvd_native_impl's workspace, described once per arm: the run carves it from the caller's
+// span and gesvd_native_buffer_size replays it against a sizing pool (workspace_bytes()), so the
+// two cannot drift. Jobs are canonical; A's mask rides on every view.
+
+// m < n: A^H, the transposed problem's U (A's V^H) and V^H (A's U), and the inner solve.
+template <typename Scalar>
+struct GesvdTransposedWorkspace {
+    MatrixView<Scalar, MatrixFormat::Dense> at, ut, vht;
+    Span<std::byte> inner;
+};
+
+template <Backend B, typename Scalar>
+GesvdTransposedWorkspace<Scalar> gesvd_transposed_layout(Queue& ctx,
+                                                         BumpAllocator& pool,
+                                                         const MatrixView<Scalar, MatrixFormat::Dense>& a,
+                                                         Span<typename base_type<Scalar>::type> singular_values,
+                                                         SvdVectors jobu,
+                                                         SvdVectors jobvh,
+                                                         GesvdNativeMode mode,
+                                                         const char* where) {
+    using MV = MatrixView<Scalar, MatrixFormat::Dense>;
+    const int32_t m = static_cast<int32_t>(a.rows());
+    const int32_t n = static_cast<int32_t>(a.cols());
+    const int32_t batch = static_cast<int32_t>(a.batch_size());
+    const auto mask = a.batch_mask();
+    const auto items = [&](int64_t per_item) {
+        return pool.allocate<Scalar>(ctx, static_cast<size_t>(per_item) * static_cast<size_t>(batch)).data();
+    };
+    GesvdTransposedWorkspace<Scalar> w;
+    w.at = MV(items(int64_t(n) * m), n, m, n, int64_t(n) * m, batch).with_batch_mask(mask);
+    // With m < n we have k == m, so U is never the thin side here -- jobu has already
+    // canonicalised to All. V^H is n x n for All, m x n for Thin, so its transposed counterpart
+    // ut is n x n or n x m: sizing it n x n unconditionally would reintroduce, in the workspace,
+    // exactly the allocation Thin exists to avoid. An unwanted factor gets a 1 x 1 dummy.
+    const int32_t ut_cols = static_cast<int32_t>(svd_u_cols(jobvh, n, m));
+    w.ut = jobvh != SvdVectors::None
+               ? MV(items(int64_t(n) * ut_cols), n, ut_cols, n, int64_t(n) * ut_cols, batch).with_batch_mask(mask)
+               : MV(items(1), 1, 1, 1, 1, batch);
+    w.vht = jobu != SvdVectors::None ? MV(items(int64_t(m) * m), m, m, m, int64_t(m) * m, batch).with_batch_mask(mask)
+                                     : MV(items(1), 1, 1, 1, 1, batch);
+    // U of A^T <-> V^H of A: the job VALUE propagates, which is what carries Thin inward.
+    w.inner = pool.allocate<std::byte>(
+        ctx, gesvd_native_buffer_size<B, Scalar>(ctx, w.at, singular_values, w.ut, w.vht, jobvh, jobu, mode, where));
+    return w;
+}
+
+// m >= n: the bidiagonal and its reflectors, the tridiagonal scratch (order m only for a full U),
+// and each child's workspace on the branch the run takes, with the decisions that pick it.
+// left_vecs is reserved whenever the normal-equations branch wants U, though the run reads it
+// only when m > k or a sigma is tiny, a device-data decision a size query cannot make.
+template <typename Scalar>
+struct GesvdWorkspace {
+    using Real = typename base_type<Scalar>::type;
+    bool tridiag_returns_vectors = false, use_blocked_gebrd = false, direct_bidiag = false;
+    int32_t max_order = 0, gebrd_block_size = 0;
+    VectorView<Real> d, e;
+    VectorView<Scalar> tauq, taup;
+    Span<Scalar> tri_d, tri_e, evals, sign;           // max_order per item, viewed at order k and m
+    MatrixView<Scalar, MatrixFormat::Dense> vecs;     // k x k, the normal equations' right vectors
+    Span<std::byte> solver, gebrd, bidiag;
+    Span<Real> u_sub, vh_sub;                         // complex direct solve: real k x k U_B, V_B^T
+    Span<int32_t> tiny_flags;
+    MatrixView<Scalar, MatrixFormat::Dense> left_vecs;  // m x m, the normal equations with U
+    Span<std::byte> left, p;
+};
+
+template <Backend B, typename Scalar>
+GesvdWorkspace<Scalar> gesvd_layout(Queue& ctx,
+                                    BumpAllocator& pool,
+                                    const MatrixView<Scalar, MatrixFormat::Dense>& a,
+                                    Span<typename base_type<Scalar>::type> singular_values,
+                                    const MatrixView<Scalar, MatrixFormat::Dense>& u_out,
+                                    const MatrixView<Scalar, MatrixFormat::Dense>& vh_out,
+                                    SvdVectors jobu,
+                                    SvdVectors jobvh,
+                                    GesvdNativeMode mode) {
+    using Real = typename base_type<Scalar>::type;
+    constexpr bool kComplex = detail::is_complex<Scalar>::value;
+    const int32_t m = static_cast<int32_t>(a.rows());
+    const int32_t n = static_cast<int32_t>(a.cols());
+    const int32_t k = std::min(m, n);
+    const int32_t batch = static_cast<int32_t>(a.batch_size());
+    const auto mask = a.batch_mask();
+    const bool want_u = jobu != SvdVectors::None;
+    const bool want_vh = jobvh != SvdVectors::None;
+    const bool need_vecs = want_u || want_vh;
+    const int32_t u_cols = static_cast<int32_t>(svd_u_cols(jobu, m, k));
+    const auto items = [&](int64_t per_item) { return static_cast<size_t>(per_item) * static_cast<size_t>(batch); };
+
+    GesvdWorkspace<Scalar> w;
+    w.tridiag_returns_vectors = (mode == GesvdNativeMode::Blocked) || need_vecs;
+    w.use_blocked_gebrd = gesvd_use_blocked_gebrd(k, mode);
+    w.gebrd_block_size = tuning::gebrd_block_size_for_n(k);
+    w.direct_bidiag = kComplex || gesvd_direct_bidiag(/*thin_tall_u=*/want_u && u_cols < m);
+    // Only a FULL U needs order-m tridiagonal buffers; a thin U cannot reach the
+    // normal-equations branch, so they shrink to k (else the m x m cost of a
+    // 10000 x 32 problem just moves into the workspace).
+    w.max_order = (want_u && u_cols == m) ? std::max(m, k) : k;
+
+    w.d = VectorView<Real>(pool.allocate<Real>(ctx, items(k)), k, batch, 1, k).with_batch_mask(mask);
+    w.e = VectorView<Real>(pool.allocate<Real>(ctx, items(k - 1)), k - 1, batch, 1, std::max(1, k - 1))
+              .with_batch_mask(mask);
+    w.tauq = VectorView<Scalar>(pool.allocate<Scalar>(ctx, items(k)), k, batch, 1, k).with_batch_mask(mask);
+    w.taup = VectorView<Scalar>(pool.allocate<Scalar>(ctx, items(k)), k, batch, 1, k).with_batch_mask(mask);
+    w.tri_d = pool.allocate<Scalar>(ctx, items(w.max_order));
+    w.tri_e = pool.allocate<Scalar>(ctx, items(w.max_order - 1));
+    w.evals = pool.allocate<Scalar>(ctx, items(w.max_order));
+    w.sign = pool.allocate<Scalar>(ctx, items(w.max_order));
+    // A direct bidiagonal solve (bdsdc/bdsqr) writes straight into U and V^H and touches neither
+    // the tridiagonal eigensolver nor its buffers (at n=512 the largest allocation here).
+    if (w.tridiag_returns_vectors && !w.direct_bidiag) {
+        w.vecs = MatrixView<Scalar, MatrixFormat::Dense>(pool.allocate<Scalar>(ctx, items(int64_t(k) * k)).data(), k, k,
+                                                         k, int64_t(k) * k, batch)
+                     .with_batch_mask(mask);
+    }
+    if constexpr (!kComplex) if (!w.direct_bidiag) {
+        size_t solver_bytes = gesvd_solver_workspace_size<B, Scalar>(
+            ctx, k, batch, w.tridiag_returns_vectors ? JobType::EigenVectors : JobType::NoEigenVectors, mode);
+        if (want_u) {
+            solver_bytes = std::max(solver_bytes,
+                                    gesvd_solver_workspace_size<B, Scalar>(ctx, m, batch, JobType::EigenVectors, mode));
+        }
+        w.solver = pool.allocate<std::byte>(ctx, solver_bytes);
+    }
+    if (w.use_blocked_gebrd) {
+        w.gebrd = pool.allocate<std::byte>(
+            ctx, gebrd_blocked_buffer_size<B, Scalar>(ctx, a, w.d, w.e, w.tauq, w.taup, w.gebrd_block_size));
+    }
+    if (w.direct_bidiag) {
+        // For bdsdc (2k x 2k vectors plus stedc at order 2k) this dominates the workspace.
+        w.bidiag = pool.allocate<std::byte>(
+            ctx, gesvd_bidiag_solver() == GesvdBidiagSolver::Bdsdc
+                     ? bdsdc_buffer_size<B, Real>(ctx, w.d, w.e, singular_values, need_vecs)
+                     : bdsqr_buffer_size<Real>(ctx, w.d, w.e, singular_values));
+        if constexpr (kComplex) {
+            if (want_u) w.u_sub = pool.allocate<Real>(ctx, items(int64_t(k) * k));
+            if (want_vh) w.vh_sub = pool.allocate<Real>(ctx, items(int64_t(k) * k));
+        }
+    } else if (want_u) {
+        w.tiny_flags = pool.allocate<int32_t>(ctx, items(1));
+        w.left_vecs = MatrixView<Scalar, MatrixFormat::Dense>(pool.allocate<Scalar>(ctx, items(int64_t(m) * m)).data(),
+                                                              m, m, m, int64_t(m) * m, batch)
+                          .with_batch_mask(mask);
+    }
+    if (want_u) {
+        w.left = pool.allocate<std::byte>(ctx, left_backtransform_workspace_size<B, Scalar>(ctx, a, w.tauq, u_out, mode));
+    }
+    if (want_vh) {
+        w.p = pool.allocate<std::byte>(ctx, ormbr_buffer_size<B, Scalar>(ctx, a, w.taup, vh_out, 'P', Side::Right,
+                                                                         Transpose::ConjTrans,
+                                                                         tuning::ormqr_block_size_for_n(n)));
+    }
+    return w;
+}
+
+// The Hermitian path: eigenvalues, the sort permutation, and the eigensolver's workspace.
+template <typename Scalar>
+struct GesvdHermitianWorkspace {
+    Span<typename base_type<Scalar>::type> eigvals;
+    Span<int32_t> perm;
+    Span<std::byte> syev;
+};
+
+template <Backend B, typename Scalar>
+GesvdHermitianWorkspace<Scalar> gesvd_hermitian_layout(Queue& ctx,
+                                                       BumpAllocator& pool,
+                                                       const MatrixView<Scalar, MatrixFormat::Dense>& a,
+                                                       JobType jobz,
+                                                       GesvdNativeMode mode,
+                                                       Uplo hermitian_uplo) {
+    const size_t items = static_cast<size_t>(a.rows()) * static_cast<size_t>(a.batch_size());
+    GesvdHermitianWorkspace<Scalar> w;
+    w.eigvals = pool.allocate<typename base_type<Scalar>::type>(ctx, items);
+    w.perm = pool.allocate<int32_t>(ctx, items);
+    w.syev = pool.allocate<std::byte>(ctx, mode == GesvdNativeMode::CTA
+                                               ? syev_cta_buffer_size<B, Scalar>(ctx, a, jobz)
+                                               : syev_blocked_buffer_size<B, Scalar>(ctx, a, jobz, hermitian_uplo));
+    return w;
+}
+
 template <Backend B, typename Scalar>
 Event gesvd_native_impl(Queue& ctx,
                         const MatrixView<Scalar, MatrixFormat::Dense>& a_in,
@@ -794,74 +974,24 @@ Event gesvd_native_impl(Queue& ctx,
         if (m < n) {
             Span<std::byte> ws_mut(const_cast<std::byte*>(ws.data()), ws.size());
             BumpAllocator pool(ws_mut);
-
-            auto at_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(n) * static_cast<size_t>(m) * static_cast<size_t>(batch));
-            const auto at_view = MatrixView<Scalar, MatrixFormat::Dense>(at_span.data(), n, m, n,
-                                                                         static_cast<int64_t>(n) * m, batch)
-                                     .with_batch_mask(mask);
-
-            MatrixView<Scalar, MatrixFormat::Dense> ut_view;
-            MatrixView<Scalar, MatrixFormat::Dense> vht_view;
-
-            // With m < n we have k == m, so U is never the thin side here --
-            // jobu has already canonicalised to All. V^H is: n x n for All,
-            // m x n for Thin. Its transposed counterpart ut_view is therefore
-            // n x n or n x m, and sizing it n x n unconditionally would
-            // reintroduce, in the workspace, exactly the allocation Thin exists
-            // to avoid.
+            const auto w = gesvd_transposed_layout<B, Scalar>(ctx, pool, a_in, singular_values, jobu, jobvh, mode, where);
             const SvdVectors trans_jobu = jobvh;   // U of A^T <-> V^H of A
             const SvdVectors trans_jobvh = jobu;   // V^H of A^T <-> U of A
-            const int32_t ut_cols = static_cast<int32_t>(svd_u_cols(trans_jobu, n, m));
-
-            if (want_vh) {
-                auto ut_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(n) * static_cast<size_t>(ut_cols) * static_cast<size_t>(batch));
-                ut_view = MatrixView<Scalar, MatrixFormat::Dense>(ut_span.data(), n, ut_cols, n,
-                                                                  static_cast<int64_t>(n) * ut_cols, batch)
-                              .with_batch_mask(mask);
-            } else {
-                auto ut_dummy = pool.allocate<Scalar>(ctx, static_cast<size_t>(batch));
-                ut_view = MatrixView<Scalar, MatrixFormat::Dense>(ut_dummy.data(), 1, 1, 1, 1, batch);
-            }
-
-            if (want_u) {
-                auto vht_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(m) * static_cast<size_t>(m) * static_cast<size_t>(batch));
-                vht_view = MatrixView<Scalar, MatrixFormat::Dense>(vht_span.data(), m, m, m,
-                                                                   static_cast<int64_t>(m) * m, batch)
-                               .with_batch_mask(mask);
-            } else {
-                auto vht_dummy = pool.allocate<Scalar>(ctx, static_cast<size_t>(batch));
-                vht_view = MatrixView<Scalar, MatrixFormat::Dense>(vht_dummy.data(), 1, 1, 1, 1, batch);
-            }
 
             // Complex: A^H = U' S V'^H gives A = V' S U'^H, so every transpose here is an adjoint.
             profiler.run("gesvd.transpose_input", [&] {
-                adjoint_into<Scalar>(ctx, a_in, at_view);
+                adjoint_into<Scalar>(ctx, a_in, w.at);
             });
-
-            // trans_jobu / trans_jobvh are computed above, next to ut_view's
-            // extent, so the view and the job it is sized for cannot drift.
-            // They propagate the job VALUE rather than collapsing it to
-            // All/None, which is what carries Thin into the inner solve.
-            const size_t inner_ws_bytes = gesvd_native_buffer_size<B, Scalar>(ctx,
-                                                                              at_view,
-                                                                              singular_values,
-                                                                              ut_view,
-                                                                              vht_view,
-                                                                              trans_jobu,
-                                                                              trans_jobvh,
-                                                                              mode,
-                                                                              where);
-            auto inner_ws = pool.allocate<std::byte>(ctx, inner_ws_bytes);
 
             profiler.run("gesvd.transpose_solve", [&] {
                 (void)gesvd_native_impl<B, Scalar>(ctx,
-                                        at_view,
+                                        w.at,
                                         singular_values,
-                                        ut_view,
-                                        vht_view,
+                                        w.ut,
+                                        w.vht,
                                         trans_jobu,
                                         trans_jobvh,
-                                        inner_ws,
+                                        w.inner,
                                         mode,
                                         where,
                                         info);
@@ -869,12 +999,12 @@ Event gesvd_native_impl(Queue& ctx,
 
             if (want_u) {
                 profiler.run("gesvd.transpose_u", [&] {
-                    adjoint_into<Scalar>(ctx, vht_view, u_out);
+                    adjoint_into<Scalar>(ctx, w.vht, u_out);
                 });
             }
             if (want_vh) {
                 profiler.run("gesvd.transpose_vh", [&] {
-                    adjoint_into<Scalar>(ctx, ut_view, vh_out);
+                    adjoint_into<Scalar>(ctx, w.ut, vh_out);
                 });
             }
 
@@ -882,67 +1012,28 @@ Event gesvd_native_impl(Queue& ctx,
         }
 
         const bool need_vecs = want_u || want_vh;
-        const bool tridiag_returns_vectors = (mode == GesvdNativeMode::Blocked) || need_vecs;
-        const bool use_blocked_gebrd = gesvd_use_blocked_gebrd(k, mode);
-        const int32_t gebrd_block_size = tuning::gebrd_block_size_for_n(k);
-        const bool thin_tall_u = want_u && u_cols < m;
-        const bool direct_bidiag = kComplex || gesvd_direct_bidiag(thin_tall_u);
-        // Only a FULL U needs order-m tridiagonal buffers; a thin U cannot reach
-        // the normal-equations branch, so they shrink to k (else the m x m cost
-        // of a 10000 x 32 problem just moves into the workspace).
-        const int32_t max_order = (want_u && u_cols == m) ? std::max(m, k) : k;
-
         auto& a = const_cast<MatrixView<Scalar, MatrixFormat::Dense>&>(a_in);
         Span<std::byte> ws_mut(const_cast<std::byte*>(ws.data()), ws.size());
         BumpAllocator pool(ws_mut);
+        const auto w = gesvd_layout<B, Scalar>(ctx, pool, a, singular_values, u_out, vh_out, jobu, jobvh, mode);
+        const bool tridiag_returns_vectors = w.tridiag_returns_vectors;
+        const bool use_blocked_gebrd = w.use_blocked_gebrd;
+        const int32_t gebrd_block_size = w.gebrd_block_size;
+        const bool direct_bidiag = w.direct_bidiag;
+        const int32_t max_order = w.max_order;
 
-        auto d_span = pool.allocate<Real>(ctx, static_cast<size_t>(k) * static_cast<size_t>(batch));
-        auto e_span = pool.allocate<Real>(ctx, static_cast<size_t>(std::max(0, k - 1)) * static_cast<size_t>(batch));
-        auto tauq_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(k) * static_cast<size_t>(batch));
-        auto taup_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(k) * static_cast<size_t>(batch));
-        auto tri_d_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(max_order) * static_cast<size_t>(batch));
-        auto tri_e_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(std::max(0, max_order - 1)) * static_cast<size_t>(batch));
-        auto evals_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(max_order) * static_cast<size_t>(batch));
-        auto sign_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(max_order) * static_cast<size_t>(batch));
-
-        const auto d_view = VectorView<Real>(d_span, k, batch, 1, k).with_batch_mask(mask);
-        const auto e_view = VectorView<Real>(e_span, std::max(0, k - 1), batch, 1, std::max(1, k - 1)).with_batch_mask(mask);
-        const auto tauq_view = VectorView<Scalar>(tauq_span, k, batch, 1, k).with_batch_mask(mask);
-        const auto taup_view = VectorView<Scalar>(taup_span, k, batch, 1, k).with_batch_mask(mask);
-        const auto tri_d_right = VectorView<Scalar>(tri_d_span, k, batch, 1, max_order).with_batch_mask(mask);
+        const auto& d_view = w.d;
+        const auto& e_view = w.e;
+        const auto& tauq_view = w.tauq;
+        const auto& taup_view = w.taup;
+        const auto tri_d_right = VectorView<Scalar>(w.tri_d, k, batch, 1, max_order).with_batch_mask(mask);
         const auto tri_e_right =
-            VectorView<Scalar>(tri_e_span, std::max(0, k - 1), batch, 1,
+            VectorView<Scalar>(w.tri_e, std::max(0, k - 1), batch, 1,
                                std::max(1, max_order - 1)).with_batch_mask(mask);
-        const auto evals_right = VectorView<Scalar>(evals_span, k, batch, 1, max_order).with_batch_mask(mask);
-        const auto sign_right = VectorView<Scalar>(sign_span, k, batch, 1, max_order).with_batch_mask(mask);
-
-        MatrixView<Scalar, MatrixFormat::Dense> vecs_view;
-        // Not needed on a direct bidiagonal solve (bdsdc/bdsqr): those write
-        // straight into u_out / vh_out, with no intermediate k x k matrix.
-        if (tridiag_returns_vectors && !direct_bidiag) {
-            auto vecs_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(k) * static_cast<size_t>(k) * static_cast<size_t>(batch));
-            vecs_view = MatrixView<Scalar, MatrixFormat::Dense>(vecs_span.data(), k, k, k, static_cast<int64_t>(k) * k, batch)
-                            .with_batch_mask(mask);
-        }
-
+        const auto evals_right = VectorView<Scalar>(w.evals, k, batch, 1, max_order).with_batch_mask(mask);
+        const auto sign_right = VectorView<Scalar>(w.sign, k, batch, 1, max_order).with_batch_mask(mask);
+        const auto& vecs_view = w.vecs;
         const JobType tridiag_job = tridiag_returns_vectors ? JobType::EigenVectors : JobType::NoEigenVectors;
-        // A direct bidiagonal solve touches neither the tridiagonal eigensolver
-        // nor its buffers (at n=512 the largest allocation here), so skip them.
-        // The sizing function is an upper bound covering both shapes.
-        Span<std::byte> solver_ws;
-        if constexpr (!kComplex) if (!direct_bidiag) {
-            size_t solver_ws_bytes = gesvd_solver_workspace_size<B, Scalar>(ctx, k, batch, tridiag_job, mode);
-            if (want_u) {
-                solver_ws_bytes = std::max(solver_ws_bytes,
-                                           gesvd_solver_workspace_size<B, Scalar>(ctx, m, batch, JobType::EigenVectors, mode));
-            }
-            solver_ws = pool.allocate<std::byte>(ctx, solver_ws_bytes);
-        }
-        Span<std::byte> gebrd_ws;
-        if (use_blocked_gebrd) {
-            const size_t gebrd_ws_bytes = gebrd_blocked_buffer_size<B, Scalar>(ctx, a, d_view, e_view, tauq_view, taup_view, gebrd_block_size);
-            gebrd_ws = pool.allocate<std::byte>(ctx, gebrd_ws_bytes);
-        }
 
         profiler.run("gesvd.gebrd", [&] {
             if constexpr (B == Backend::NETLIB) {
@@ -950,7 +1041,7 @@ Event gesvd_native_impl(Queue& ctx,
             } else if (mode == GesvdNativeMode::CTA && m == n) {
                 (void)gebrd_cta<B, Scalar>(ctx, a, d_view, e_view, tauq_view, taup_view);
             } else if (use_blocked_gebrd) {
-                (void)gebrd_blocked<B, Scalar>(ctx, a, d_view, e_view, tauq_view, taup_view, gebrd_ws,
+                (void)gebrd_blocked<B, Scalar>(ctx, a, d_view, e_view, tauq_view, taup_view, w.gebrd,
                                                gebrd_block_size);
             } else {
                 (void)gebrd_unblocked<B, Scalar>(ctx, a, d_view, e_view, tauq_view, taup_view);
@@ -966,10 +1057,7 @@ Event gesvd_native_impl(Queue& ctx,
         // A = (Q_B Q) S (P^T P_B^H) is exactly ormbr 'Q' left and 'P' right.
         if (direct_bidiag) {
             const bool use_bdsdc = gesvd_bidiag_solver() == GesvdBidiagSolver::Bdsdc;
-            const size_t bidiag_ws_bytes =
-                use_bdsdc ? bdsdc_buffer_size<B, Real>(ctx, d_view, e_view, singular_values, need_vecs)
-                          : bdsqr_buffer_size<Real>(ctx, d_view, e_view, singular_values);
-            auto bidiag_ws = pool.allocate<std::byte>(ctx, bidiag_ws_bytes);
+            const auto& bidiag_ws = w.bidiag;
 
             if (!need_vecs) {
                 profiler.run("gesvd.bidiag_values", [&] {
@@ -995,13 +1083,11 @@ Event gesvd_native_impl(Queue& ctx,
             if constexpr (kComplex) {
                 const auto kk = static_cast<int64_t>(k) * k;
                 if (want_u) {
-                    u_sub = RMV(pool.allocate<Real>(ctx, static_cast<size_t>(kk) * batch).data(), k, k, k, kk, batch)
-                                .with_batch_mask(mask);
+                    u_sub = RMV(w.u_sub.data(), k, k, k, kk, batch).with_batch_mask(mask);
                     set_identity<Real>(ctx, u_sub);
                 }
                 if (want_vh) {
-                    vh_sub = RMV(pool.allocate<Real>(ctx, static_cast<size_t>(kk) * batch).data(), k, k, k, kk, batch)
-                                 .with_batch_mask(mask);
+                    vh_sub = RMV(w.vh_sub.data(), k, k, k, kk, batch).with_batch_mask(mask);
                     set_identity<Real>(ctx, vh_sub);
                 }
             } else {
@@ -1034,7 +1120,7 @@ Event gesvd_native_impl(Queue& ctx,
                                     sign_right,
                                     tridiag_job,
                                     mode,
-                                    solver_ws,
+                                    w.solver,
                                     info);
         });
 
@@ -1052,18 +1138,14 @@ Event gesvd_native_impl(Queue& ctx,
             build_bidiag_vectors(ctx, d_view, e_view, evals_right, vecs_view, singular_values, u_out, vh_out, want_u, want_vh);
         });
 
-        const auto tiny_flags = want_u ? pool.allocate<int32_t>(ctx, static_cast<size_t>(batch)) : Span<int32_t>{};
-        if (want_u && (m > k || has_tiny_singular_values(ctx, k, batch, singular_values, tiny_flags,
+        if (want_u && (m > k || has_tiny_singular_values(ctx, k, batch, singular_values, w.tiny_flags,
                                                          batchlas::detail::mask_ptr(mask)))) {
-            const auto tri_d_left = VectorView<Scalar>(tri_d_span, m, batch, 1, max_order).with_batch_mask(mask);
+            const auto tri_d_left = VectorView<Scalar>(w.tri_d, m, batch, 1, max_order).with_batch_mask(mask);
             const auto tri_e_left =
-                VectorView<Scalar>(tri_e_span, std::max(0, m - 1), batch, 1, std::max(1, max_order - 1)).with_batch_mask(mask);
-            const auto evals_left = VectorView<Scalar>(evals_span, m, batch, 1, max_order).with_batch_mask(mask);
-            const auto sign_left = VectorView<Scalar>(sign_span, m, batch, 1, max_order).with_batch_mask(mask);
-            auto left_vecs_span = pool.allocate<Scalar>(ctx, static_cast<size_t>(m) * static_cast<size_t>(m) * static_cast<size_t>(batch));
-            const auto left_vecs = MatrixView<Scalar, MatrixFormat::Dense>(left_vecs_span.data(), m, m, m,
-                                                                           static_cast<int64_t>(m) * m, batch)
-                                       .with_batch_mask(mask);
+                VectorView<Scalar>(w.tri_e, std::max(0, m - 1), batch, 1, std::max(1, max_order - 1)).with_batch_mask(mask);
+            const auto evals_left = VectorView<Scalar>(w.evals, m, batch, 1, max_order).with_batch_mask(mask);
+            const auto sign_left = VectorView<Scalar>(w.sign, m, batch, 1, max_order).with_batch_mask(mask);
+            const auto& left_vecs = w.left_vecs;
 
             profiler.run("gesvd.form_left_tridiag", [&] {
                 form_left_tridiagonal(ctx, d_view, e_view, m, tri_d_left, tri_e_left);
@@ -1079,7 +1161,7 @@ Event gesvd_native_impl(Queue& ctx,
                                         sign_left,
                                         JobType::EigenVectors,
                                         mode,
-                                        solver_ws,
+                                        w.solver,
                                         info);
             });
             profiler.run("gesvd.patch_zero_left_vectors", [&] {
@@ -1090,26 +1172,15 @@ Event gesvd_native_impl(Queue& ctx,
         }
 
         if (want_u) {
-            const size_t left_ws_bytes = left_backtransform_workspace_size<B, Scalar>(ctx, a, tauq_view, u_out, mode);
-            auto left_ws = pool.allocate<std::byte>(ctx, left_ws_bytes);
             profiler.run("gesvd.apply_left_backtransform", [&] {
-                (void)apply_left_backtransform<B, Scalar>(ctx, a, tauq_view, u_out, mode, left_ws);
+                (void)apply_left_backtransform<B, Scalar>(ctx, a, tauq_view, u_out, mode, w.left);
             });
         }
 
         if (want_vh) {
-            const int32_t p_block_size = tuning::ormqr_block_size_for_n(n);
-            const size_t p_ws_bytes = ormbr_buffer_size<B, Scalar>(ctx,
-                                                                   a,
-                                                                   taup_view,
-                                                                   vh_out,
-                                                                   'P',
-                                                                   Side::Right,
-                                                                   Transpose::ConjTrans,
-                                        p_block_size);
-            auto p_ws = pool.allocate<std::byte>(ctx, p_ws_bytes);
             profiler.run("gesvd.apply_right_backtransform", [&] {
-                (void)ormbr<B, Scalar>(ctx, a, taup_view, vh_out, 'P', Side::Right, Transpose::ConjTrans, p_ws, p_block_size);
+                (void)ormbr<B, Scalar>(ctx, a, taup_view, vh_out, 'P', Side::Right, Transpose::ConjTrans, w.p,
+                                       tuning::ormqr_block_size_for_n(n));
             });
         }
 
@@ -1155,17 +1226,13 @@ Event gesvd_native_hermitian_impl(Queue& ctx,
     Span<std::byte> ws_mut(const_cast<std::byte*>(ws.data()), ws.size());
     BumpAllocator pool(ws_mut);
 
-    auto eigvals_span = pool.allocate<Real>(ctx, static_cast<size_t>(n) * static_cast<size_t>(batch));
-    auto perm_span = pool.allocate<int32_t>(ctx, static_cast<size_t>(n) * static_cast<size_t>(batch));
+    const JobType jobz = need_vecs ? JobType::EigenVectors : JobType::NoEigenVectors;
+    const auto w = gesvd_hermitian_layout<B, Scalar>(ctx, pool, a, jobz, mode, hermitian_uplo);
+    const auto& eigvals_span = w.eigvals;
+    const auto& syev_ws = w.syev;
     // A carries the call's mask (the entry adopts it); the scratch views re-attach it.
     const auto eigvals_view = VectorView<Real>(eigvals_span, n, batch, 1, n).with_batch_mask(a_in.batch_mask());
-    const auto perm_view = VectorView<int32_t>(perm_span, n, batch, 1, n).with_batch_mask(a_in.batch_mask());
-
-    const JobType jobz = need_vecs ? JobType::EigenVectors : JobType::NoEigenVectors;
-    const size_t syev_ws_bytes = (mode == GesvdNativeMode::CTA)
-        ? syev_cta_buffer_size<B, Scalar>(ctx, a, jobz)
-        : syev_blocked_buffer_size<B, Scalar>(ctx, a, jobz, hermitian_uplo);
-    auto syev_ws = pool.allocate<std::byte>(ctx, syev_ws_bytes);
+    const auto perm_view = VectorView<int32_t>(w.perm, n, batch, 1, n).with_batch_mask(a_in.batch_mask());
 
     profiler.run("gesvd.hermitian.syev", [&] {
         // The Hermitian path is one eigen-decomposition plus a sort and a sign
@@ -1207,165 +1274,15 @@ size_t gesvd_native_buffer_size(Queue& ctx,
                                 GesvdNativeMode mode,
                                 const char* where) {
     validate_gesvd_dims(a, singular_values, u_out, vh_out, jobu, jobvh, where);
-
-    using Real = typename base_type<Scalar>::type;
-    constexpr bool kComplex = detail::is_complex<Scalar>::value;
-    {
-        const size_t m = static_cast<size_t>(a.rows());
-        const size_t n = static_cast<size_t>(a.cols());
-        const size_t k = std::min(m, n);
-        const size_t batch = static_cast<size_t>(a.batch_size());
-        // Every line below must mirror gesvd_native_impl exactly. The two are
-        // separate functions over the same decisions, and a divergence is a
-        // silent workspace overrun rather than a compile error.
-        jobu = canonical_jobu(jobu, static_cast<int64_t>(m), static_cast<int64_t>(k));
-        jobvh = canonical_jobvh(jobvh, static_cast<int64_t>(n), static_cast<int64_t>(k));
-        const bool want_u = jobu != SvdVectors::None;
-        const bool want_vh = jobvh != SvdVectors::None;
-        const size_t u_cols = static_cast<size_t>(svd_u_cols(jobu, static_cast<int64_t>(m), static_cast<int64_t>(k)));
-        if (m < n) {
-            const SvdVectors trans_jobu = jobvh;
-            const SvdVectors trans_jobvh = jobu;
-            const size_t ut_cols = static_cast<size_t>(
-                svd_u_cols(trans_jobu, static_cast<int64_t>(n), static_cast<int64_t>(m)));
-
-            MatrixView<Scalar, MatrixFormat::Dense> ut_view(nullptr,
-                                                            static_cast<int64_t>(n),
-                                                            want_vh ? static_cast<int64_t>(ut_cols) : 1,
-                                                            static_cast<int64_t>(n),
-                                                            static_cast<int64_t>(n) * static_cast<int64_t>(std::max<size_t>(1, ut_cols)),
-                                                            static_cast<int64_t>(batch));
-            // m < n means k == m, so the transposed problem's V^H (which is A's
-            // U) is m x m either way -- Thin never shrinks it.
-            MatrixView<Scalar, MatrixFormat::Dense> vht_view(nullptr,
-                                                             trans_jobvh != SvdVectors::None ? static_cast<int64_t>(m) : 1,
-                                                             trans_jobvh != SvdVectors::None ? static_cast<int64_t>(m) : 1,
-                                                             trans_jobvh != SvdVectors::None ? static_cast<int64_t>(m) : 1,
-                                                             static_cast<int64_t>(std::max<size_t>(1, m)) * static_cast<int64_t>(std::max<size_t>(1, m)),
-                                                             static_cast<int64_t>(batch));
-
-            size_t bytes = 0;
-            bytes += BumpAllocator::allocation_size<Scalar>(ctx, n * m * batch);
-            if (want_vh) {
-                bytes += BumpAllocator::allocation_size<Scalar>(ctx, n * ut_cols * batch);
-            } else {
-                bytes += BumpAllocator::allocation_size<Scalar>(ctx, batch);
-            }
-            if (want_u) {
-                bytes += BumpAllocator::allocation_size<Scalar>(ctx, m * m * batch);
-            } else {
-                bytes += BumpAllocator::allocation_size<Scalar>(ctx, batch);
-            }
-            bytes += BumpAllocator::allocation_size<std::byte>(ctx,
-                gesvd_native_buffer_size<B, Scalar>(ctx,
-                                                    MatrixView<Scalar, MatrixFormat::Dense>(nullptr,
-                                                                                            static_cast<int64_t>(n),
-                                                                                            static_cast<int64_t>(m),
-                                                                                            static_cast<int64_t>(n),
-                                                                                            static_cast<int64_t>(n) * static_cast<int64_t>(m),
-                                                                                            static_cast<int64_t>(batch)),
-                                                    singular_values,
-                                                    ut_view,
-                                                    vht_view,
-                                                    trans_jobu,
-                                                    trans_jobvh,
-                                                    mode,
-                                                    where));
-            return bytes;
-        }
-
-        const bool need_vecs = want_u || want_vh;
-        const bool tridiag_returns_vectors = (mode == GesvdNativeMode::Blocked) || need_vecs;
-
-        size_t bytes = 0;
-        // Mirrors gesvd_native_impl: thin tall U forces the direct bidiagonal
-        // solve, which makes the order-m buffers unreachable.
-        const bool thin_tall_u = want_u && u_cols < m;
-        const bool direct_bidiag = kComplex || gesvd_direct_bidiag(thin_tall_u);
-        const size_t max_order = (want_u && u_cols == m) ? std::max(m, k) : k;
-        bytes += BumpAllocator::allocation_size<Real>(ctx, k * batch);                             // d
-        bytes += BumpAllocator::allocation_size<Real>(ctx, (k > 0 ? k - 1 : 0) * batch);          // e
-        bytes += BumpAllocator::allocation_size<Scalar>(ctx, k * batch);                                // tauq
-        bytes += BumpAllocator::allocation_size<Scalar>(ctx, k * batch);                                // taup
-        bytes += BumpAllocator::allocation_size<Scalar>(ctx, max_order * batch);                        // tri_d
-        bytes += BumpAllocator::allocation_size<Scalar>(ctx, (max_order > 0 ? max_order - 1 : 0) * batch); // tri_e
-        bytes += BumpAllocator::allocation_size<Scalar>(ctx, max_order * batch);                        // evals
-        bytes += BumpAllocator::allocation_size<Scalar>(ctx, max_order * batch);                        // sign_view
-        const int32_t k_i32 = static_cast<int32_t>(k);
-        const int32_t m_i32 = static_cast<int32_t>(m);
-        const bool use_blocked_gebrd = gesvd_use_blocked_gebrd(k_i32, mode);
-        const int32_t gebrd_block_size = tuning::gebrd_block_size_for_n(k_i32);
-
-        // Mirror the run path's branch exactly. A direct solve needs the
-        // bidiagonal solver's own workspace instead; for bdsdc (2k x 2k vectors
-        // plus stedc at order 2k) it dominates, and only this branch keeps
-        // buffer_size an upper bound.
-        if (direct_bidiag) {
-            VectorView<Real> d_dummy(nullptr, k_i32, static_cast<int32_t>(batch), 1, k_i32);
-            const int32_t e_size = static_cast<int32_t>(k > 0 ? k - 1 : 0);
-            VectorView<Real> e_dummy(nullptr, e_size, static_cast<int32_t>(batch), 1, std::max<int32_t>(1, e_size));
-            const size_t bidiag_bytes =
-                (gesvd_bidiag_solver() == GesvdBidiagSolver::Bdsdc)
-                    ? bdsdc_buffer_size<B, Real>(ctx, d_dummy, e_dummy, singular_values, need_vecs)
-                    : bdsqr_buffer_size<Real>(ctx, d_dummy, e_dummy, singular_values);
-            bytes += BumpAllocator::allocation_size<std::byte>(ctx, bidiag_bytes);
-            if constexpr (kComplex) {  // the real k x k U_B / V_B^T scratch
-                if (want_u) bytes += BumpAllocator::allocation_size<Real>(ctx, k * k * batch);
-                if (want_vh) bytes += BumpAllocator::allocation_size<Real>(ctx, k * k * batch);
-            }
-        } else if constexpr (!kComplex) {
-            if (tridiag_returns_vectors) {
-                bytes += BumpAllocator::allocation_size<Scalar>(ctx, k * k * batch);          // right singular vectors
-            }
-            size_t solver_bytes = gesvd_solver_workspace_size<B, Scalar>(ctx,
-                                                                         k_i32,
-                                                                         static_cast<int32_t>(batch),
-                                                                         tridiag_returns_vectors ? JobType::EigenVectors : JobType::NoEigenVectors,
-                                                                         mode);
-            if (want_u) {
-                solver_bytes = std::max(solver_bytes,
-                                        gesvd_solver_workspace_size<B, Scalar>(ctx,
-                                                                               m_i32,
-                                                                               static_cast<int32_t>(batch),
-                                                                               JobType::EigenVectors,
-                                                                               mode));
-                bytes += BumpAllocator::allocation_size<int32_t>(ctx, batch);            // tiny-value flags
-                bytes += BumpAllocator::allocation_size<Scalar>(ctx, m * m * batch);          // left nullspace vectors
-            }
-            bytes += BumpAllocator::allocation_size<std::byte>(ctx, solver_bytes);
-        }
-        if (use_blocked_gebrd) {
-            VectorView<Real> d_dummy(nullptr, static_cast<int32_t>(k), static_cast<int32_t>(batch), 1, static_cast<int32_t>(k));
-            const int32_t e_size = static_cast<int32_t>(k > 0 ? k - 1 : 0);
-            const int32_t e_stride = std::max<int32_t>(1, e_size);
-            VectorView<Real> e_dummy(nullptr, e_size, static_cast<int32_t>(batch), 1, e_stride);
-            VectorView<Scalar> tauq_dummy(nullptr, static_cast<int32_t>(k), static_cast<int32_t>(batch), 1, static_cast<int32_t>(k));
-            VectorView<Scalar> taup_dummy(nullptr, static_cast<int32_t>(k), static_cast<int32_t>(batch), 1, static_cast<int32_t>(k));
-            bytes += BumpAllocator::allocation_size<std::byte>(ctx,
-                gebrd_blocked_buffer_size<B, Scalar>(ctx, a, d_dummy, e_dummy, tauq_dummy, taup_dummy, gebrd_block_size));
-        }
-
-        if (want_u) {
-            VectorView<Scalar> tauq_dummy(nullptr, static_cast<int32_t>(k), static_cast<int32_t>(batch), 1, static_cast<int32_t>(k));
-            bytes += BumpAllocator::allocation_size<std::byte>(ctx,
-                left_backtransform_workspace_size<B, Scalar>(ctx, a, tauq_dummy, u_out, mode));
-        }
-
-        if (want_vh) {
-            VectorView<Scalar> taup_dummy(nullptr, static_cast<int32_t>(k), static_cast<int32_t>(batch), 1, static_cast<int32_t>(k));
-            bytes += BumpAllocator::allocation_size<std::byte>(ctx,
-                ormbr_buffer_size<B, Scalar>(ctx,
-                                             a,
-                                             taup_dummy,
-                                             vh_out,
-                                             'P',
-                                             Side::Right,
-                                             Transpose::ConjTrans,
-                                             tuning::ormqr_block_size_for_n(static_cast<int32_t>(n))));
-        }
-
-        return bytes;
-    }
+    const int64_t m = a.rows();
+    const int64_t n = a.cols();
+    const int64_t k = std::min(m, n);
+    jobu = canonical_jobu(jobu, m, k);
+    jobvh = canonical_jobvh(jobvh, n, k);
+    return workspace_bytes([&](BumpAllocator& pool) {
+        if (m < n) return (void)gesvd_transposed_layout<B, Scalar>(ctx, pool, a, singular_values, jobu, jobvh, mode, where);
+        (void)gesvd_layout<B, Scalar>(ctx, pool, a, singular_values, u_out, vh_out, jobu, jobvh, mode);
+    });
 }
 
 template <Backend B, typename Scalar>
@@ -1386,20 +1303,11 @@ size_t gesvd_native_hermitian_buffer_size(Queue& ctx,
     if (hermitian_uplo != Uplo::Lower && hermitian_uplo != Uplo::Upper) {
         throw batchlas::invalid_argument(std::string(where) + ": invalid Hermitian triangle selector");
     }
-
-    const size_t n = static_cast<size_t>(a.rows());
-    const size_t batch = static_cast<size_t>(a.batch_size());
     const bool need_vecs = jobu == SvdVectors::All || jobvh == SvdVectors::All;
     const JobType jobz = need_vecs ? JobType::EigenVectors : JobType::NoEigenVectors;
-
-    size_t bytes = 0;
-    bytes += BumpAllocator::allocation_size<typename base_type<Scalar>::type>(ctx, n * batch);
-    bytes += BumpAllocator::allocation_size<int32_t>(ctx, n * batch);
-    bytes += BumpAllocator::allocation_size<std::byte>(ctx,
-        mode == GesvdNativeMode::CTA
-            ? syev_cta_buffer_size<B, Scalar>(ctx, a, jobz)
-            : syev_blocked_buffer_size<B, Scalar>(ctx, a, jobz, hermitian_uplo));
-    return bytes;
+    return workspace_bytes([&](BumpAllocator& pool) {
+        return gesvd_hermitian_layout<B, Scalar>(ctx, pool, a, jobz, mode, hermitian_uplo);
+    });
 }
 
 // v with the call's mask, when it is a wanted factor: an unwanted one is never read and may have any batch.
@@ -1431,6 +1339,32 @@ int gesvd_blocked_chunk(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
         static_cast<int64_t>(dev.get_property(DeviceProperty::GLOBAL_MEM_CACHE_SIZE)),
         static_cast<int64_t>(dev.get_property(DeviceProperty::MAX_COMPUTE_UNITS)),
         tuning::GESVD_BLOCKED_L2_CHUNK_PERCENT)), batch);
+}
+
+// gesvd_cta's refusals, shared by its four entries: a Hermitian A must be square, a general one
+// real (its normal-equations branch is real-only; complex general is the blocked family's).
+// Every message opens with the entry's own name; the run entries add `thin_hint`.
+// A genuinely thin request is refused. Were it let through, a thin tall U would still be solved
+// directly under BATCHLAS_GESVD_BIDIAG=normal (gesvd_direct_bidiag(thin_tall_u)), never by
+// patch_zero_left_vectors. can_run (src/ops/gesvd/gesvd.cc) refuses canonical Thin, so Auto
+// never gets here and a `cta` pin throws; this guards DIRECT callers.
+template <typename Scalar>
+void refuse_gesvd_cta_args(const MatrixView<Scalar, MatrixFormat::Dense>& a, SvdVectors jobu, SvdVectors jobvh,
+                           bool hermitian, const char* where, const char* thin_hint) {
+    if (hermitian) {
+        if (a.rows() != a.cols()) {
+            throw batchlas::invalid_argument(std::string(where) + ": Hermitian path requires square matrices");
+        }
+    } else if constexpr (detail::is_complex<Scalar>::value) {
+        throw batchlas::unsupported("gesvd_cta: complex general input");
+    }
+    if (std::max(a.rows(), a.cols()) > ops::gesvd::kGesvdCtaMaxDim) {
+        throw batchlas::invalid_argument(std::string(where) + ": currently supports max(m, n) <= 32");
+    }
+    const int64_t k = std::min<int64_t>(a.rows(), a.cols());
+    if (canonical_jobu(jobu, a.rows(), k) == SvdVectors::Thin || canonical_jobvh(jobvh, a.cols(), k) == SvdVectors::Thin) {
+        throw batchlas::invalid_argument(std::string(where) + ": thin singular vectors are not supported" + thin_hint);
+    }
 }
 
 }  // namespace
@@ -1563,25 +1497,7 @@ Event gesvd_cta(Queue& ctx,
                 const Span<std::byte>& ws,
                 Span<int32_t> info) {
     validate_gesvd_dims(a_in, singular_values, u_out, vh_out, jobu, jobvh, "gesvd_cta");
-    // Its normal-equations branch is real-only; complex general is the blocked family's.
-    if constexpr (detail::is_complex<Scalar>::value) throw batchlas::unsupported("gesvd_cta: complex general input");
-    if (std::max(a_in.rows(), a_in.cols()) > ops::gesvd::kGesvdCtaMaxDim) {
-        throw batchlas::invalid_argument("gesvd_cta: currently supports max(m, n) <= 32");
-    }
-    // A genuinely thin request is refused. Were it let through, a thin tall U
-    // would still be solved directly under BATCHLAS_GESVD_BIDIAG=normal
-    // (gesvd_direct_bidiag(thin_tall_u)), never by patch_zero_left_vectors.
-    // can_run (src/ops/gesvd/gesvd.cc) refuses canonical Thin, so Auto never
-    // gets here and a `cta` pin throws;
-    // this guards DIRECT callers.
-    {
-        const int64_t k = std::min<int64_t>(a_in.rows(), a_in.cols());
-        if (canonical_jobu(jobu, a_in.rows(), k) == SvdVectors::Thin ||
-            canonical_jobvh(jobvh, a_in.cols(), k) == SvdVectors::Thin) {
-            throw batchlas::invalid_argument(
-                "gesvd_cta: thin singular vectors are not supported (use gesvd_blocked or gesvdj_cta)");
-        }
-    }
+    refuse_gesvd_cta_args(a_in, jobu, jobvh, /*hermitian=*/false, "gesvd_cta", " (use gesvd_blocked or gesvdj_cta)");
     const auto mask = ::batchlas::detail::call_mask("gesvd_cta", a_in, u_out, vh_out);
     return gesvd_native_impl<B, Scalar>(ctx,
                                         with_call_mask(a_in, mask, true),
@@ -1608,26 +1524,7 @@ Event gesvd_cta(Queue& ctx,
                 const Span<std::byte>& ws,
                 Span<int32_t> info) {
     validate_gesvd_dims(a_in, singular_values, u_out, vh_out, jobu, jobvh, "gesvd_cta");
-    if (a_in.rows() != a_in.cols()) {
-        throw batchlas::invalid_argument("gesvd_cta: Hermitian path requires square matrices");
-    }
-    if (std::max(a_in.rows(), a_in.cols()) > ops::gesvd::kGesvdCtaMaxDim) {
-        throw batchlas::invalid_argument("gesvd_cta: currently supports max(m, n) <= 32");
-    }
-    // A genuinely thin request is refused. Were it let through, a thin tall U
-    // would still be solved directly under BATCHLAS_GESVD_BIDIAG=normal
-    // (gesvd_direct_bidiag(thin_tall_u)), never by patch_zero_left_vectors.
-    // can_run (src/ops/gesvd/gesvd.cc) refuses canonical Thin, so Auto never
-    // gets here and a `cta` pin throws;
-    // this guards DIRECT callers.
-    {
-        const int64_t k = std::min<int64_t>(a_in.rows(), a_in.cols());
-        if (canonical_jobu(jobu, a_in.rows(), k) == SvdVectors::Thin ||
-            canonical_jobvh(jobvh, a_in.cols(), k) == SvdVectors::Thin) {
-            throw batchlas::invalid_argument(
-                "gesvd_cta: thin singular vectors are not supported (use gesvd_blocked or gesvdj_cta)");
-        }
-    }
+    refuse_gesvd_cta_args(a_in, jobu, jobvh, /*hermitian=*/true, "gesvd_cta", " (use gesvd_blocked or gesvdj_cta)");
     const auto mask = ::batchlas::detail::call_mask("gesvd_cta", a_in, u_out, vh_out);
     return gesvd_native_hermitian_impl<B, Scalar>(ctx,
                                                   with_call_mask(a_in, mask, true),
@@ -1652,18 +1549,7 @@ size_t gesvd_cta_buffer_size(Queue& ctx,
                              SvdVectors jobu,
                              SvdVectors jobvh) {
     validate_gesvd_dims(a, singular_values, u_out, vh_out, jobu, jobvh, "gesvd_cta_buffer_size");
-    if constexpr (detail::is_complex<Scalar>::value) throw batchlas::unsupported("gesvd_cta: complex general input");
-    if (std::max(a.rows(), a.cols()) > ops::gesvd::kGesvdCtaMaxDim) {
-        throw batchlas::invalid_argument("gesvd_cta_buffer_size: currently supports max(m, n) <= 32");
-    }
-    {
-        const int64_t k = std::min<int64_t>(a.rows(), a.cols());
-        if (canonical_jobu(jobu, a.rows(), k) == SvdVectors::Thin ||
-            canonical_jobvh(jobvh, a.cols(), k) == SvdVectors::Thin) {
-            throw batchlas::invalid_argument(
-                "gesvd_cta_buffer_size: thin singular vectors are not supported");
-        }
-    }
+    refuse_gesvd_cta_args(a, jobu, jobvh, /*hermitian=*/false, "gesvd_cta_buffer_size", "");
     return gesvd_native_buffer_size<B, Scalar>(ctx,
                                                a,
                                                singular_values,
@@ -1685,20 +1571,7 @@ size_t gesvd_cta_buffer_size(Queue& ctx,
                              SvdVectors jobvh,
                              Uplo hermitian_uplo) {
     validate_gesvd_dims(a, singular_values, u_out, vh_out, jobu, jobvh, "gesvd_cta_buffer_size");
-    if (a.rows() != a.cols()) {
-        throw batchlas::invalid_argument("gesvd_cta_buffer_size: Hermitian path requires square matrices");
-    }
-    if (std::max(a.rows(), a.cols()) > ops::gesvd::kGesvdCtaMaxDim) {
-        throw batchlas::invalid_argument("gesvd_cta_buffer_size: currently supports max(m, n) <= 32");
-    }
-    {
-        const int64_t k = std::min<int64_t>(a.rows(), a.cols());
-        if (canonical_jobu(jobu, a.rows(), k) == SvdVectors::Thin ||
-            canonical_jobvh(jobvh, a.cols(), k) == SvdVectors::Thin) {
-            throw batchlas::invalid_argument(
-                "gesvd_cta_buffer_size: thin singular vectors are not supported");
-        }
-    }
+    refuse_gesvd_cta_args(a, jobu, jobvh, /*hermitian=*/true, "gesvd_cta_buffer_size", "");
     return gesvd_native_hermitian_buffer_size<B, Scalar>(ctx,
                                                          a,
                                                          singular_values,
