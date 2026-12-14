@@ -37,6 +37,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -357,6 +358,36 @@ protected:
             return false;
         }
     }
+
+    // §8.3 (R5): the pinned candidate in exactly gesvd_buffer_size bytes of a poisoned arena;
+    // nothing past it is written, and one byte less is refused before anything runs.
+    void exact_workspace(const C& c, Spec s, const std::string& note = "") {
+        if (std::holds_alternative<gs::Vendor>(c)) s.gap = s.ldpad = 0;
+        if (!expect_runs(c, s) || (std::holds_alternative<gs::Vendor>(c) && !vendor_envelope(s))) return;
+        const std::string what = name(c, s) + note;
+        auto p = make_svd<T>(s);
+        const Pin pin("gesvd", c);
+        const auto h = uplo_of(s.herm);
+        Queue& q = *this->ctx;
+        const std::size_t bytes = h ? gesvd_buffer_size<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h)
+                                    : gesvd_buffer_size<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv);
+        constexpr std::size_t kTail = 4096;
+        UnifiedVector<std::byte> arena(bytes + kTail, std::byte{0xA5});
+        const Span<std::byte> w(arena.data(), bytes);
+        if (bytes > 0) {
+            const Span<std::byte> short_w(arena.data(), bytes - 1);
+            EXPECT_THROW((h ? gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h, short_w)
+                            : gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, short_w)),
+                         batchlas::workspace_error)
+                << what;
+        }
+        if (h) (void)gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h, w, p.info.to_span());
+        else (void)gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, w, p.info.to_span());
+        q.wait();
+        for (std::size_t i = bytes; i < arena.size(); ++i)
+            ASSERT_EQ(arena[i], std::byte{0xA5}) << what << ": wrote past the workspace at +" << (i - bytes);
+        expect_solved(p, what);
+    }
 };
 
 TYPED_TEST_SUITE(GesvdCandidates, Types);
@@ -607,33 +638,169 @@ TYPED_TEST(GesvdCandidates, ExactWorkspaceInAPoisonedArena) {
     static constexpr Backend B = TestFixture::B;
     const Spec shapes[] = {{16, 16, 3, 'N'}, {16, 16, 3, 'L'}, {48, 20, 2, 'N', SvdVectors::Thin, SvdVectors::Thin}};
     for (const C& c : gs::candidates<T>())
-        for (Spec s : shapes) {
-            if (std::holds_alternative<gs::Vendor>(c)) s.gap = s.ldpad = 0;
-            if (!this->expect_runs(c, s) || (std::holds_alternative<gs::Vendor>(c) && !this->vendor_envelope(s)))
-                continue;
-            auto p = make_svd<T>(s);
-            const Pin pin("gesvd", c);
-            const auto h = uplo_of(s.herm);
-            Queue& q = *this->ctx;
-            const std::size_t bytes = h ? gesvd_buffer_size<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h)
-                                        : gesvd_buffer_size<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv);
-            constexpr std::size_t kTail = 4096;
-            UnifiedVector<std::byte> arena(bytes + kTail, std::byte{0xA5});
-            const Span<std::byte> w(arena.data(), bytes);
-            if (bytes > 0) {
-                const Span<std::byte> short_w(arena.data(), bytes - 1);
-                EXPECT_THROW((h ? gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h, short_w)
-                                : gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, short_w)),
-                             batchlas::workspace_error)
-                    << name(c, s);
+        for (const Spec& s : shapes) this->exact_workspace(c, s);
+}
+
+// The same for the arms the shapes above miss: m < n (the transposed solve and its nested size
+// query) and BATCHLAS_GESVD_BIDIAG=normal (tiny-value flags, the order-m left vectors, the
+// tridiagonal solver's workspace), on blocked (40 x 20) and on cta (24 x 12).
+TYPED_TEST(GesvdCandidates, ExactWorkspaceInAPoisonedArenaTransposedAndNormalEquations) {
+    using T = typename TestFixture::T;
+    static constexpr Backend B = TestFixture::B;
+    const Spec shapes[] = {{20, 40, 2, 'N'},
+                           {12, 24, 2, 'N'},
+                           {40, 20, 2, 'N'},
+                           {24, 12, 2, 'N'},
+                           {20, 40, 2, 'N', SvdVectors::None, SvdVectors::Thin},
+                           {12, 24, 2, 'N', SvdVectors::None, SvdVectors::None},
+                           {12, 24, 2, 'N', SvdVectors::All, SvdVectors::None}};
+    for (const char* bidiag : {static_cast<const char*>(nullptr), "normal"}) {
+        const ScopedEnvVar env("BATCHLAS_GESVD_BIDIAG", bidiag);
+        for (const C& c : gs::candidates<T>())
+            for (const Spec& s : shapes) this->exact_workspace(c, s, bidiag ? " bidiag=normal" : "");
+    }
+}
+
+// ---- workspace sizes pinned before the gesvd_blocked layout refactor (base 97483e40) ----
+// Every gesvd_blocked / gesvd_cta size query over a grid of shapes, jobs, both bidiagonal modes
+// and the Hermitian entries, in a fixed order. A size hangs on the device (base-address alignment,
+// cache, tuned block sizes), so a pin holds one device key; another device prints its sizes and
+// skips. The values are the base's own output, never recomputed from the code under test.
+struct SizePin {
+    std::string_view device, dtype;
+    std::vector<std::size_t> bytes;
+};
+const SizePin kSizePins[] = {
+    {"apple_m5_max", "float",
+     {
+         14848, 13312, 3584, 6144, 15872, 14336, 11776, 6144, 15872, 14336,
+         3584, 6144, 15872, 14336, 11776, 6144, 14848, 13312, 11776, 6144,
+         184832, 181248, 5120, 9216, 186368, 182784, 61440, 345600, 186368, 182784,
+         5120, 9216, 186368, 182784, 61440, 345600, 184832, 181248, 61440, 345600,
+         1499136, 1486336, 7168, 32256, 1511936, 1499136, 701952, 5103104, 1511936, 1499136,
+         7168, 32256, 1511936, 1499136, 701952, 5103104, 1499136, 1486336, 701952, 5103104,
+         3330048, 12800, 3409920, 1530880, 3409920, 12800, 3369984, 1530880, 3369984, 1530880,
+         608256, 649728, 642560, 623616, 634368, 619008, 684032, 667136, 664064, 638976,
+         196096, 243712, 219136, 200192, 239616, 8704, 4608, 10752, 7680, 10752,
+         7680, 9728, 6656, 9728, 6656, 56320, 6144, 59392, 11264, 59392,
+         11264, 57856, 9728, 57856, 9728, 690176, 6144, 715776, 56320, 715776,
+         56320, 702976, 43520, 702976, 43520, 1510912, 1640448, 1640448, 1550848, 1600512,
+         285696, 652800, 51712, 301056, 637440, 296448, 687104, 76288, 667136, 316416,
+         67584, 1168384, 43008, 71680, 1164288}},
+    {"apple_m5_max", "cfloat",
+     {
+         14848, 4096, 7680, 16896, 15872, 7680, 16896, 4096, 7680, 16384,
+         15872, 7680, 15360, 15872, 7680, 187904, 6656, 12800, 192000, 72192,
+         349184, 192000, 6656, 12800, 190976, 72192, 349184, 188928, 72192, 349184,
+         1514496, 12800, 73216, 1564672, 754176, 5144064, 1564672, 12800, 73216, 1552384,
+         754176, 5144064, 1526784, 754176, 5144064, 3357696, 22528, 3615744, 1679360, 3615744,
+         22528, 3486720, 1679360, 3486720, 1679360, 619520, 713216, 695808, 653824, 678912,
+         640000, 780800, 744448, 737280, 683520, 209920, 305152, 255488, 217088, 297984}},
+};
+
+template <Backend B, typename T>
+std::vector<std::pair<std::string, std::size_t>> size_grid(Queue& q) {
+    const std::pair<int, int> shapes[] = {{1, 1}, {8, 8}, {32, 32}, {64, 64}, {40, 20}, {20, 40}, {65, 8}};
+    const SvdVectors jobs[][2] = {{SvdVectors::None, SvdVectors::None}, {SvdVectors::All, SvdVectors::All},
+                                  {SvdVectors::Thin, SvdVectors::Thin}, {SvdVectors::None, SvdVectors::All},
+                                  {SvdVectors::All, SvdVectors::None}};
+    std::vector<std::pair<std::string, std::size_t>> out;
+    for (const char* bidiag : {static_cast<const char*>(nullptr), "normal"}) {
+        if (bidiag && kCx<T>) continue;  // complex always solves the bidiagonal directly
+        const ScopedEnvVar env("BATCHLAS_GESVD_BIDIAG", bidiag);
+        for (const auto& [m, n] : shapes)
+            for (const auto& j : jobs) {
+                Spec s{m, n, 3};
+                s.ju = j[0];
+                s.jv = j[1];
+                Svd<T> p(s);
+                const auto A = p.A();
+                const auto sv = p.sv.to_span();
+                const MVof<T> U = p.U.view(), Vh = p.Vh.view();
+                const int k = std::min(m, n);
+                const bool thin = canonical_jobu(s.ju, m, k) == SvdVectors::Thin || canonical_jobvh(s.jv, n, k) == SvdVectors::Thin;
+                const bool cta = std::max(m, n) <= ops::gesvd::kGesvdCtaMaxDim && !thin;
+                const std::string at = " " + label(s) + (bidiag ? " bidiag=normal" : "");
+                out.emplace_back("blocked" + at, gesvd_blocked_buffer_size<B, T>(q, A, sv, U, Vh, s.ju, s.jv));
+                if (cta && !kCx<T>) out.emplace_back("cta" + at, gesvd_cta_buffer_size<B, T>(q, A, sv, U, Vh, s.ju, s.jv));
+                if (bidiag || m != n) continue;  // the Hermitian path never reads BATCHLAS_GESVD_BIDIAG
+                out.emplace_back("blocked herm" + at,
+                                 gesvd_blocked_buffer_size<B, T>(q, A, sv, U, Vh, s.ju, s.jv, Uplo::Lower));
+                if (cta)
+                    out.emplace_back("cta herm" + at,
+                                     gesvd_cta_buffer_size<B, T>(q, A, sv, U, Vh, s.ju, s.jv, Uplo::Lower));
             }
-            if (h) (void)gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h, w, p.info.to_span());
-            else (void)gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, w, p.info.to_span());
-            q.wait();
-            for (std::size_t i = bytes; i < arena.size(); ++i)
-                ASSERT_EQ(arena[i], std::byte{0xA5}) << name(c, s) << ": wrote past the workspace at +" << (i - bytes);
-            expect_solved(p, name(c, s));
-        }
+    }
+    return out;
+}
+
+TYPED_TEST(GesvdCandidates, WorkspaceSizesMatchTheBasePins) {
+    using T = typename TestFixture::T;
+    const auto grid = size_grid<TestFixture::B, T>(*this->ctx);
+    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
+    const auto dtype = select::dtype_name<T>();
+    const SizePin* pin = nullptr;
+    for (const auto& sp : kSizePins)
+        if (sp.device == dev && sp.dtype == dtype && !sp.bytes.empty()) pin = &sp;
+    if (pin == nullptr) {
+        std::ostringstream os;
+        for (std::size_t i = 0; i < grid.size(); ++i) os << grid[i].second << (i % 10 == 9 ? ",\n" : ", ");
+        GTEST_SKIP() << "no size pin for " << dev << " " << dtype << "; this device's " << grid.size()
+                     << " sizes:\n" << os.str();
+    }
+    ASSERT_EQ(pin->bytes.size(), grid.size()) << "the grid changed; re-pin it on the base";
+    for (std::size_t i = 0; i < grid.size(); ++i) EXPECT_EQ(grid[i].second, pin->bytes[i]) << grid[i].first;
+}
+
+// The gesvd_cta entries refuse with their own exception type and message, pinned verbatim.
+TYPED_TEST(GesvdCandidates, CtaEntriesRefuseWithTheirOwnMessages) {
+    using T = typename TestFixture::T;
+    static constexpr Backend B = TestFixture::B;
+    Queue& q = *this->ctx;
+    const std::string complex_msg = "gesvd_cta: complex general input";
+    auto expect = [&](const Spec& s, bool herm, auto type_tag, const std::string& run_msg, const std::string& size_msg) {
+        using E = typename decltype(type_tag)::type;
+        Svd<T> p(s);
+        const auto A = p.A();
+        const auto sv = p.sv.to_span();
+        const MVof<T> U = p.U.view(), Vh = p.Vh.view();
+        auto check = [&](auto&& call, const std::string& want, const char* entry) {
+            try {
+                call();
+                ADD_FAILURE() << entry << " " << label(s) << ": no refusal";
+            } catch (const std::exception& e) {
+                EXPECT_TRUE(typeid(e) == typeid(E)) << entry << " " << label(s) << ": " << typeid(e).name();
+                EXPECT_EQ(std::string(e.what()), want) << entry << " " << label(s);
+            }
+        };
+        check([&] {
+            if (herm) (void)gesvd_cta<B, T>(q, A, sv, U, Vh, s.ju, s.jv, Uplo::Lower, Span<std::byte>{}, Span<int32_t>{});
+            else (void)gesvd_cta<B, T>(q, A, sv, U, Vh, s.ju, s.jv, Span<std::byte>{}, Span<int32_t>{});
+        }, run_msg, "gesvd_cta");
+        check([&] {
+            if (herm) (void)gesvd_cta_buffer_size<B, T>(q, A, sv, U, Vh, s.ju, s.jv, Uplo::Lower);
+            else (void)gesvd_cta_buffer_size<B, T>(q, A, sv, U, Vh, s.ju, s.jv);
+        }, size_msg, "gesvd_cta_buffer_size");
+    };
+    struct Unsupported { using type = batchlas::unsupported; };
+    struct Invalid { using type = batchlas::invalid_argument; };
+    const std::string dim = ": currently supports max(m, n) <= 32";
+    const std::string thin = ": thin singular vectors are not supported";
+    const std::string square = ": Hermitian path requires square matrices";
+    if constexpr (kCx<T>) {
+        expect(Spec{8, 8, 2}, false, Unsupported{}, complex_msg, complex_msg);
+        expect(Spec{33, 33, 2}, false, Unsupported{}, complex_msg, complex_msg);
+    } else {
+        expect(Spec{33, 33, 2}, false, Invalid{}, "gesvd_cta" + dim, "gesvd_cta_buffer_size" + dim);
+        expect(Spec{8, 33, 2}, false, Invalid{}, "gesvd_cta" + dim, "gesvd_cta_buffer_size" + dim);
+        expect(Spec{24, 12, 2, 'N', SvdVectors::Thin, SvdVectors::All}, false, Invalid{},
+               "gesvd_cta" + thin + " (use gesvd_blocked or gesvdj_cta)", "gesvd_cta_buffer_size" + thin);
+        expect(Spec{12, 24, 2, 'N', SvdVectors::All, SvdVectors::Thin}, false, Invalid{},
+               "gesvd_cta" + thin + " (use gesvd_blocked or gesvdj_cta)", "gesvd_cta_buffer_size" + thin);
+    }
+    expect(Spec{33, 33, 2}, true, Invalid{}, "gesvd_cta" + dim, "gesvd_cta_buffer_size" + dim);
+    expect(Spec{24, 12, 2}, true, Invalid{}, "gesvd_cta" + square, "gesvd_cta_buffer_size" + square);
+    expect(Spec{40, 20, 2}, true, Invalid{}, "gesvd_cta" + square, "gesvd_cta_buffer_size" + square);
 }
 
 // R6: a spelling that names nothing compiled throws instead of meaning Auto.
