@@ -473,6 +473,70 @@ Event trsm_vendor(Queue& ctx,
 
 namespace backend {
 
+// The names one netlib level-3 op refuses, validates and traces under.
+struct NetlibLevel3Op {
+    Op op;
+    const char* name;    // the op name its errors open with
+    const char* vendor;  // the refuse_batch_mask caller name
+    const char* task;    // the netlib.* host-task label
+};
+
+// The per-item cblas_?symm/?hemm loop. S/D/C/Z are the four precision slots of call_backend_nh.
+template <Backend B, typename T, typename S, typename D, typename C, typename Z>
+Event netlib_product(Queue& ctx, NetlibLevel3Op op, S s, D d, C c, Z z,
+                     const MatrixView<T, MatrixFormat::Dense>& A,
+                     const MatrixView<T, MatrixFormat::Dense>& Bmat,
+                     const MatrixView<T, MatrixFormat::Dense>& Cmat,
+                     T alpha, T beta, Side side, Uplo uplo) {
+    ::batchlas::detail::refuse_batch_mask<T>(op.op, op.vendor, B, A, Bmat, Cmat);
+    return ::batchlas::detail::submit_host_task<T>(ctx, op.task, [=, A_view = A, B_view = Bmat, C_view = Cmat] {
+        const auto [m, n, k] = backend::shape::validate_product<batchlas::internal_error>(op.name, A_view, B_view, C_view, side);
+        static_cast<void>(k);  // cblas takes A's order from side, not as an argument
+        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+            const auto A_i = A_view[batch], B_i = B_view[batch], C_i = C_view[batch];
+            call_backend_nh<T, BackendLibrary::CBLAS>(s, d, c, z, Layout::ColMajor, side, uplo, m, n, alpha,
+                A_i.data_ptr(), A_i.ld(), B_i.data_ptr(), B_i.ld(), beta, C_i.data_ptr(), C_i.ld());
+        }
+    });
+}
+
+// The per-item cblas_?syrk/?herk loop; Real is T for syrk and float_t<T> for herk.
+template <Backend B, typename T, typename Real, typename S, typename D, typename C, typename Z>
+Event netlib_rank_k(Queue& ctx, NetlibLevel3Op op, bool hermitian, S s, D d, C c, Z z,
+                    const MatrixView<T, MatrixFormat::Dense>& A,
+                    const MatrixView<T, MatrixFormat::Dense>& Cmat,
+                    Real alpha, Real beta, Uplo uplo, Transpose transA) {
+    ::batchlas::detail::refuse_batch_mask<T>(op.op, op.vendor, B, A, Cmat);
+    return ::batchlas::detail::submit_host_task<T>(ctx, op.task, [=, A_view = A, C_view = Cmat] {
+        const auto [n, k] = backend::shape::validate_rank_k<batchlas::internal_error>(op.name, A_view, C_view, transA, hermitian);
+        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+            const auto A_i = A_view[batch], C_i = C_view[batch];
+            call_backend_nh<T, BackendLibrary::CBLAS>(s, d, c, z, Layout::ColMajor, uplo, transA, n, k, alpha,
+                A_i.data_ptr(), A_i.ld(), beta, C_i.data_ptr(), C_i.ld());
+        }
+    });
+}
+
+// The per-item cblas_?syr2k/?her2k loop; Beta is T for syr2k and float_t<T> for her2k.
+template <Backend B, typename T, typename Beta, typename S, typename D, typename C, typename Z>
+Event netlib_rank_2k(Queue& ctx, NetlibLevel3Op op, bool hermitian, S s, D d, C c, Z z,
+                     const MatrixView<T, MatrixFormat::Dense>& A,
+                     const MatrixView<T, MatrixFormat::Dense>& Bmat,
+                     const MatrixView<T, MatrixFormat::Dense>& Cmat,
+                     T alpha, Beta beta, Uplo uplo, Transpose transA) {
+    ::batchlas::detail::refuse_batch_mask<T>(op.op, op.vendor, B, A, Bmat, Cmat);
+    return ::batchlas::detail::submit_host_task<T>(ctx, op.task, [=, A_view = A, B_view = Bmat, C_view = Cmat] {
+        const auto [n, k] = backend::shape::validate_rank_2k<batchlas::internal_error>(op.name, A_view, B_view, C_view, transA, hermitian);
+        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+            const auto A_i = A_view[batch], B_i = B_view[batch], C_i = C_view[batch];
+            call_backend_nh<T, BackendLibrary::CBLAS>(s, d, c, z, Layout::ColMajor, uplo, transA, n, k, alpha,
+                A_i.data_ptr(), A_i.ld(), B_i.data_ptr(), B_i.ld(), beta, C_i.data_ptr(), C_i.ld());
+        }
+    });
+}
+
+// The complex slots of symm/syrk/syr2k are the complex-symmetric routines. hemm/herk/her2k have
+// no real BLAS routine, so their real slots are nullptr; T is complex there, so they are never selected.
 template <Backend B, FloatingOrComplexScalar T>
 Event symm_vendor(Queue& ctx,
            const MatrixView<T, MatrixFormat::Dense>& A,
@@ -482,44 +546,9 @@ Event symm_vendor(Queue& ctx,
            T beta,
            Side side,
            Uplo uplo) {
-    ::batchlas::detail::refuse_batch_mask<T>(Op::symm, "symm_vendor", B, A, Bmat, Cmat);
-    auto A_view = A;
-    auto B_view = Bmat;
-    auto C_view = Cmat;
-    return ::batchlas::detail::submit_host_task<T>(ctx, "netlib.symm", [=] {
-        const auto [m, n, k] = backend::shape::validate_product<batchlas::internal_error>("symm", A_view, B_view, C_view, side);
-        static_cast<void>(k);  // cblas_?symm takes A's order from side, not as an argument
-
-        // The complex slots are the complex-symmetric ?symm (hemm is the Hermitian one).
-        auto launch_single = [&](const MatrixView<T, MatrixFormat::Dense>& A_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& B_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& C_i) {
-            call_backend_nh<T, BackendLibrary::CBLAS>(
-                cblas_ssymm, cblas_dsymm, cblas_csymm, cblas_zsymm,
-                Layout::ColMajor,
-                side,
-                uplo,
-                m,
-                n,
-                alpha,
-                A_i.data_ptr(),
-                A_i.ld(),
-                B_i.data_ptr(),
-                B_i.ld(),
-                beta,
-                C_i.data_ptr(),
-                C_i.ld());
-        };
-
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
-            launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
-    });
+    return netlib_product<B, T>(ctx, {Op::symm, "symm", "symm_vendor", "netlib.symm"},
+                                cblas_ssymm, cblas_dsymm, cblas_csymm, cblas_zsymm, A, Bmat, Cmat, alpha, beta, side, uplo);
 }
-
-}  // namespace backend
-
-namespace backend {
 
 template <Backend B, ComplexScalar T>
 Event hemm_vendor(Queue& ctx,
@@ -530,45 +559,9 @@ Event hemm_vendor(Queue& ctx,
            T beta,
            Side side,
            Uplo uplo) {
-    ::batchlas::detail::refuse_batch_mask<T>(Op::hemm, "hemm_vendor", B, A, Bmat, Cmat);
-    auto A_view = A;
-    auto B_view = Bmat;
-    auto C_view = Cmat;
-    return ::batchlas::detail::submit_host_task<T>(ctx, "netlib.hemm", [=] {
-        const auto [m, n, k] = backend::shape::validate_product<batchlas::internal_error>("hemm", A_view, B_view, C_view, side);
-        static_cast<void>(k);  // cblas_?hemm takes A's order from side, not as an argument
-
-        // The two real slots have no callee because BLAS has no real ?hemm;
-        // T is constrained to complex, so they are never selected.
-        auto launch_single = [&](const MatrixView<T, MatrixFormat::Dense>& A_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& B_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& C_i) {
-            call_backend_nh<T, BackendLibrary::CBLAS>(
-                nullptr, nullptr, cblas_chemm, cblas_zhemm,
-                Layout::ColMajor,
-                side,
-                uplo,
-                m,
-                n,
-                alpha,
-                A_i.data_ptr(),
-                A_i.ld(),
-                B_i.data_ptr(),
-                B_i.ld(),
-                beta,
-                C_i.data_ptr(),
-                C_i.ld());
-        };
-
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
-            launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
-    });
+    return netlib_product<B, T>(ctx, {Op::hemm, "hemm", "hemm_vendor", "netlib.hemm"},
+                                nullptr, nullptr, cblas_chemm, cblas_zhemm, A, Bmat, Cmat, alpha, beta, side, uplo);
 }
-
-}  // namespace backend
-
-namespace backend {
 
 template <Backend B, ComplexScalar T>
 Event herk_vendor(Queue& ctx,
@@ -578,41 +571,9 @@ Event herk_vendor(Queue& ctx,
            float_t<T> beta,
            Uplo uplo,
            Transpose transA) {
-    ::batchlas::detail::refuse_batch_mask<T>(Op::herk, "herk_vendor", B, A, Cmat);
-    auto A_view = A;
-    auto C_view = Cmat;
-    return ::batchlas::detail::submit_host_task<T>(ctx, "netlib.herk", [=] {
-        const auto [n, k] = backend::shape::validate_rank_k<batchlas::internal_error>("herk", A_view, C_view, transA, /*hermitian=*/true);
-
-        // The two real slots have no callee because BLAS has no real
-        // ?herk -- that is syrk; T is constrained to complex, so they are
-        // never selected.
-        auto launch_single = [&](const MatrixView<T, MatrixFormat::Dense>& A_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& C_i) {
-            call_backend_nh<T, BackendLibrary::CBLAS>(
-                nullptr, nullptr, cblas_cherk, cblas_zherk,
-                Layout::ColMajor,
-                uplo,
-                transA,
-                n,
-                k,
-                alpha,
-                A_i.data_ptr(),
-                A_i.ld(),
-                beta,
-                C_i.data_ptr(),
-                C_i.ld());
-        };
-
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
-            launch_single(A_view[batch], C_view[batch]);
-        }
-    });
+    return netlib_rank_k<B, T>(ctx, {Op::herk, "herk", "herk_vendor", "netlib.herk"}, /*hermitian=*/true,
+                               nullptr, nullptr, cblas_cherk, cblas_zherk, A, Cmat, alpha, beta, uplo, transA);
 }
-
-}  // namespace backend
-
-namespace backend {
 
 template <Backend B, ComplexScalar T>
 Event her2k_vendor(Queue& ctx,
@@ -623,42 +584,9 @@ Event her2k_vendor(Queue& ctx,
             float_t<T> beta,
             Uplo uplo,
             Transpose transA) {
-    ::batchlas::detail::refuse_batch_mask<T>(Op::her2k, "her2k_vendor", B, A, Bmat, Cmat);
-    auto A_view = A;
-    auto B_view = Bmat;
-    auto C_view = Cmat;
-    return ::batchlas::detail::submit_host_task<T>(ctx, "netlib.her2k", [=] {
-        const auto [n, k] = backend::shape::validate_rank_2k<batchlas::internal_error>("her2k", A_view, B_view, C_view, transA, /*hermitian=*/true);
-
-        auto launch_single = [&](const MatrixView<T, MatrixFormat::Dense>& A_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& B_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& C_i) {
-            call_backend_nh<T, BackendLibrary::CBLAS>(
-                nullptr, nullptr, cblas_cher2k, cblas_zher2k,
-                Layout::ColMajor,
-                uplo,
-                transA,
-                n,
-                k,
-                alpha,
-                A_i.data_ptr(),
-                A_i.ld(),
-                B_i.data_ptr(),
-                B_i.ld(),
-                beta,
-                C_i.data_ptr(),
-                C_i.ld());
-        };
-
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
-            launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
-    });
+    return netlib_rank_2k<B, T>(ctx, {Op::her2k, "her2k", "her2k_vendor", "netlib.her2k"}, /*hermitian=*/true,
+                                nullptr, nullptr, cblas_cher2k, cblas_zher2k, A, Bmat, Cmat, alpha, beta, uplo, transA);
 }
-
-}  // namespace backend
-
-namespace backend {
 
 template <Backend B, FloatingOrComplexScalar T>
 Event syrk_vendor(Queue& ctx,
@@ -668,39 +596,9 @@ Event syrk_vendor(Queue& ctx,
            T beta,
            Uplo uplo,
            Transpose transA) {
-    ::batchlas::detail::refuse_batch_mask<T>(Op::syrk, "syrk_vendor", B, A, Cmat);
-    auto A_view = A;
-    auto C_view = Cmat;
-    return ::batchlas::detail::submit_host_task<T>(ctx, "netlib.syrk", [=] {
-        const auto [n, k] = backend::shape::validate_rank_k<batchlas::internal_error>("syrk", A_view, C_view, transA, /*hermitian=*/false);
-
-        // The complex slots are the complex-symmetric ?syrk (herk is the Hermitian one).
-        auto launch_single = [&](const MatrixView<T, MatrixFormat::Dense>& A_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& C_i) {
-            call_backend_nh<T, BackendLibrary::CBLAS>(
-                cblas_ssyrk, cblas_dsyrk, cblas_csyrk, cblas_zsyrk,
-                Layout::ColMajor,
-                uplo,
-                transA,
-                n,
-                k,
-                alpha,
-                A_i.data_ptr(),
-                A_i.ld(),
-                beta,
-                C_i.data_ptr(),
-                C_i.ld());
-        };
-
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
-            launch_single(A_view[batch], C_view[batch]);
-        }
-    });
+    return netlib_rank_k<B, T>(ctx, {Op::syrk, "syrk", "syrk_vendor", "netlib.syrk"}, /*hermitian=*/false,
+                               cblas_ssyrk, cblas_dsyrk, cblas_csyrk, cblas_zsyrk, A, Cmat, alpha, beta, uplo, transA);
 }
-
-}  // namespace backend
-
-namespace backend {
 
 template <Backend B, FloatingOrComplexScalar T>
 Event syr2k_vendor(Queue& ctx,
@@ -711,38 +609,8 @@ Event syr2k_vendor(Queue& ctx,
             T beta,
             Uplo uplo,
             Transpose transA) {
-    ::batchlas::detail::refuse_batch_mask<T>(Op::syr2k, "syr2k_vendor", B, A, Bmat, Cmat);
-    auto A_view = A;
-    auto B_view = Bmat;
-    auto C_view = Cmat;
-    return ::batchlas::detail::submit_host_task<T>(ctx, "netlib.syr2k", [=] {
-        const auto [n, k] = backend::shape::validate_rank_2k<batchlas::internal_error>("syr2k", A_view, B_view, C_view, transA, /*hermitian=*/false);
-
-        // The complex slots are the complex-symmetric ?syr2k (her2k is the Hermitian one).
-        auto launch_single = [&](const MatrixView<T, MatrixFormat::Dense>& A_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& B_i,
-                                 const MatrixView<T, MatrixFormat::Dense>& C_i) {
-            call_backend_nh<T, BackendLibrary::CBLAS>(
-                cblas_ssyr2k, cblas_dsyr2k, cblas_csyr2k, cblas_zsyr2k,
-                Layout::ColMajor,
-                uplo,
-                transA,
-                n,
-                k,
-                alpha,
-                A_i.data_ptr(),
-                A_i.ld(),
-                B_i.data_ptr(),
-                B_i.ld(),
-                beta,
-                C_i.data_ptr(),
-                C_i.ld());
-        };
-
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
-            launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
-    });
+    return netlib_rank_2k<B, T>(ctx, {Op::syr2k, "syr2k", "syr2k_vendor", "netlib.syr2k"}, /*hermitian=*/false,
+                                cblas_ssyr2k, cblas_dsyr2k, cblas_csyr2k, cblas_zsyr2k, A, Bmat, Cmat, alpha, beta, uplo, transA);
 }
 
 }  // namespace backend
