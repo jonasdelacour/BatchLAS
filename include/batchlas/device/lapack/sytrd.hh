@@ -389,7 +389,9 @@ BATCHLAS_UNROLL_FULL
         halve(std::integral_constant<int, 1>{}, 4);
 BATCHLAS_UNROLL_FULL
         for (int bit = B; bit < SG; bit *= 2) tc[0] = Ar::add(tc[0], shuffle_xor(sub, tc[0], static_cast<std::uint32_t>(bit)));
-        const int c = c0 + (lane & 1) * 4 + (lane & 2) + (lane & 4) / 4;
+        // Lane l holds column c0 + bitreverse3(l), read from a nibble table: the bit-by-bit form
+        // became llvm.bitreverse.i3, an integer width the Metal emitter rejects.
+        const int c = c0 + static_cast<int>((0x73516240u >> (4 * (lane & 7))) & 7u);
         if (lane < B && c < m) t[c] = tc[0];
     }
     ex.barrier(Mem::Local);
