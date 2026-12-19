@@ -113,12 +113,14 @@ BATCHLAS_DEVICE_INLINE void laed2(const Ex& ex, std::int64_t n, const D& d, cons
     const T rho_abs = std::abs(rho_at());
     sync<Scope::Group>(ex, Mem::Global);
 
-    // xLAED2's pair test against the last kept pole pj: rotate when |gap c s| <= tol, both poles to
-    // their Rayleigh quotients. A gap test alone stalls laed4 on exactly repeated eigenvalues.
+    // xLAED2's pair test against the last kept pole pj: rotate when |gap c s| <= tol, both poles to their
+    // Rayleigh quotients. A gap test alone stalls laed4 on exactly repeated eigenvalues. The loop carries
+    // back = nj - pj (constant past a kept pole): AdaptiveCpp's CBS mis-splits a pj phi fed across barriers.
     // evidence: docs/perf/stedc.md#stedc-the-pair-deflation-test
-    int pj = -1;
-    for (int nj = 0; nj < nn; ++nj) {
+    int back = 1;
+    for (int nj = 0; nj < nn; ++nj, ++back) {
         if (rho_abs * absx(nj) <= tol) continue;  // deflates on |z| below
+        const int pj = nj - back;
         if (pj >= 0) {
             const auto [c, s, r] = lartg(z(nj), z(pj));
             const T dp = d_at(pj), dn = d_at(nj);
@@ -132,11 +134,10 @@ BATCHLAS_DEVICE_INLINE void laed2(const Ex& ex, std::int64_t n, const D& d, cons
                 }
                 const std::int32_t p0 = perm_local[pj], p1 = perm_local[nj];
                 if (p0 >= 0 && p0 < n && p1 >= 0 && p1 < n) rot(ex, Givens<T>{c, s}, Qb.col(p1), Qb.col(p0));
-                // The leader's z and d must be visible before the next pair reads them.
-                sync<Scope::Group>(ex, Mem::Global);
+                sync<Scope::Group>(ex, Mem::Global);  // the next pair reads the leader's z and d
             }
         }
-        pj = nj;
+        back = 0;
     }
 
     map(ex, absx, [=](T x) { return std::abs(x / v_norm); }, z);
