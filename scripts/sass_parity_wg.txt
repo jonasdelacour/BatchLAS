@@ -65,8 +65,7 @@
 128 ::Sb2stHhBackWaveKernel<.*, 4>$
 256 ::Sb2stHhBackWaveKernel<.*, 8>$
 512 ::Sb2stHhBackWaveKernel<.*, 16>$
-# src/ops/syev/sytrd/sytrd_sb2st_hh.cc unmqr_hb2st_tiled / streaming: sycl::range<1>(kSg) and (32)
-32  ::Sb2stHhBackTiledKernel<
+# src/ops/syev/sytrd/sytrd_sb2st_hh.cc unmqr_hb2st streaming: sycl::range<1>(32)
 32  ::Sb2stHhBackKernel<
 # src/ops/syev/sytrd/sytrd_sb2st.cc btrd lower: sycl::range<1>(kWorkGroupSize), kWorkGroupSize = 128
 128 ::BtrdLowerKernel<

@@ -160,8 +160,11 @@ the batch and the window lanes. Validated in `playground/sb2st_hh_sequential.py`
 \f$Z := Q_2 Z\f$ with \f$Q_2 = H_1 H_2 \cdots H_m\f$ in generation order. Reflectors act on rows, so columns of \f$Z\f$ are
 independent.
 
-- **Streaming:** one work-group per (batch item, column chunk) walks all reflectors; memory-bound.
-- **Resident tile:** keeps a \f$C\f$-column tile of \f$Z\f$ in local memory (the tile kernel).
+- **Streaming:** one work-group per (batch item, column chunk) walks all reflectors; memory-bound. It runs under
+  `BATCHLAS_SB2ST_BACK_WAVE=0`, when not even one column of \f$Z\f$ fits in local memory, and for a forced
+  (tile, subs) pair that is not instantiated.
+- **Resident tile** (removed 2026-12): one sub-group kept a \f$C\f$-column tile of \f$Z\f$ in local memory. The wave
+  kernel holds the same tile, and no default configuration reached the tiled one.
 - **Wave** (default): reflectors of one sweep act on disjoint rows and commute. `build_sb2st_hh_wave_offsets`
   recovers the runs, and \f$S\f$ sub-groups take them round-robin with one barrier per wave. At \f$n = 1024\f$,
   \f$k_d = 64\f$ the 8687 reflectors form **1022 waves** averaging 8.5 reflectors, an 8.5× shorter dependent chain. \f$Q_2\f$ became about 3× cheaper, which moved the two-stage \f$k_d\f$ optimum down
@@ -172,7 +175,10 @@ The eigenvector path applies \f$Z := Q_1 (Q_2 Z)\f$, about \f$4n^3\f$. Forming \
 
 ## sytrd: sb2st back-transform tile width
 
-For the single-sub-group tiled kernel, the tile width \f$C\f$ trades \f$V\f$ re-reads against footprint. \f$V\f$ is re-read once
+> **Note:** the single-sub-group tiled kernel measured here was removed in 2026-12. The numbers stay because they
+> show what a resident tile gains over streaming, which the wave kernel builds on.
+
+For that kernel, the tile width \f$C\f$ trades \f$V\f$ re-reads against footprint. \f$V\f$ is re-read once
 per column tile: at \f$C = 1\f$ that alone is about 292 GB at \f$n = 1024\f$, batch 128. The footprint is
 \f$n \cdot C \cdot \text{sizeof}(T)\f$. Back-transform alone, ms (undated; bold = best):
 
@@ -182,9 +188,9 @@ per column tile: at \f$C = 1\f$ that alone is about 292 GB at \f$n = 1024\f$, ba
 | n=512, b=512 | 107.6 | 184.6 | **107.0** | 109.7 | 174.2 |
 | n=1024, b=128 | 420.7 | 379.5 | **332.2** | 396.2 | 553.6 |
 
-\f$C = 16\f$ is slowest in every row. The optimum tracks a footprint of about 8 KB (`kTargetLocalBytes = 8192`),
-capped at 4 columns. `BATCHLAS_SB2ST_BACK_TILE` takes a raw value, where 0 selects the streaming kernel. It
-is not an abbreviation of `BATCHLAS_SB2ST_BACK_TILE_W`, which drives the wave kernel.
+\f$C = 16\f$ was slowest in every row. The optimum tracked a footprint of about 8 KB, capped at 4 columns.
+`BATCHLAS_SB2ST_BACK_TILE`, which set \f$C\f$, is no longer read. `BATCHLAS_SB2ST_BACK_TILE_W` drives the wave
+kernel.
 
 ## sytrd: sb2st back-transform sub-groups per work-group
 
@@ -225,12 +231,13 @@ budget heuristic. The local-memory clamp applies to all four.
 
 ## sytrd: the sb2st wave-knob spelling history
 
-`BATCHLAS_SB2ST_BACK_WAVE=0` selects the single-sub-group tiled kernel. Spellings are matched through the
-case-folded disable set `sb2st_wave_disabled`; any other value, including a typo, enables the wave path.
+`BATCHLAS_SB2ST_BACK_WAVE=0` selects the streaming kernel (until 2026-12, the tiled one). Spellings are
+matched through the case-folded disable set `sb2st_wave_disabled`; any other value, including a typo, enables
+the wave path.
 
 > **Warning:** do not route this knob through `env_falsy` or `env_int_or`. `env_falsy` matches only
 > {0, false, FALSE, off, OFF}, and `env_int_or` turns an unparseable value into 1. Either way `=False`,
-> `=Off` or `=no` silently enables the wave path, and a wave-versus-tiled A/B compares the wave kernel with itself.
+> `=Off` or `=no` silently enables the wave path, and a wave-versus-streaming A/B compares the wave kernel with itself.
 
 ## sytrd: the latrd lower panel on device LA, an accepted miss
 
