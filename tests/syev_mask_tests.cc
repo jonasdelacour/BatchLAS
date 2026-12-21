@@ -27,7 +27,6 @@
 #include <complex>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -252,7 +251,7 @@ TYPED_TEST(SyevMask, Sb2stLeavesInactiveItemsUntouched) {
         }
 }
 
-// sytrd_sb2st_hh's chase and unmqr_hb2st's three back-transform kernels (wave, tiled, plain).
+// sytrd_sb2st_hh's chase and unmqr_hb2st's two back-transform kernels (wave, streaming).
 TYPED_TEST(SyevMask, Sb2stHhAndItsBackTransformLeaveInactiveItemsUntouched) {
     using T = typename TestFixture::T;
     using R = typename TestFixture::R;
@@ -279,7 +278,6 @@ TYPED_TEST(SyevMask, Sb2stHhAndItsBackTransformLeaveInactiveItemsUntouched) {
         std::fill_n(V.data_ptr(), std::size_t(V.stride()) * batch, ts::poison<T>());
         d.poison(), e.poison(), tau.poison();
     };
-    std::optional<std::string> back;  // BATCHLAS_SB2ST_BACK_WAVE / _TILE per run
     c.call = [&](Span<const std::uint8_t> m, Span<std::byte> ws) {
         detail::sytrd_sb2st_hh<B, T>(q, AB.view().with_batch_mask(m), tri.view().with_batch_mask(m), d.view(m), e.view(m),
                                      V.view().with_batch_mask(m), tau.view(m), Uplo::Lower, kd, ws);
@@ -298,14 +296,8 @@ TYPED_TEST(SyevMask, Sb2stHhAndItsBackTransformLeaveInactiveItemsUntouched) {
         mc::check(q, c);
     }
     {
-        SCOPED_TRACE("tiled back-transform");
+        SCOPED_TRACE("streaming back-transform");
         const ScopedEnvVar wave("BATCHLAS_SB2ST_BACK_WAVE", "0");
-        mc::check(q, c);
-    }
-    {
-        SCOPED_TRACE("plain back-transform");
-        const ScopedEnvVar wave("BATCHLAS_SB2ST_BACK_WAVE", "0");
-        const ScopedEnvVar tile("BATCHLAS_SB2ST_BACK_TILE", "0");
         mc::check(q, c);
     }
 }

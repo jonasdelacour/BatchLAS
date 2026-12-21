@@ -28,7 +28,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
-#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -204,9 +203,6 @@ namespace {
 template <Backend B, typename Scalar>
 class Sb2stHhBackKernel;
 
-template <Backend B, typename Scalar, int C>
-class Sb2stHhBackTiledKernel;
-
 template <Backend B, typename Scalar, int C, int S>
 class Sb2stHhBackWaveKernel;
 
@@ -307,89 +303,6 @@ Event unmqr_hb2st_wave(Queue& ctx,
     return ctx.get_event();
 }
 
-// Resident-tile back-transform: one work-group loads a C-column tile of Z into local
-// memory once, applies every reflector in the exact generation-reverse order, and
-// writes it back once. Reordering into larft/larfb blocks is not possible here: the
-// row-sharing reflectors are never contiguous in the product.
-// evidence: docs/perf/sytrd.md#sytrd-the-q2-back-transform-design
-// Lane mapping: device::detail::StridedTeams<C> (xor masks C, 2C, ... < 32); Zs is
-// row-major with C columns, so consecutive lanes touch consecutive addresses.
-template <Backend B, typename Scalar, int C>
-Event unmqr_hb2st_tiled(Queue& ctx,
-                        const MatrixView<Scalar, MatrixFormat::Dense>& v_in,
-                        const VectorView<Scalar>& tau_in,
-                        const MatrixView<Scalar, MatrixFormat::Dense>& z_io,
-                        int32_t n,
-                        int32_t nrefl,
-                        const int32_t* starts_p,
-                        const int32_t* lens_p) {
-    constexpr int32_t kSg = 32;
-    static_assert(C >= 1 && C <= 32 && (kSg % C) == 0);
-
-    const int32_t batch = static_cast<int32_t>(z_io.batch_size());
-    const std::uint8_t* mask = batchlas::detail::mask_ptr(batchlas::detail::call_mask("unmqr_hb2st", v_in, tau_in, z_io));
-    const int32_t ncols = static_cast<int32_t>(z_io.cols());
-    const int32_t col_chunks = (ncols + C - 1) / C;
-    const int32_t num_wg = batch * col_chunks;
-
-    auto Vv = v_in.kernel_view();
-    auto Zv = z_io.kernel_view();
-
-    ctx->submit([&](sycl::handler& h) {
-        sycl::local_accessor<Scalar, 1> Zs(
-            sycl::range<1>(static_cast<size_t>(n) * static_cast<size_t>(C)), h);
-        auto TAUv = tau_in;
-
-        batchlas::impl::parallel_for<Sb2stHhBackTiledKernel<B, Scalar, C>>(h,
-            sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(num_wg) * kSg),
-                              sycl::range<1>(kSg)),
-            [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(32) {
-                const int32_t wg_id = static_cast<int32_t>(it.get_group().get_group_linear_id());
-
-                const int32_t b = wg_id / col_chunks;
-                const int32_t chunk = wg_id - b * col_chunks;
-                if (b >= batch || (mask != nullptr && mask[b] == 0)) return;  // I1
-
-                // One sub-group: ex for the tile load/store, cols for the column-per-team larf.
-                const device::WorkGroup<kSg> ex{it};
-                const device::detail::StridedTeams<C> cols{it};
-                const int32_t c0 = chunk * C;
-                auto Z = Zv.batch_item(b);
-                const auto V = Vv.batch_item(b);
-
-                Scalar* Zl = Zs.template get_multi_ptr<sycl::access::decorated::no>().get();
-
-                // Load the column tile once.
-                device::for_each_owned(ex, n * C, [&](int32_t idx) BATCHLAS_DEVICE_BODY {
-                    const int32_t r = idx / C;
-                    const int32_t c = idx - r * C;
-                    Zl[idx] = (c0 + c < ncols) ? Z(r, c0 + c) : Scalar(0);
-                });
-                device::sync(cols);
-
-                // Q = H_1 ... H_m, so Z := Q Z applies them in reverse order.
-                for (int32_t k = nrefl - 1; k >= 0; --k) {
-                    const Scalar tau = TAUv(k, b);
-                    if (tau == Scalar(0)) continue;
-                    const int32_t s = starts_p[k];
-                    const int32_t L = lens_p[k];
-                    device::larf<Side::Left, device::arith::Native, device::alg::ScaleV, device::alg::Lockstep>(
-                        cols, tau, device::assume_published(device::mat(V).col(k).head(L)),
-                        device::detail::win_of(device::StridedMat<Scalar, device::Ext<C>, device::Unit>{Zl, n, C}, s, 0, L, C));
-                    device::sync(cols);
-                }
-
-                device::for_each_owned(ex, n * C, [&](int32_t idx) BATCHLAS_DEVICE_BODY {
-                    const int32_t r = idx / C;
-                    const int32_t c = idx - r * C;
-                    if (c0 + c < ncols) Z(r, c0 + c) = Zl[idx];
-                });
-            });
-    });
-
-    return ctx.get_event();
-}
-
 namespace {
 
 // Per-scalar-type geometry for the wave-parallel back-transform, consulted in
@@ -452,12 +365,12 @@ Event unmqr_hb2st(Queue& ctx,
     const int32_t ncols = static_cast<int32_t>(z_io.cols());
     if (nrefl <= 0 || batch <= 0 || ncols <= 0 || n <= 0) return ctx.get_event();
 
-    // Preferred path: resident tile + wave-parallel reflectors. Set
-    // BATCHLAS_SB2ST_BACK_WAVE=0 to fall through to the single-sub-group tiled
-    // kernel below (kept for comparison and as the fallback when the tile does not
-    // fit). Parsed against a local case-folded disable set, NOT env_falsy/env_int_or,
-    // which read "=False"/"=Off"/"=no" as ON. Anything else, typos included,
-    // enables the wave path: fail-open on purpose.
+    // Preferred path: resident tile + wave-parallel reflectors. The streaming kernel
+    // below runs for BATCHLAS_SB2ST_BACK_WAVE=0, when not even one column of Z fits in
+    // local memory, and for a forced (tile, subs) pair that is not instantiated. The
+    // knob is parsed against a local case-folded disable set, NOT env_falsy/env_int_or,
+    // which read "=False"/"=Off"/"=no" as ON; anything else, typos included, enables
+    // the wave path: fail-open on purpose.
     // evidence: docs/perf/sytrd.md#sytrd-the-sb2st-wave-knob-spelling-history
     const bool want_wave =
         !sb2st_wave_disabled(batchlas::settings().selection.sb2st_back_wave.get());
@@ -502,8 +415,7 @@ Event unmqr_hb2st(Queue& ctx,
             // freed at return while the kernel is still running.
             const int32_t* wp = waves.data();
 
-            // C x S combinations are instantiated explicitly; anything else
-            // falls through to the tiled kernel.
+            // Instantiated C x S pairs; anything else falls through to the streaming kernel.
 #define BL_WAVE_CASE(CC, SS)                                              \
     if (tile == (CC) && subs == (SS))                                     \
         return unmqr_hb2st_wave<B, T, (CC), (SS)>(                        \
@@ -516,47 +428,7 @@ Event unmqr_hb2st(Queue& ctx,
         }
     }
 
-    // Prefer the resident-tile kernel: pick the widest column tile whose local
-    // footprint fits, so Z is loaded and stored once instead of once per
-    // reflector. Falls back to the streaming kernel below only if even a single
-    // column does not fit (very large n).
-    {
-        // Tile width C trades V re-reads (once per column tile) against local footprint
-        // n*C*sizeof(T), which costs occupancy in 32-thread work-groups. The optimum
-        // tracks a ~8 KB footprint, capped at 4 columns.
-        // evidence: docs/perf/sytrd.md#sytrd-sb2st-back-transform-tile-width
-        constexpr size_t kTargetLocalBytes = 8192;
-        constexpr int kMaxTile = 4;
-        const size_t lmem = impl::local_mem_bytes(ctx->get_device());
-        const size_t per_col = static_cast<size_t>(n) * sizeof(T);
-        int want = 1;
-        while (want < kMaxTile && per_col * static_cast<size_t>(want * 2) <= kTargetLocalBytes) {
-            want <<= 1;
-        }
-        // RAW value, and it must stay raw: 0 is MEANINGFUL (selects the streaming
-        // kernel), so this knob cannot use env_positive_int_or's "<= 0 means unset".
-        // Not an abbreviation of BATCHLAS_SB2ST_BACK_TILE_W: different kernel.
-        if (const char* ev = batchlas::settings().geometry.sb2st_back_tile.get()) {
-            const int f = std::atoi(ev);
-            if (f == 0) goto streaming;   // 0 selects the streaming kernel
-            if (f > 0) want = f;
-        }
-        int tile = 0;
-        for (int c = want; c >= 1; c >>= 1) {
-            if (per_col * static_cast<size_t>(c) <= lmem) { tile = c; break; }
-        }
-        switch (tile) {
-            case 32: return unmqr_hb2st_tiled<B, T, 32>(ctx, v_in, tau_in, z_io, n, nrefl, starts.data(), lens.data());
-            case 16: return unmqr_hb2st_tiled<B, T, 16>(ctx, v_in, tau_in, z_io, n, nrefl, starts.data(), lens.data());
-            case 8:  return unmqr_hb2st_tiled<B, T, 8>(ctx, v_in, tau_in, z_io, n, nrefl, starts.data(), lens.data());
-            case 4:  return unmqr_hb2st_tiled<B, T, 4>(ctx, v_in, tau_in, z_io, n, nrefl, starts.data(), lens.data());
-            case 2:  return unmqr_hb2st_tiled<B, T, 2>(ctx, v_in, tau_in, z_io, n, nrefl, starts.data(), lens.data());
-            case 1:  return unmqr_hb2st_tiled<B, T, 1>(ctx, v_in, tau_in, z_io, n, nrefl, starts.data(), lens.data());
-            default: break;
-        }
-    }
-
-streaming:
+    // Streaming: no resident tile, so it runs at any n and needs no local memory.
     const int32_t col_chunks = (ncols + kBackCols - 1) / kBackCols;
     const int32_t num_wg = batch * col_chunks;
 

@@ -127,7 +127,7 @@ when its constants are ported into the committed header by hand
 - `GEBRD_BLOCK_SIZE_*` is separate from `ORMQR_BLOCK_SIZE_*` because the gradients are opposite:
   flat for gebrd, 2.16x between 16 and 56 for ormqr.
 - Only the instantiated sb2st back-transform pairs exist: (`tile`, `subs`) \f$\in \{1, 2, 4, 8\} \times \{4, 8, 16\}\f$.
-  Any other pair silently falls through to the slower tiled kernel, so a grid must stay in that set.
+  Any other pair silently falls through to the slower streaming kernel, so a grid must stay in that set.
 
 ## tuning: where the per-op sweeps live
 

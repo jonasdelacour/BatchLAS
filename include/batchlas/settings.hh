@@ -189,7 +189,8 @@ struct SelectionSettings {
     EnvValue ortho_gram{};
 
     /// `BATCHLAS_SB2ST_BACK_WAVE`: the wave-parallel back-transform is on unless disabled with one
-    /// of `0`, `false`, `off`, `no`, `n`, `disable`, `disabled` (case-insensitive).
+    /// of `0`, `false`, `off`, `no`, `n`, `disable`, `disabled` (case-insensitive); disabled, the
+    /// streaming kernel runs.
     // Fails OPEN, with a disable set deliberately WIDER than env_falsy. Must stay raw: never
     // route it through env_falsy. evidence: docs/design/environment.md#environment-sb2st-back-wave-fails-open
     EnvValue sb2st_back_wave{};
@@ -269,16 +270,18 @@ struct GeometrySettings {
 
     /// `BATCHLAS_SB2ST_BACK_SUBS` (env_positive_int_or). 0 = the call site's default chain.
     /// @note Force together with sb2st_back_tile_w; only the (tile, subs) pairs in
-    ///       \f$\{1,2,4,8\} \times \{4,8,16\}\f$ are instantiated.
+    ///       \f$\{1,2,4,8\} \times \{4,8,16\}\f$ are instantiated; any other pair runs the
+    ///       streaming kernel.
     int sb2st_back_subs = 0;
 
     /// `BATCHLAS_SB2ST_BACK_TILE_W` (env_positive_int_or): column tile of the wave kernel.
     /// 0 = the tuned heuristic.
     int sb2st_back_tile_w = 0;
 
-    /// `BATCHLAS_SB2ST_BACK_TILE`: tile of the tiled back-transform kernel (a different kernel
-    /// from sb2st_back_tile_w). `0` selects the streaming kernel.
-    // RAW: env_positive_int_or would silently turn =0 (streaming kernel) into "unset".
+    /// @deprecated No effect: the tiled back-transform kernel it sized is removed, and
+    /// `BATCHLAS_SB2ST_BACK_TILE` is not read. SelectionSettings::sb2st_back_wave = `0` selects the
+    /// streaming kernel; sb2st_back_tile_w sizes the wave kernel.
+    // No [[deprecated]]: clang and gcc then warn in every implicit copy of Settings.
     EnvValue sb2st_back_tile{};
 
     /// `BATCHLAS_POTRF_NB`. 0 = unset; the default is type-dependent

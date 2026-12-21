@@ -143,9 +143,6 @@ void load_geometry(GeometrySettings& g) {
     set_if_present(g.sb2st_back_subs, "BATCHLAS_SB2ST_BACK_SUBS", positive_or(0));
     set_if_present(g.sb2st_back_tile_w, "BATCHLAS_SB2ST_BACK_TILE_W", positive_or(0));
 
-    // RAW: 0 selects the streaming kernel here, so "<= 0 means unset" is wrong.
-    set_if_present(g.sb2st_back_tile, "BATCHLAS_SB2ST_BACK_TILE");
-
     set_if_present(g.potrf_nb, "BATCHLAS_POTRF_NB", positive_or(0));
     set_if_present(g.potrf_w, "BATCHLAS_POTRF_W", positive_or(0));
 

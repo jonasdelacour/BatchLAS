@@ -162,7 +162,7 @@ gesvd \f$n = 128\f$, batch 1024 1.146×; everything else within 1%.
   worth 1.10×–1.12× at \f$n = 512\f$. It shadows `ORMQR_BLOCK_SIZE_*` on syev's hot path.
 - stedc threads-per-root 8, wg multiplier 8, set from syev: stedc's own winners cost syev 2.7% at \f$n = 256\f$.
 - `SB2ST_BACK_*` stay 0: the heuristic is within 0.6% of the tuned pair, and any pair outside tile {1,2,4,8} ×
-  subs {4,8,16} silently falls through to the slower tiled kernel.
+  subs {4,8,16} silently falls through to the slower streaming kernel.
 
 Tuning is float-only, so per-type corrections live at the consumer, where a retune cannot overwrite them.
 

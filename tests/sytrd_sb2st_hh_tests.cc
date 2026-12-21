@@ -18,6 +18,7 @@
 #include <batchlas/blas/enums.hh>
 #include <batchlas/blas/extensions.hh>
 #include <batchlas/blas/matrix.hh>
+#include <batchlas/util/env.hh>
 #include <batchlas/util/sycl-device-queue.hh>
 #include <batchlas/util/sycl-span.hh>
 
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <complex>
 #include <random>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -318,10 +320,18 @@ TYPED_TEST(Sb2stHhTest, BackTransformAppliesQ2) {
     auto& ctx = *this->ctx;
     const Real tol = std::is_same_v<Real, float> ? Real(2e-3) : Real(1e-10);
 
+    // The default wave kernel, the streaming kernel, and a forced wave geometry (3, 8) that is not
+    // instantiated: it must fall back to the streaming kernel, not skip the back-transform.
+    for (const std::string route : {"wave", "streaming", "uninstantiated"})
     for (int n : {16, 32, 48, 160}) {
         for (int kd : {2, 4, 8, 40, 64}) {
             if (kd >= n) continue;
             const int batch = 2;
+            SCOPED_TRACE(route);
+            const bool forced = route == "uninstantiated";
+            const ScopedEnvVar wave("BATCHLAS_SB2ST_BACK_WAVE", route == "streaming" ? "0" : nullptr);
+            const ScopedEnvVar tile("BATCHLAS_SB2ST_BACK_TILE_W", forced ? "3" : nullptr);
+            const ScopedEnvVar subs("BATCHLAS_SB2ST_BACK_SUBS", forced ? "8" : nullptr);
 
             std::vector<std::vector<T>> Adense;
             for (int b = 0; b < batch; ++b) {

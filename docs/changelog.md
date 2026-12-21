@@ -76,6 +76,10 @@ short hexadecimal ids are commits of the 1.0 release branch.
   [evidence](perf/stedc.md#stedc-syevd-after-the-sytrd-and-merge-rework)), and device `sytrd` in
   `tier::Blocked<NB>` 0.46-0.68x. Their last bits change, and so does their local workspace, which now
   grows with \f$n\f$ up to 16 KB (real) or 24 KB (complex).
+- `BATCHLAS_SB2ST_BACK_TILE` and `GeometrySettings::sb2st_back_tile` have no effect: the tiled Q2
+  back-transform kernel they sized, which no default reached, is removed. The field stays, deprecated;
+  `BATCHLAS_SB2ST_BACK_WAVE=0`, and a forced (tile, subs) pair that is not instantiated, now select
+  the streaming kernel.
 
 ### Fixed {#changelog-unreleased-fixed}
 

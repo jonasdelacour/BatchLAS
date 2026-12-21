@@ -60,8 +60,8 @@ Group `geometry`. A default that depends on \f$n\f$, type, argument or device st
 | `BATCHLAS_LATRD_GRID_GROUPS` | positive int (0 = auto) | Clamped by the residency cap. |
 | `BATCHLAS_LATRD_GRID_MIN_N` | positive int (768) | [evidence](../perf/syev.md#syev-latrd-grid-gate-confirmed-in-eigenvector-mode) |
 | `BATCHLAS_LATRD_GRID_WG` | `32`, `64`, `128`, `256` (computed) | Other values ignored silently. |
-| `BATCHLAS_SB2ST_BACK_SUBS`, `BATCHLAS_SB2ST_BACK_TILE_W` | positive int (call site) | Force together; instantiated: tile {1, 2, 4, 8}, subs {4, 8, 16}. |
-| `BATCHLAS_SB2ST_BACK_TILE` | int (call site) | `0` selects the streaming kernel. |
+| `BATCHLAS_SB2ST_BACK_SUBS`, `BATCHLAS_SB2ST_BACK_TILE_W` | positive int (call site) | Force together; instantiated: tile {1, 2, 4, 8}, subs {4, 8, 16}; any other pair runs the streaming kernel. |
+| `BATCHLAS_SB2ST_BACK_TILE` | not read | Deprecated, no effect: the tiled kernel it sized is removed. `BATCHLAS_SB2ST_BACK_WAVE=0` selects the streaming kernel. |
 | `BATCHLAS_POTRF_NB`, `BATCHLAS_POTRF_W` | int (type default) | nb 128/96/96/64, w 128/32/32/16 for s/d/c/z. |
 | `BATCHLAS_SYEV_TWO_STAGE_KD` | positive int (32) | \f$k_d\f$ clamped to \f$[1, n-1]\f$. |
 | `BATCHLAS_SY2SB_ORMQR_NB` | int or `off` (unset) | `off`/`0` disable; positive forced, clamped to \f$k_d\f$; bad, negative or \f$> 1024\f$ is unset. |
@@ -132,7 +132,7 @@ read: `BATCHLAS_<OP>_VARIANT`, `BATCHLAS_<OP>_PROVIDER`, `BATCHLAS_GEMM_SYCL_KER
 A knob whose default depends on \f$n\f$, type, argument or device stores a sentinel (0 or unset) and the
 call site applies the default, so a tuned curve is not pinned at one point; constant defaults live in
 the struct. Where 0 is meaningful the field bypasses `env_positive_int_or` (which maps 0 to unset):
-`SB2ST_BACK_TILE` is raw because 0 selects the streaming kernel.
+`SY2SB_ORMQR_NB` is raw because 0 means "never hint".
 
 ## Two variables for one quantity {#environment-two-variables-for-one-quantity}
 
@@ -143,8 +143,8 @@ an unmeasured geometry.
 ## sb2st back wave fails open {#environment-sb2st-back-wave-fails-open}
 
 `BATCHLAS_SB2ST_BACK_WAVE` is on unless set to one of `{0, false, off, no, n, disable, disabled}`,
-case-insensitive. Do not route it through `env_falsy`, which would turn the wave on for `False`,
-`Off` and `no`.
+case-insensitive; those select the streaming kernel. Do not route it through `env_falsy`, which
+would turn the wave on for `False`, `Off` and `no`.
 
 ## Parser defects, recorded not fixed {#environment-parser-defects-recorded-not-fixed}
 

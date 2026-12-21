@@ -217,7 +217,7 @@ inline constexpr int32_t GEBRD_BLOCK_SIZE_XLARGE = {gebrd["xlarge"]};
 // sb2st wave back-transform geometry. 0 = keep the shape-adaptive heuristic in
 // sytrd_sb2st_hh.cc, and ALL ship 0 on purpose: the heuristic already matches the tuned winner.
 // Only tile {{1,2,4,8}} x subs {{4,8,16}} are instantiated; any other pair silently falls through to
-// the slower tiled kernel. evidence: docs/perf/syev.md#syev-the-2026-08-07-constant-retune
+// the slower streaming kernel. evidence: docs/perf/syev.md#syev-the-2026-08-07-constant-retune
 inline constexpr int32_t SB2ST_BACK_TILE_TINY = {sb2st_tile["tiny"]};
 inline constexpr int32_t SB2ST_BACK_TILE_SMALL = {sb2st_tile["small"]};
 inline constexpr int32_t SB2ST_BACK_TILE_MEDIUM = {sb2st_tile["medium"]};
