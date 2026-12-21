@@ -221,6 +221,38 @@ std::vector<std::vector<int>> symbolic_iluk_pattern_single(const Span<int>& row_
     return rows_cols;
 }
 
+// The ILU(k) pattern before any numeric drop, shared across the batch.
+struct SymbolicPattern {
+    int n = 0;
+    int sym_nnz = 0;
+    std::vector<int> sym_ro;            // n + 1
+    std::vector<int> sym_ci;            // sym_nnz
+    std::vector<int> diag_abs;          // n, absolute slot of each row's diagonal
+    std::vector<int> original_row_nnz;  // n, row counts of A (drives the fill quota)
+};
+
+SymbolicPattern build_symbolic_pattern(const Span<int>& ro, const Span<int>& ci, int n, int level_k) {
+    const auto rows = symbolic_iluk_pattern_single(ro, ci, n, 0, 0, level_k);
+    SymbolicPattern s;
+    s.n = n;
+    s.sym_ro.assign(static_cast<std::size_t>(n) + 1, 0);
+    s.diag_abs.assign(static_cast<std::size_t>(n), 0);
+    s.original_row_nnz.assign(static_cast<std::size_t>(n), 0);
+    for (int i = 0; i < n; ++i) {
+        const auto& row = rows[static_cast<std::size_t>(i)];
+        const auto diag = std::find(row.begin(), row.end(), i);
+        if (diag == row.end()) {
+            throw batchlas::internal_error("iluk: symbolic phase produced a row without diagonal");
+        }
+        s.diag_abs[static_cast<std::size_t>(i)] = s.sym_nnz + static_cast<int>(diag - row.begin());
+        s.original_row_nnz[static_cast<std::size_t>(i)] = ro[i + 1] - ro[i];
+        s.sym_ci.insert(s.sym_ci.end(), row.begin(), row.end());
+        s.sym_nnz += static_cast<int>(row.size());
+        s.sym_ro[static_cast<std::size_t>(i + 1)] = s.sym_nnz;
+    }
+    return s;
+}
+
 template <Backend B, typename Scalar>
 struct ILUKApplyKernel;
 
@@ -282,20 +314,45 @@ bool iluk_prefer_device(int batch_size) {
     return batch_size >= 32;
 }
 
-// Everything ILU(k) computes on the host, in a storage-agnostic form. The
-// sparsity pattern (row_offsets/col_indices/diag_offsets) and both level
-// schedules are shared across the batch; only `values` varies per batch element.
-template <typename Scalar>
-struct HostFactor {
-    int n = 0;
-    int batch_size = 0;
+// The factor's compacted pattern and level schedules, shared across the batch.
+struct FactorPattern {
     int nnz = 0;
     std::vector<int> row_offsets;   // n + 1
     std::vector<int> col_indices;   // nnz
-    std::vector<Scalar> values;          // batch_size * nnz, batch b at offset b * nnz
-    std::vector<int> diag_offsets;  // n, index into a single batch element's values
+    std::vector<int> diag_offsets;  // n, offset of each diagonal within one batch element
+    std::vector<int> sym_slots;     // nnz, the symbolic slot each entry comes from
     LevelSchedule l;
     LevelSchedule u;
+};
+
+// Drops the symbolic slots whose `keep` flag is 0. The caller unions the flags over its active
+// items and sets every diagonal's.
+FactorPattern compact_pattern(const SymbolicPattern& sym, const int* keep) {
+    FactorPattern out;
+    out.row_offsets.assign(static_cast<std::size_t>(sym.n) + 1, 0);
+    out.diag_offsets.assign(static_cast<std::size_t>(sym.n), 0);
+    out.col_indices.resize(static_cast<std::size_t>(sym.sym_nnz));
+    out.sym_slots.resize(static_cast<std::size_t>(sym.sym_nnz));
+    for (int i = 0; i < sym.n; ++i) {
+        for (int p = sym.sym_ro[static_cast<std::size_t>(i)]; p < sym.sym_ro[static_cast<std::size_t>(i + 1)]; ++p) {
+            if (keep[p] == 0) continue;
+            if (p == sym.diag_abs[static_cast<std::size_t>(i)]) out.diag_offsets[static_cast<std::size_t>(i)] = out.nnz;
+            out.sym_slots[static_cast<std::size_t>(out.nnz)] = p;
+            out.col_indices[static_cast<std::size_t>(out.nnz++)] = sym.sym_ci[static_cast<std::size_t>(p)];
+        }
+        out.row_offsets[static_cast<std::size_t>(i + 1)] = out.nnz;
+    }
+    out.col_indices.resize(static_cast<std::size_t>(out.nnz));
+    out.sym_slots.resize(static_cast<std::size_t>(out.nnz));
+    out.l = build_level_schedule(out.row_offsets, out.col_indices, sym.n, /*lower=*/true);
+    out.u = build_level_schedule(out.row_offsets, out.col_indices, sym.n, /*lower=*/false);
+    return out;
+}
+
+// The host path's factor: batch b's values start at b * nnz.
+template <typename Scalar>
+struct HostFactor : FactorPattern {
+    std::vector<Scalar> values;
 };
 
 // `check_batch_sparsity` walks every batch element's pattern, which on unified
@@ -340,42 +397,16 @@ HostFactor<Scalar> compute_iluk(const MatrixView<Scalar, MatrixFormat::CSR>& A, 
 
     const auto ro = A.row_offsets();
     const auto ci = A.col_indices();
-    const auto symbolic_rows = symbolic_iluk_pattern_single(ro, ci, n, 0, 0, params.levels_of_fill);
 
     // Flat CSR-style arrays shared by the batch: never a heap allocation per row per item.
     // evidence: docs/perf/iluk.md#iluk-host-numeric-phase-cost-findings
-    std::vector<int> sym_ro(static_cast<std::size_t>(n) + 1, 0);
-    for (int i = 0; i < n; ++i) {
-        sym_ro[static_cast<std::size_t>(i + 1)] =
-            sym_ro[static_cast<std::size_t>(i)] + static_cast<int>(symbolic_rows[static_cast<std::size_t>(i)].size());
-    }
-    const int sym_nnz = sym_ro[static_cast<std::size_t>(n)];
-    std::vector<int> sym_ci(static_cast<std::size_t>(sym_nnz));
-    for (int i = 0; i < n; ++i) {
-        std::copy(symbolic_rows[static_cast<std::size_t>(i)].begin(), symbolic_rows[static_cast<std::size_t>(i)].end(),
-                  sym_ci.begin() + sym_ro[static_cast<std::size_t>(i)]);
-    }
-
-    // diag_local[i] is the diagonal's offset within row i of the symbolic pattern.
-    std::vector<int> diag_local(static_cast<std::size_t>(n), -1);
-    std::vector<int> original_row_nnz(static_cast<std::size_t>(n), 0);
-    for (int i = 0; i < n; ++i) {
-        original_row_nnz[static_cast<std::size_t>(i)] = ro[i + 1] - ro[i];
-        const int rs = sym_ro[static_cast<std::size_t>(i)];
-        const int re = sym_ro[static_cast<std::size_t>(i + 1)];
-        int pos = -1;
-        for (int p = rs; p < re; ++p) {
-            if (sym_ci[static_cast<std::size_t>(p)] == i) { pos = p - rs; break; }
-        }
-        if (pos < 0) {
-            throw batchlas::internal_error("iluk: symbolic phase produced a row without diagonal");
-        }
-        diag_local[static_cast<std::size_t>(i)] = pos;
-    }
+    const auto sym = build_symbolic_pattern(ro, ci, n, params.levels_of_fill);
+    const auto& sym_ro = sym.sym_ro;
+    const auto& sym_ci = sym.sym_ci;
 
     UnifiedVector<int32_t> factor_status(static_cast<std::size_t>(batch_size), 0);
 
-    const std::size_t stride = static_cast<std::size_t>(sym_nnz);
+    const std::size_t stride = static_cast<std::size_t>(sym.sym_nnz);
     std::vector<Scalar> sym_values(stride * static_cast<std::size_t>(batch_size), Scalar(0));
     std::vector<uint8_t> sym_keep(stride * static_cast<std::size_t>(batch_size), 1);
 
@@ -425,7 +456,7 @@ HostFactor<Scalar> compute_iluk(const MatrixView<Scalar, MatrixFormat::CSR>& A, 
                 const int pivot_nnz = sym_ro[static_cast<std::size_t>(j + 1)] - prs;
                 const Scalar* pivot_vals = values + prs;
                 const uint8_t* pivot_keep = keep + prs;
-                const int diag_j = diag_local[static_cast<std::size_t>(j)];
+                const int diag_j = sym.diag_abs[static_cast<std::size_t>(j)] - prs;
 
                 // Row j < i is already finalized: its diagonal was stabilized when row j
                 // was processed and the row has not changed since. Stabilization is
@@ -442,9 +473,9 @@ HostFactor<Scalar> compute_iluk(const MatrixView<Scalar, MatrixFormat::CSR>& A, 
                 }
             }
 
-            const int diag_i = diag_local[static_cast<std::size_t>(i)];
+            const int diag_i = sym.diag_abs[static_cast<std::size_t>(i)] - rs;
             apply_drop_and_fill_control(row_vals, keep + rs, row_nnz, diag_i,
-                                        original_row_nnz[static_cast<std::size_t>(i)], params, candidates);
+                                        sym.original_row_nnz[static_cast<std::size_t>(i)], params, candidates);
             const auto final_scale = row_scale(row_vals, keep + rs, row_nnz);
             row_vals[diag_i] = stabilize_pivot_or_mark(row_vals[diag_i], final_scale, params,
                                                        &factor_status[static_cast<std::size_t>(b)]);
@@ -469,60 +500,24 @@ HostFactor<Scalar> compute_iluk(const MatrixView<Scalar, MatrixFormat::CSR>& A, 
         }
     }
 
-    // Compaction: an entry survives if any batch element kept it, so the batch keeps
-    // sharing one pattern. compact_pos maps a symbolic slot to its compacted slot. An
-    // inactive item keeps nothing: the union is over the active items.
-    HostFactor<Scalar> out;
-    out.n = n;
-    out.batch_size = batch_size;
-    out.row_offsets.assign(static_cast<std::size_t>(n) + 1, 0);
-    std::vector<int> compact_pos(static_cast<std::size_t>(sym_nnz), -1);
-
-    for (int i = 0; i < n; ++i) {
-        const int rs = sym_ro[static_cast<std::size_t>(i)];
-        const int row_nnz = sym_ro[static_cast<std::size_t>(i + 1)] - rs;
-        int kept = 0;
-        for (int p = 0; p < row_nnz; ++p) {
-            bool keep_entry = (p == diag_local[static_cast<std::size_t>(i)]);
-            for (int b = 0; b < batch_size && !keep_entry; ++b) {
-                if (host_mask != nullptr && host_mask[b] == 0) continue;
-                if (sym_keep[static_cast<std::size_t>(b) * stride + static_cast<std::size_t>(rs + p)] != 0) keep_entry = true;
-            }
-            if (keep_entry) {
-                compact_pos[static_cast<std::size_t>(rs + p)] = kept++;
-                out.col_indices.push_back(sym_ci[static_cast<std::size_t>(rs + p)]);
-            }
-        }
-        out.row_offsets[static_cast<std::size_t>(i + 1)] = out.row_offsets[static_cast<std::size_t>(i)] + kept;
-    }
-    out.nnz = static_cast<int>(out.col_indices.size());
-
-    out.diag_offsets.assign(static_cast<std::size_t>(n), 0);
-    for (int i = 0; i < n; ++i) {
-        out.diag_offsets[static_cast<std::size_t>(i)] =
-            out.row_offsets[static_cast<std::size_t>(i)] +
-            compact_pos[static_cast<std::size_t>(sym_ro[static_cast<std::size_t>(i)] + diag_local[static_cast<std::size_t>(i)])];
-    }
-
-    out.values.assign(static_cast<std::size_t>(out.nnz) * static_cast<std::size_t>(batch_size), Scalar(0));
+    // An entry survives if any active item kept it, so the batch keeps sharing one pattern.
+    std::vector<int> keep(stride, 0);
+    for (const int d : sym.diag_abs) keep[static_cast<std::size_t>(d)] = 1;
     for (int b = 0; b < batch_size; ++b) {
-        const std::size_t src_base = static_cast<std::size_t>(b) * stride;
-        const std::size_t dst_base = static_cast<std::size_t>(b) * static_cast<std::size_t>(out.nnz);
-        for (int i = 0; i < n; ++i) {
-            const int rs = sym_ro[static_cast<std::size_t>(i)];
-            const int row_nnz = sym_ro[static_cast<std::size_t>(i + 1)] - rs;
-            for (int p = 0; p < row_nnz; ++p) {
-                const int new_pos = compact_pos[static_cast<std::size_t>(rs + p)];
-                if (new_pos < 0) continue;
-                if (sym_keep[src_base + static_cast<std::size_t>(rs + p)] == 0 && p != diag_local[static_cast<std::size_t>(i)]) continue;
-                out.values[dst_base + static_cast<std::size_t>(out.row_offsets[static_cast<std::size_t>(i)] + new_pos)] =
-                    sym_values[src_base + static_cast<std::size_t>(rs + p)];
-            }
-        }
+        if (host_mask != nullptr && host_mask[b] == 0) continue;
+        const uint8_t* item_keep = sym_keep.data() + static_cast<std::size_t>(b) * stride;
+        for (std::size_t p = 0; p < stride; ++p) keep[p] |= item_keep[p];
     }
 
-    out.l = build_level_schedule(out.row_offsets, out.col_indices, n, /*lower=*/true);
-    out.u = build_level_schedule(out.row_offsets, out.col_indices, n, /*lower=*/false);
+    HostFactor<Scalar> out{compact_pattern(sym, keep.data())};
+    const std::size_t nnz = out.sym_slots.size();
+    out.values.resize(nnz * static_cast<std::size_t>(batch_size));
+    for (int b = 0; b < batch_size; ++b) {
+        // An entry this item dropped but another kept was zeroed when it was dropped.
+        const Scalar* src = sym_values.data() + static_cast<std::size_t>(b) * stride;
+        Scalar* dst = out.values.data() + static_cast<std::size_t>(b) * nnz;
+        for (std::size_t q = 0; q < nnz; ++q) dst[q] = src[out.sym_slots[q]];
+    }
     return out;
 }
 
@@ -570,17 +565,11 @@ template <Backend B, typename Scalar> struct ILUKUnionKernel;
 template <Backend B, typename Scalar> struct ILUKGatherKernel;
 template <Backend B, typename Scalar> struct ILUKDiagCheckKernel;
 
-// Everything about an ILU(k) factorization that is fixed by A's sparsity pattern.
-// Building this costs the same as one batch element's structural walk no matter
+// The symbolic pattern plus the index lists the device kernels walk, all fixed by A's
+// sparsity. Building this costs the same as one batch element's structural walk no matter
 // how large the batch is.
-struct ILUKSymbolic {
-    int n = 0;
-    int sym_nnz = 0;
+struct ILUKSymbolic : SymbolicPattern {
     int a_nnz = 0;
-    std::vector<int> sym_ro;          // n + 1
-    std::vector<int> sym_ci;          // sym_nnz
-    std::vector<int> diag_abs;        // n, absolute slot of each row's diagonal
-    std::vector<int> original_row_nnz;// n, row counts of A (drives the fill quota)
     std::vector<int> a_to_sym;        // a_nnz, where each entry of A lands
     std::vector<int> is_diag;         // sym_nnz
 
@@ -600,43 +589,10 @@ struct ILUKSymbolic {
 };
 
 ILUKSymbolic build_iluk_symbolic(const Span<int>& ro, const Span<int>& ci, int n, int a_nnz, int level_k) {
-    ILUKSymbolic s;
-    s.n = n;
+    ILUKSymbolic s{build_symbolic_pattern(ro, ci, n, level_k)};
     s.a_nnz = a_nnz;
-    const auto rows = symbolic_iluk_pattern_single(ro, ci, n, 0, 0, level_k);
-
-    s.sym_ro.assign(static_cast<std::size_t>(n) + 1, 0);
-    for (int i = 0; i < n; ++i) {
-        s.sym_ro[static_cast<std::size_t>(i + 1)] =
-            s.sym_ro[static_cast<std::size_t>(i)] + static_cast<int>(rows[static_cast<std::size_t>(i)].size());
-    }
-    s.sym_nnz = s.sym_ro[static_cast<std::size_t>(n)];
-    s.sym_ci.resize(static_cast<std::size_t>(s.sym_nnz));
-    for (int i = 0; i < n; ++i) {
-        std::copy(rows[static_cast<std::size_t>(i)].begin(), rows[static_cast<std::size_t>(i)].end(),
-                  s.sym_ci.begin() + s.sym_ro[static_cast<std::size_t>(i)]);
-    }
-
-    s.diag_abs.assign(static_cast<std::size_t>(n), -1);
-    s.original_row_nnz.assign(static_cast<std::size_t>(n), 0);
     s.is_diag.assign(static_cast<std::size_t>(s.sym_nnz), 0);
-    std::vector<int> diag_local(static_cast<std::size_t>(n), -1);
-    for (int i = 0; i < n; ++i) {
-        s.original_row_nnz[static_cast<std::size_t>(i)] = ro[i + 1] - ro[i];
-        const int rs = s.sym_ro[static_cast<std::size_t>(i)];
-        const int re = s.sym_ro[static_cast<std::size_t>(i + 1)];
-        for (int p = rs; p < re; ++p) {
-            if (s.sym_ci[static_cast<std::size_t>(p)] == i) {
-                s.diag_abs[static_cast<std::size_t>(i)] = p;
-                diag_local[static_cast<std::size_t>(i)] = p - rs;
-                s.is_diag[static_cast<std::size_t>(p)] = 1;
-                break;
-            }
-        }
-        if (s.diag_abs[static_cast<std::size_t>(i)] < 0) {
-            throw batchlas::internal_error("iluk: symbolic phase produced a row without diagonal");
-        }
-    }
+    for (const int d : s.diag_abs) s.is_diag[static_cast<std::size_t>(d)] = 1;
 
     // Where each entry of A lands in the symbolic pattern.
     s.a_to_sym.assign(static_cast<std::size_t>(a_nnz), -1);
@@ -761,13 +717,7 @@ void check_batch_sparsity_on_device(Queue& ctx, const MatrixView<Scalar, MatrixF
 }
 
 template <typename Scalar>
-struct DeviceFactorOut {
-    int nnz = 0;
-    std::vector<int> row_offsets;    // n + 1, shared by the batch
-    std::vector<int> col_indices;    // nnz, shared by the batch
-    std::vector<int> diag_offsets;   // n, offset of each diagonal within one element
-    LevelSchedule l;
-    LevelSchedule u;
+struct DeviceFactorOut : FactorPattern {
     UnifiedVector<Scalar> work;           // sym_nnz * batch, laid out slot-major
     // The single integer buffer: symbolic index arrays followed by the compaction
     // scratch (keep-union flags, compact_to_sym, compacted column indices, row
@@ -920,39 +870,12 @@ DeviceFactorOut<Scalar> run_device_numeric(Queue& ctx,
     ctx.wait_and_throw();
 
     // Compaction is a scan over sym_nnz flags -- a figure fixed by the pattern, so
-    // this host pass does not grow with the batch.
-    int* c2s_w = packed.tail() + c2s_off;
-    int* ci_w = packed.tail() + ci_off;
-    int* ro_w = packed.tail() + ro_off;
-    int* do_w = packed.tail() + do_off;
-    out.row_offsets.assign(static_cast<std::size_t>(n) + 1, 0);
-    out.diag_offsets.assign(static_cast<std::size_t>(n), 0);
-    out.col_indices.reserve(static_cast<std::size_t>(sym_nnz));
-    int cursor = 0;
-    ro_w[0] = 0;
-    for (int i = 0; i < n; ++i) {
-        const int rs = sym.sym_ro[static_cast<std::size_t>(i)];
-        const int re = sym.sym_ro[static_cast<std::size_t>(i + 1)];
-        int kept = 0;
-        for (int p = rs; p < re; ++p) {
-            if (ku[p] == 0) continue;
-            if (p == sym.diag_abs[static_cast<std::size_t>(i)]) {
-                out.diag_offsets[static_cast<std::size_t>(i)] = out.row_offsets[static_cast<std::size_t>(i)] + kept;
-            }
-            c2s_w[cursor] = p;
-            ci_w[cursor] = sym.sym_ci[static_cast<std::size_t>(p)];
-            out.col_indices.push_back(sym.sym_ci[static_cast<std::size_t>(p)]);
-            ++cursor;
-            ++kept;
-        }
-        out.row_offsets[static_cast<std::size_t>(i + 1)] = out.row_offsets[static_cast<std::size_t>(i)] + kept;
-        ro_w[i + 1] = out.row_offsets[static_cast<std::size_t>(i + 1)];
-    }
-    out.nnz = cursor;
-    for (int i = 0; i < n; ++i) do_w[i] = out.diag_offsets[static_cast<std::size_t>(i)];
-
-    out.l = build_level_schedule(out.row_offsets, out.col_indices, n, /*lower=*/true);
-    out.u = build_level_schedule(out.row_offsets, out.col_indices, n, /*lower=*/false);
+    // this host pass does not grow with the batch. The kernels below read the USM copies.
+    static_cast<FactorPattern&>(out) = compact_pattern(sym, ku);
+    std::copy(out.sym_slots.begin(), out.sym_slots.end(), packed.tail() + c2s_off);
+    std::copy(out.col_indices.begin(), out.col_indices.end(), packed.tail() + ci_off);
+    std::copy(out.row_offsets.begin(), out.row_offsets.end(), packed.tail() + ro_off);
+    std::copy(out.diag_offsets.begin(), out.diag_offsets.end(), packed.tail() + do_off);
 
     // Whether every U diagonal can be shifted into usability, reduced on the device
     // so the host reads one flag rather than n * batch values.
@@ -1052,6 +975,31 @@ std::vector<uint8_t> host_path_mask(Queue& ctx, Span<const uint8_t> mask) {
     }
 }
 
+// An owning factor with its storage allocated and every field set except the values, the pattern,
+// the diagonal positions and u_diagonals_usable, which each path writes its own way.
+template <typename Scalar>
+ILUKPreconditioner<Scalar> make_preconditioner(const FactorPattern& pattern, int n, int batch_size,
+                                               const ILUKParams<Scalar>& params) {
+    ILUKPreconditioner<Scalar> result;
+    result.lu = Matrix<Scalar, MatrixFormat::CSR>(n, n, NonZeros{pattern.nnz}, batch_size);
+    result.diag_positions = UnifiedVector<int>(static_cast<std::size_t>(n) * static_cast<std::size_t>(batch_size));
+    result.n = n;
+    result.batch_size = batch_size;
+    result.levels_of_fill = params.levels_of_fill;
+    result.diagonal_shift = params.diagonal_shift;
+    result.drop_tolerance = params.drop_tolerance;
+    result.fill_factor = params.fill_factor;
+    result.diag_pivot_threshold = params.diag_pivot_threshold;
+    result.modified_ilu = params.modified_ilu;
+    result.l_rows = to_device(pattern.l.rows);
+    result.l_level_ptr = to_device(pattern.l.level_ptr);
+    result.l_levels = pattern.l.levels;
+    result.u_rows = to_device(pattern.u.rows);
+    result.u_level_ptr = to_device(pattern.u.level_ptr);
+    result.u_levels = pattern.u.levels;
+    return result;
+}
+
 }  // namespace
 
 namespace ops::iluk {
@@ -1130,23 +1078,7 @@ ILUKPreconditioner<Scalar> iluk_factorize(Queue& ctx,
 
     if (!on_device) {
         const auto host = compute_iluk(A, params, hm);
-        ILUKPreconditioner<Scalar> result;
-        result.lu = Matrix<Scalar, MatrixFormat::CSR>(n, n, NonZeros{host.nnz}, batch_size);
-        result.diag_positions = UnifiedVector<int>(static_cast<std::size_t>(n) * static_cast<std::size_t>(batch_size));
-        result.n = n;
-        result.batch_size = batch_size;
-        result.levels_of_fill = params.levels_of_fill;
-        result.diagonal_shift = params.diagonal_shift;
-        result.drop_tolerance = params.drop_tolerance;
-        result.fill_factor = params.fill_factor;
-        result.diag_pivot_threshold = params.diag_pivot_threshold;
-        result.modified_ilu = params.modified_ilu;
-        result.l_rows = to_device(host.l.rows);
-        result.l_level_ptr = to_device(host.l.level_ptr);
-        result.l_levels = host.l.levels;
-        result.u_rows = to_device(host.u.rows);
-        result.u_level_ptr = to_device(host.u.level_ptr);
-        result.u_levels = host.u.levels;
+        auto result = make_preconditioner(host, n, batch_size, params);
         auto host_view = result.lu.view();
         write_host_factor(host, n, batch_size, host_view.data(), host_view.col_indices(),
                           host_view.row_offsets(), result.diag_positions,
@@ -1159,26 +1091,7 @@ ILUKPreconditioner<Scalar> iluk_factorize(Queue& ctx,
 
     const auto sym = build_iluk_symbolic(A.row_offsets(), A.col_indices(), n, A.nnz(), params.levels_of_fill);
     auto dev = run_device_numeric<B, Scalar>(ctx, A, sym, params, detail::mask_ptr(mask));
-
-    ILUKPreconditioner<Scalar> result;
-    result.lu = Matrix<Scalar, MatrixFormat::CSR>(n, n, NonZeros{dev.nnz}, batch_size);
-    result.diag_positions = UnifiedVector<int>(static_cast<std::size_t>(n) * static_cast<std::size_t>(batch_size));
-    result.n = n;
-    result.batch_size = batch_size;
-    result.levels_of_fill = params.levels_of_fill;
-    result.diagonal_shift = params.diagonal_shift;
-    result.drop_tolerance = params.drop_tolerance;
-    result.fill_factor = params.fill_factor;
-    result.diag_pivot_threshold = params.diag_pivot_threshold;
-    result.modified_ilu = params.modified_ilu;
-
-    result.l_rows = to_device(dev.l.rows);
-    result.l_level_ptr = to_device(dev.l.level_ptr);
-    result.l_levels = dev.l.levels;
-    result.u_rows = to_device(dev.u.rows);
-    result.u_level_ptr = to_device(dev.u.level_ptr);
-    result.u_levels = dev.u.levels;
-
+    auto result = make_preconditioner(dev, n, batch_size, params);
     auto lu_view = result.lu.view();
     write_factor_to_storage<B, Scalar>(ctx, dev, n, batch_size, lu_view.data(), lu_view.col_indices(),
                                        lu_view.row_offsets(), result.diag_positions,
@@ -1242,9 +1155,10 @@ ILUKView<Scalar> iluk_factorize(Queue& ctx,
     } else {
         host = compute_iluk(A, params, hm);
     }
-    const int nnz = on_device ? dev_opt->nnz : host->nnz;
-    const LevelSchedule& sched_l = on_device ? dev_opt->l : host->l;
-    const LevelSchedule& sched_u = on_device ? dev_opt->u : host->u;
+    const FactorPattern& pattern = on_device ? static_cast<const FactorPattern&>(*dev_opt) : *host;
+    const int nnz = pattern.nnz;
+    const LevelSchedule& sched_l = pattern.l;
+    const LevelSchedule& sched_u = pattern.u;
 
     auto pool = BumpAllocator(workspace);
     auto values = pool.allocate<Scalar>(ctx, static_cast<size_t>(nnz) * static_cast<size_t>(batch_size));
