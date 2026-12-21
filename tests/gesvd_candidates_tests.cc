@@ -37,6 +37,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -357,6 +358,36 @@ protected:
             return false;
         }
     }
+
+    // §8.3 (R5): the pinned candidate in exactly gesvd_buffer_size bytes, `offset` bytes into a
+    // poisoned arena; nothing past it is written, and one byte less is refused before anything runs.
+    void exact_workspace(const C& c, Spec s, const std::string& note = "", std::size_t offset = 0) {
+        if (std::holds_alternative<gs::Vendor>(c)) s.gap = s.ldpad = 0;
+        if (!expect_runs(c, s) || (std::holds_alternative<gs::Vendor>(c) && !vendor_envelope(s))) return;
+        const std::string what = name(c, s) + note;
+        auto p = make_svd<T>(s);
+        const Pin pin("gesvd", c);
+        const auto h = uplo_of(s.herm);
+        Queue& q = *this->ctx;
+        const std::size_t bytes = h ? gesvd_buffer_size<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h)
+                                    : gesvd_buffer_size<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv);
+        constexpr std::size_t kTail = 4096;
+        UnifiedVector<std::byte> arena(offset + bytes + kTail, std::byte{0xA5});
+        const Span<std::byte> w(arena.data() + offset, bytes);
+        if (bytes > 0) {
+            const Span<std::byte> short_w(arena.data() + offset, bytes - 1);
+            EXPECT_THROW((h ? gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h, short_w)
+                            : gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, short_w)),
+                         batchlas::workspace_error)
+                << what;
+        }
+        if (h) (void)gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h, w, p.info.to_span());
+        else (void)gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, w, p.info.to_span());
+        q.wait();
+        for (std::size_t i = offset + bytes; i < arena.size(); ++i)
+            ASSERT_EQ(arena[i], std::byte{0xA5}) << what << ": wrote past the workspace at +" << (i - offset - bytes);
+        expect_solved(p, what);
+    }
 };
 
 TYPED_TEST_SUITE(GesvdCandidates, Types);
@@ -607,33 +638,89 @@ TYPED_TEST(GesvdCandidates, ExactWorkspaceInAPoisonedArena) {
     static constexpr Backend B = TestFixture::B;
     const Spec shapes[] = {{16, 16, 3, 'N'}, {16, 16, 3, 'L'}, {48, 20, 2, 'N', SvdVectors::Thin, SvdVectors::Thin}};
     for (const C& c : gs::candidates<T>())
-        for (Spec s : shapes) {
-            if (std::holds_alternative<gs::Vendor>(c)) s.gap = s.ldpad = 0;
-            if (!this->expect_runs(c, s) || (std::holds_alternative<gs::Vendor>(c) && !this->vendor_envelope(s)))
-                continue;
-            auto p = make_svd<T>(s);
-            const Pin pin("gesvd", c);
-            const auto h = uplo_of(s.herm);
-            Queue& q = *this->ctx;
-            const std::size_t bytes = h ? gesvd_buffer_size<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h)
-                                        : gesvd_buffer_size<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv);
-            constexpr std::size_t kTail = 4096;
-            UnifiedVector<std::byte> arena(bytes + kTail, std::byte{0xA5});
-            const Span<std::byte> w(arena.data(), bytes);
-            if (bytes > 0) {
-                const Span<std::byte> short_w(arena.data(), bytes - 1);
-                EXPECT_THROW((h ? gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h, short_w)
-                                : gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, short_w)),
-                             batchlas::workspace_error)
-                    << name(c, s);
+        for (const Spec& s : shapes) this->exact_workspace(c, s);
+}
+
+// The same for the arms the shapes above miss: m < n (the transposed solve and its nested size
+// query) and BATCHLAS_GESVD_BIDIAG=normal (tiny-value flags, the order-m left vectors, the
+// tridiagonal solver's workspace), on blocked (40 x 20) and on cta (24 x 12).
+TYPED_TEST(GesvdCandidates, ExactWorkspaceInAPoisonedArenaTransposedAndNormalEquations) {
+    using T = typename TestFixture::T;
+    static constexpr Backend B = TestFixture::B;
+    const Spec shapes[] = {{20, 40, 2, 'N'},
+                           {12, 24, 2, 'N'},
+                           {40, 20, 2, 'N'},
+                           {24, 12, 2, 'N'},
+                           {20, 40, 2, 'N', SvdVectors::None, SvdVectors::Thin},
+                           {12, 24, 2, 'N', SvdVectors::None, SvdVectors::None},
+                           {12, 24, 2, 'N', SvdVectors::All, SvdVectors::None}};
+    for (const char* bidiag : {static_cast<const char*>(nullptr), "normal"}) {
+        const ScopedEnvVar env("BATCHLAS_GESVD_BIDIAG", bidiag);
+        for (const C& c : gs::candidates<T>())
+            for (const Spec& s : shapes) this->exact_workspace(c, s, bidiag ? " bidiag=normal" : "");
+    }
+}
+
+// The returned size is enough at any base address, not only at the device's alignment: 64 bytes
+// past an allocation is aligned for no GPU here. Square, m < n and Hermitian, on blocked and cta.
+TYPED_TEST(GesvdCandidates, ExactWorkspaceAtAnUnalignedBase) {
+    using T = typename TestFixture::T;
+    const Spec shapes[] = {{16, 16, 3, 'N'}, {12, 24, 2, 'N'}, {20, 40, 2, 'N'}, {16, 16, 3, 'L'}};
+    for (const C& c : gs::candidates<T>()) {
+        if (!std::holds_alternative<gs::Blocked>(c) && !std::holds_alternative<gs::Cta>(c)) continue;
+        for (const Spec& s : shapes) this->exact_workspace(c, s, " base+64", 64);
+    }
+}
+
+// The gesvd_cta entries refuse with their own exception type and message, pinned verbatim.
+TYPED_TEST(GesvdCandidates, CtaEntriesRefuseWithTheirOwnMessages) {
+    using T = typename TestFixture::T;
+    static constexpr Backend B = TestFixture::B;
+    Queue& q = *this->ctx;
+    const std::string complex_msg = "gesvd_cta: complex general input";
+    auto expect = [&](const Spec& s, bool herm, auto type_tag, const std::string& run_msg, const std::string& size_msg) {
+        using E = typename decltype(type_tag)::type;
+        Svd<T> p(s);
+        const auto A = p.A();
+        const auto sv = p.sv.to_span();
+        const MVof<T> U = p.U.view(), Vh = p.Vh.view();
+        auto check = [&](auto&& call, const std::string& want, const char* entry) {
+            try {
+                call();
+                ADD_FAILURE() << entry << " " << label(s) << ": no refusal";
+            } catch (const std::exception& e) {
+                EXPECT_TRUE(typeid(e) == typeid(E)) << entry << " " << label(s) << ": " << typeid(e).name();
+                EXPECT_EQ(std::string(e.what()), want) << entry << " " << label(s);
             }
-            if (h) (void)gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, *h, w, p.info.to_span());
-            else (void)gesvd<B, T>(q, p.A(), p.sv.to_span(), p.U, p.Vh, s.ju, s.jv, w, p.info.to_span());
-            q.wait();
-            for (std::size_t i = bytes; i < arena.size(); ++i)
-                ASSERT_EQ(arena[i], std::byte{0xA5}) << name(c, s) << ": wrote past the workspace at +" << (i - bytes);
-            expect_solved(p, name(c, s));
-        }
+        };
+        check([&] {
+            if (herm) (void)gesvd_cta<B, T>(q, A, sv, U, Vh, s.ju, s.jv, Uplo::Lower, Span<std::byte>{}, Span<int32_t>{});
+            else (void)gesvd_cta<B, T>(q, A, sv, U, Vh, s.ju, s.jv, Span<std::byte>{}, Span<int32_t>{});
+        }, run_msg, "gesvd_cta");
+        check([&] {
+            if (herm) (void)gesvd_cta_buffer_size<B, T>(q, A, sv, U, Vh, s.ju, s.jv, Uplo::Lower);
+            else (void)gesvd_cta_buffer_size<B, T>(q, A, sv, U, Vh, s.ju, s.jv);
+        }, size_msg, "gesvd_cta_buffer_size");
+    };
+    struct Unsupported { using type = batchlas::unsupported; };
+    struct Invalid { using type = batchlas::invalid_argument; };
+    const std::string dim = ": currently supports max(m, n) <= 32";
+    const std::string thin = ": thin singular vectors are not supported";
+    const std::string square = ": Hermitian path requires square matrices";
+    if constexpr (kCx<T>) {
+        expect(Spec{8, 8, 2}, false, Unsupported{}, complex_msg, complex_msg);
+        expect(Spec{33, 33, 2}, false, Unsupported{}, complex_msg, complex_msg);
+    } else {
+        expect(Spec{33, 33, 2}, false, Invalid{}, "gesvd_cta" + dim, "gesvd_cta_buffer_size" + dim);
+        expect(Spec{8, 33, 2}, false, Invalid{}, "gesvd_cta" + dim, "gesvd_cta_buffer_size" + dim);
+        expect(Spec{24, 12, 2, 'N', SvdVectors::Thin, SvdVectors::All}, false, Invalid{},
+               "gesvd_cta" + thin + " (use gesvd_blocked or gesvdj_cta)", "gesvd_cta_buffer_size" + thin);
+        expect(Spec{12, 24, 2, 'N', SvdVectors::All, SvdVectors::Thin}, false, Invalid{},
+               "gesvd_cta" + thin + " (use gesvd_blocked or gesvdj_cta)", "gesvd_cta_buffer_size" + thin);
+    }
+    expect(Spec{33, 33, 2}, true, Invalid{}, "gesvd_cta" + dim, "gesvd_cta_buffer_size" + dim);
+    expect(Spec{24, 12, 2}, true, Invalid{}, "gesvd_cta" + square, "gesvd_cta_buffer_size" + square);
+    expect(Spec{40, 20, 2}, true, Invalid{}, "gesvd_cta" + square, "gesvd_cta_buffer_size" + square);
 }
 
 // R6: a spelling that names nothing compiled throws instead of meaning Auto.
