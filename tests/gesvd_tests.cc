@@ -1210,6 +1210,75 @@ TYPED_TEST(GesvdTest, CtaThinTallUnderNormalEquationsIsRefused) {
     }
 }
 
+// gesvd_blocked's and gesvdj_cta's shape checks, at their run and size entries: each refusal's
+// type and exact message, prefixed by the entry that raised it. Views sit in padded buffers
+// (ld != rows); s is exactly k * batch in the U/Vh cases, so its size check is straddled, and a
+// garbage U under jobu = None must reach the Vh check.
+TYPED_TEST(GesvdTest, ShapeChecksRefuseWithExactMessages) {
+    using Scalar = typename TestFixture::Scalar;
+    using Real = typename TestFixture::Real;
+    using View = MatrixView<Scalar, MatrixFormat::Dense>;
+    using Entry = std::function<void(const View&, Span<Real>, const View&, const View&, SvdVectors, SvdVectors)>;
+    constexpr Backend B = TestFixture::B;
+    const int m = 6, n = 4, k = 4, batch = 3;
+    Matrix<Scalar, MatrixFormat::Dense> Abig(m + 3, n, batch), Ubig(m + 2, m, batch), Vhbig(n + 1, n, batch);
+    const View A = Abig.view()({0, m}, {0, n});
+    const View U = Ubig.view()({0, m}, {0, k}), Vh = Vhbig.view()({0, k}, {0, n});
+    UnifiedVector<Real> s(static_cast<size_t>(k) * batch);
+    UnifiedVector<std::byte> ws(1);
+    Queue& q = *this->ctx;
+    const std::vector<std::pair<std::string, Entry>> entries = {
+        {"gesvd_blocked", [&](const View& a, Span<Real> sv, const View& u, const View& vh, SvdVectors ju,
+                              SvdVectors jv) { (void)gesvd_blocked<B, Scalar>(q, a, sv, u, vh, ju, jv, ws.to_span()); }},
+        {"gesvd_blocked_buffer_size",
+         [&](const View& a, Span<Real> sv, const View& u, const View& vh, SvdVectors ju, SvdVectors jv) {
+             (void)gesvd_blocked_buffer_size<B, Scalar>(q, a, sv, u, vh, ju, jv);
+         }},
+        {"gesvdj_cta", [&](const View& a, Span<Real> sv, const View& u, const View& vh, SvdVectors ju,
+                           SvdVectors jv) { (void)gesvdj_cta<B, Scalar>(q, a, sv, u, vh, ju, jv); }},
+        {"gesvdj_cta_buffer_size",
+         [&](const View& a, Span<Real> sv, const View& u, const View& vh, SvdVectors ju, SvdVectors jv) {
+             (void)gesvdj_cta_buffer_size<B, Scalar>(q, a, sv, u, vh, ju, jv);
+         }},
+    };
+    struct Case {
+        View a;
+        size_t s_len;
+        View u, vh;
+        SvdVectors ju, jv;
+        std::string msg;
+    };
+    const auto T = SvdVectors::Thin, All = SvdVectors::All, None = SvdVectors::None;
+    const size_t ks = static_cast<size_t>(k) * batch;
+    const std::string bad_dims = "invalid matrix dimensions or batch size";
+    const std::string u_m_by_k = "U must be (6 x 4) with matching batch size";
+    const std::string vh_k_by_n = "Vh must be (4 x 4) with matching batch size";
+    const std::vector<Case> cases = {
+        {View(A.data_ptr(), 0, n, A.ld(), A.stride(), batch), ks, U, Vh, T, T, bad_dims},
+        {View(A.data_ptr(), m, 0, A.ld(), A.stride(), batch), ks, U, Vh, T, T, bad_dims},
+        {View(A.data_ptr(), m, n, A.ld(), A.stride(), 0), ks, U, Vh, T, T, bad_dims},
+        {A, ks - 1, U, Vh, T, T, "singular_values span too small"},
+        {A, ks, U, Vh, All, T, "U must be (6 x 6) with matching batch size"},
+        {A, ks, Ubig.view()({0, m}, {0, m}), Vh, T, T, u_m_by_k},
+        {A, ks, Ubig.view()({0, m - 1}, {0, k}), Vh, T, T, u_m_by_k},
+        {A, ks, U.batch_range(0, batch - 1), Vh, T, T, u_m_by_k},
+        {A, ks, Ubig.view()({0, 2}, {0, 2}), Vhbig.view()({0, k - 1}, {0, n}), None, All, vh_k_by_n},
+        {A, ks, U, Vhbig.view()({0, k}, {0, n - 1}), T, T, vh_k_by_n},
+        {A, ks, U, Vh.batch_range(1, batch - 1), T, T, vh_k_by_n},
+    };
+    for (const auto& [where, call] : entries) {
+        for (size_t i = 0; i < cases.size(); ++i) {
+            const Case& c = cases[i];
+            try {
+                call(c.a, s.to_span().subspan(0, c.s_len), c.u, c.vh, c.ju, c.jv);
+                ADD_FAILURE() << where << " case " << i << ": no throw, expected " << c.msg;
+            } catch (const batchlas::invalid_argument& e) {
+                EXPECT_EQ(std::string(e.what()), where + ": " + c.msg) << "case " << i;
+            }
+        }
+    }
+}
+
 // The only test of the direct-bidiag forcing rule. Without it, a thin tall U
 // under BATCHLAS_GESVD_BIDIAG=normal reaches patch_zero_left_vectors, which
 // writes m columns into a U that has only k.

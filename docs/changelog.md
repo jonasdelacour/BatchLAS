@@ -106,6 +106,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
 - `device::stedc`'s leaves use the lockstep `steqr` solver. In a very large consumer kernel the
   nested one exhausted the convergence barriers and triggered a ptxas 12 miscompile
   ([evidence](perf/steqr.md#the-sub-group-wide-form-steqr_cta_solve_lockstep)).
+- `gesvd_buffer_size` (blocked and cta families) under-reported the workspace by up to one alignment
+  quantum, two for \f$m < n\f$: a buffer of exactly that size threw `workspace_error` unless its base was
+  aligned. The returned sizes grow by that much.
 
 ## [1.0.0] - 2026-11-22 {#changelog-1-0-0}
 
