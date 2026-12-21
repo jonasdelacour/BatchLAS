@@ -1023,6 +1023,33 @@ TEST_F(ILUKTests, HostAndDeviceFactorizationsAgree) {
     }
 }
 
+// The owning factor echoes the parameters it was built with, whichever path built it. Every value
+// differs from the ILUKPreconditioner default, so a field left unset fails.
+TEST_F(ILUKTests, OwningFactorRecordsItsParametersOnBothPaths) {
+    constexpr int m = 5, batch = 3;
+    auto csr = make_laplacian_2d(m, batch);
+    ILUKParams<float> params;
+    params.levels_of_fill = 2;
+    params.diagonal_shift = 0.03125f;
+    params.drop_tolerance = 0.0625f;
+    params.fill_factor = 3.0f;
+    params.diag_pivot_threshold = 0.25f;
+    params.modified_ilu = false;
+    for (const char* mode : {"0", "1"}) {
+        SCOPED_TRACE(std::string("BATCHLAS_ILUK_DEVICE=") + mode);
+        ScopedEnvVar pin("BATCHLAS_ILUK_DEVICE", mode);
+        const auto M = iluk_factorize(*ctx, csr.view(), params);
+        EXPECT_EQ(M.n, m * m);
+        EXPECT_EQ(M.batch_size, batch);
+        EXPECT_EQ(M.levels_of_fill, params.levels_of_fill);
+        EXPECT_EQ(M.diagonal_shift, params.diagonal_shift);
+        EXPECT_EQ(M.drop_tolerance, params.drop_tolerance);
+        EXPECT_EQ(M.fill_factor, params.fill_factor);
+        EXPECT_EQ(M.diag_pivot_threshold, params.diag_pivot_threshold);
+        EXPECT_EQ(M.modified_ilu, params.modified_ilu);
+    }
+}
+
 // Dense counterpart of make_laplacian_2d, for timing a full eigendecomposition
 // of the same operator that syevx is handed in CSR form.
 Matrix<float, MatrixFormat::Dense> make_laplacian_2d_dense(int m, int batch) {
