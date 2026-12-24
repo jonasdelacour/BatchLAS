@@ -336,17 +336,21 @@ template <bool Sorted = true, class Ex, class D, class E, class W, class Real>
 BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W& w, const l3::Global<Real>& Z, const Ptrs<Real>& Wp,
                                std::int32_t max_iter) {
     const int n = d.size(), levels = dc_levels(n), leaves = 1 << levels;
-    Real amax = Real(0);
+    // max |d|, |e| on the magnitude bits: a subnormal entry counts where the arithmetic flushes it.
+    using U = detail::fp_bits_t<Real>;
+    U amax = 0;
     for_each_owned(ex, n, [&](int i) {
-        amax = sycl::fmax(amax, sycl::fabs(Real(d(i))));
-        if (i + 1 < n) amax = sycl::fmax(amax, sycl::fabs(Real(e(i))));
+        amax = sycl::max(amax, abs_bits(Real(d(i))));
+        if (i + 1 < n) amax = sycl::max(amax, abs_bits(Real(e(i))));
     });
-    amax = allreduce(ex, amax, sycl::maximum<Real>());
-    const int ex2 = amax > Real(0) && sycl::isfinite(amax) ? static_cast<int>(sycl::ilogb(amax)) : 0;
+    amax = allreduce(ex, amax, sycl::maximum<U>());
+    const bool finite = amax != U(0) && amax < abs_bits(std::numeric_limits<Real>::infinity());
+    const int ex2 = finite ? static_cast<int>(sycl::ilogb(sycl::bit_cast<Real>(amax))) : 0;
     // Scaling back into the subnormal range makes new ties, which a later sort would order by column.
     const bool sort = Sorted || ex2 < std::numeric_limits<Real>::min_exponent / 2;
     // ldexp on each entry, not a product with 2^-ex2: that factor overflows for a subnormal amax.
-    const auto scaled = [&](Real x) { return sycl::ldexp(x, -ex2); };
+    // On the bits: Metal's fp32 ldexp flushes a subnormal entry to zero.
+    const auto scaled = [&](Real x) { return ldexp_bits(x, -ex2); };
 
     // The leaf table: leaf j's offset by halving from the root (left floor(s / 2)).
     for_each_owned(ex, leaves + 1, [&](int j) {
@@ -402,7 +406,7 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
         for_each_owned(ex, n, [&](int i) { Wp.ds[i] = Wp.d_b[i]; });
         sync(ex, Mem::Global);
     }
-    for_each_owned(ex, n, [&](int i) { w(i) = sycl::ldexp(Wp.ds[i], ex2); });
+    for_each_owned(ex, n, [&](int i) { w(i) = ldexp_bits(Wp.ds[i], ex2); });
     return allreduce(ex, bad, sycl::maximum<int>()) > 0 ? 1 : 0;
 }
 

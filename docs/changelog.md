@@ -40,6 +40,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
   asserts the 16-byte alignment. The device API guide's new
   [Your own kernel and arena](guide/device-api.md#device-guide-own-kernel) section and
   `examples/device/potrf_own_kernel.cc` show the recipe and how to choose a tier for a run-time n.
+- `device::ldexp_bits(x, e)` and `device::abs_bits(x)` (`<batchlas/device/scalar.hh>`): \f$x
+  \cdot 2^e\f$ and a magnitude ordering computed on the IEEE bits, exact for subnormal values on a
+  backend whose arithmetic flushes them (Metal fp32).
 - `device::syevd<J, UL, tier::Blocked<32>>` (`<batchlas/device/lapack/syevd.hh>`): xSYEVD /
   xHEEVD in one work-group, `syev`'s `sytrd` and `ormqr` around the in-group `stedc`. Its global
   workspace is about \f$3n^2\f$ elements per matrix (`syev` Blocked: about \f$1.2n^2\f$). Without
@@ -90,8 +93,12 @@ short hexadecimal ids are commits of the 1.0 release branch.
   Wilkinson matrix at \f$n = 511, 512\f$. `laed2` now uses xLAED2's deflation test, \f$|t c s| \le
   \mathrm{tol}\f$ against the last kept pole, in place of a gap test on adjacent poles
   ([evidence](perf/stedc.md#stedc-the-pair-deflation-test)).
-- `device::stedc` scaled a tridiagonal whose largest entry is subnormal by an infinite factor;
-  each entry is now scaled with `ldexp`.
+- `device::stedc` scaled a tridiagonal whose largest entry is subnormal by an infinite factor.
+  Each entry is now scaled by a power of two on its IEEE bits (`device::ldexp_bits`), exactly,
+  also on Metal, whose fp32 arithmetic flushes subnormals to zero.
+- Device `syev` and `syevd` in `tier::Blocked<NB>` first scale a matrix whose largest entry is
+  below \f$\sqrt{\mathrm{safmin}}\f$ by a power of two, as xSYEVD does. On Metal such a matrix
+  returned zero eigenvalues.
 - `device::stedc` called the host `VectorView` accessors, whose debug asserts left
   `__assert_fail` unresolved when an AdaptiveCpp CUDA consumer built without `NDEBUG`.
 - `device::stedc` ranked NaN poles with collisions, so on a non-finite matrix its merges read
