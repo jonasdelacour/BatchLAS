@@ -259,8 +259,8 @@ Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](
 - **`cmake --install` never removes files.** A leftover `blas/`, `util/` or `internal/` in
   `<prefix>/include` shadows current headers; under a shared prefix those names may belong to
   another package.
-- **The SONAME is the major version.** 1.x libraries are `.so.1` (`.1.dylib`) and
-  `find_package(BatchLAS 1.0)` accepts any 1.x; what the number promises is in
+- **The SONAME is the major version.** 2.x libraries are `.so.2` (`.2.dylib`) and
+  `find_package(BatchLAS 2.0)` accepts any 2.x; what the number promises is in
   [versioning and compatibility](../cpp-api.md#versioning-and-compatibility). Link
   `BatchLAS::batchlas`; `find_package(BatchLAS CONFIG REQUIRED COMPONENTS ...)` is not supported.
 

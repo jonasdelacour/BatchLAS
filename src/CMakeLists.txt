@@ -250,10 +250,10 @@ function(batchlas_configure_component target)
     # libbatchlas_*.so whose DT_SONAME was the same bare name, so two versions
     # could not coexist in one prefix, no distribution could package it, and an
     # ABI break was indistinguishable from a rebuild. VERSION gives the real
-    # file (libbatchlas_core.so.1.0.0), SOVERSION the DT_SONAME and the runtime
-    # symlink (.so.1), and CMake adds the .so devel symlink itself.
+    # file (libbatchlas_core.so.2.0.0), SOVERSION the DT_SONAME and the runtime
+    # symlink (.so.2), and CMake adds the .so devel symlink itself.
     #
-    # SOVERSION is the major: an ABI break covered by the 1.x promise bumps it,
+    # SOVERSION is the major: an ABI break covered by the 2.x promise bumps it,
     # and the package version file (SameMajorVersion, cmake/BatchLASPackaging.cmake)
     # draws the same line for find_package.
     set_target_properties(${target} PROPERTIES

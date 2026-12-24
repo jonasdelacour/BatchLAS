@@ -121,8 +121,8 @@ function(batchlas_install_package)
     )
     # SameMajorVersion: from 1.0 the major number carries the API/ABI promise
     # (docs/cpp-api.md, "Versioning and compatibility"), so find_package(BatchLAS
-    # 1.0) accepts any 1.x at or above 1.0 and refuses 0.x and 2.x - the same line
-    # the SONAME draws (.so.1, see batchlas_configure_component). 0.x was
+    # 2.0) accepts any 2.x at or above 2.0 and refuses 1.x and 3.x - the same line
+    # the SONAME draws (.so.2, see batchlas_configure_component). 0.x was
     # ExactVersion because SemVer promises nothing across 0.x minors.
     # consumer_test.sh checks both directions.
     write_basic_package_version_file(

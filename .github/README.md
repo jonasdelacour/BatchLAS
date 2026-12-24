@@ -13,8 +13,8 @@ every measurement behind a routing decision).
 
 ## Status
 
-- **Release 1.0.0**, the first tagged release: what changed is in the
-  [changelog](../docs/changelog.md), and what 1.x keeps stable in
+- **Release 2.0.0**: what changed since 1.0.0, breaking changes included, is in the
+  [changelog](../docs/changelog.md), and what 2.x keeps stable in
   [versioning and compatibility](../docs/cpp-api.md#versioning-and-compatibility). Tests with known
   failures per toolchain are tracked in `tests/known-failures*.txt` ([CI](../docs/ci.md)).
 - **Scalar types**: `float`, `double`, `std::complex<float>`, `std::complex<double>`.
