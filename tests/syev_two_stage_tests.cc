@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <deque>
 #include <future>
 #include <string>
 #include <type_traits>
@@ -33,6 +34,7 @@
 #include <src/kernels/common/two_stage_common.hh>
 #include <src/ops/syev/sytrd/sytrd_sb2st_hh.hh>
 #include <src/queue.hh>
+#include <src/select/select.hh>
 
 using namespace batchlas;
 
@@ -278,11 +280,13 @@ TYPED_TEST(SyevTwoStageTest, SpectrumMatchesBlocked) {
     }
 }
 
-#if !BATCHLAS_SYCL_IMPL_ACPP  // the gate is a host_task, which AdaptiveCpp does not have
+#if BATCHLAS_HAS_CUDA_BACKEND && !BATCHLAS_SYCL_IMPL_ACPP  // AdaptiveCpp has no host_task for the gate
 // The Q2 back-transform reads its reflector schedule from vectors syev_two_stage owns, so the call may
 // not free them under that kernel. The gate holds the in-order queue until the call has returned and
 // blocks of the same sizes are taken and zeroed, or for 300 ms: a correct call waits for the kernel
 // and so for the gate. Without that wait the kernel reads freed memory: a crash or a wrong residual.
+// The strict pins keep cuBLAS out: run_native calls it on the CUDA stream at once, past a pending
+// host_task, so behind the gate it would read pointer arrays no kernel has filled yet.
 TYPED_TEST(SyevTwoStageTest, ScheduleOutlivesTheBackTransform) {
     using T = typename TestFixture::ScalarType;
     using Real = typename base_type<T>::type;
@@ -293,6 +297,9 @@ TYPED_TEST(SyevTwoStageTest, ScheduleOutlivesTheBackTransform) {
     const auto sched = detail::build_sb2st_hh_schedule(n, kd);
     const auto waves = detail::build_sb2st_hh_wave_offsets(sched, n);
     ASSERT_GT(sched.size(), 0u);
+    std::deque<select::ScopedPin<std::string>> pins;
+    for (const char* op : {"geqrf", "ormqr", "gemm", "trmm", "symm", "hemm", "syr2k", "her2k"})
+        pins.emplace_back(op, "native", select::StrictPin{});
 
     const auto Aref = Matrix<T, MatrixFormat::Dense>::Random(n, n, /*hermitian=*/true, batch, /*seed=*/41);
     UnifiedVector<Real> w(static_cast<size_t>(n) * batch);
