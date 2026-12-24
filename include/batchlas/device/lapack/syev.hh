@@ -443,6 +443,26 @@ BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::G
     int* const rk = carve_global(ws, plan.rank);
     const Workspace sub{carve_local(ws, plan.sub_l), carve_global(ws, plan.sub_g)};
 
+    // xSYEVD's scaling of a tiny matrix (max |a| below sqrt(safmin)), by a power of two, on the
+    // bits: sytrd's arithmetic rounds subnormal entries, and Metal's fp32 flushes them to zero.
+    using U = fp_bits_t<R>;
+    const auto stored = [&](int i, int j) { return UL == Uplo::Upper ? i <= j : i >= j; };
+    U amax = 0;
+    for (int j = 0; j < n; ++j)
+        for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
+            if (stored(i, j)) amax = sycl::max(amax, sycl::max(abs_bits(Ar::re(a(i, j))), abs_bits(Ar::im(a(i, j)))));
+        });
+    amax = allreduce(ex, amax, sycl::maximum<U>());
+    const int lg = amax != U(0) && amax < abs_bits(std::numeric_limits<R>::infinity()) ? static_cast<int>(sycl::ilogb(sycl::bit_cast<R>(amax))) : 0;
+    const int sx = lg < std::numeric_limits<R>::min_exponent / 2 ? -lg : 0;
+    if (sx != 0) {
+        for (int j = 0; j < n; ++j)
+            for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
+                if (stored(i, j)) a(i, j) = Ar::make(ldexp_bits(Ar::re(a(i, j)), sx), ldexp_bits(Ar::im(a(i, j)), sx));
+            });
+        ex.barrier(Mem::Global);
+    }
+
     if constexpr (UL == Uplo::Upper) {
         for (int j = 0; j < n; ++j)
             for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
@@ -498,8 +518,9 @@ BATCHLAS_DEVICE_INLINE int syev_blocked_run(const WorkGroup<WG>& ex, const l3::G
     });
     ex.barrier(Mem::Global);
     for_each_owned(ex, n, [&](int i) BATCHLAS_DEVICE_BODY {
-        if constexpr (std::is_pointer_v<WV>) W[rk[i]] = drp[i];
-        else W(rk[i]) = drp[i];
+        const R wi = sx != 0 ? ldexp_bits(drp[i], -sx) : drp[i];
+        if constexpr (std::is_pointer_v<WV>) W[rk[i]] = wi;
+        else W(rk[i]) = wi;
     });
     if constexpr (V) {
         for (int j = 0; j < n; ++j) {

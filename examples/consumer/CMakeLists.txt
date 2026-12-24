@@ -29,10 +29,10 @@ if(NOT DEFINED CMAKE_CXX_STANDARD AND NOT BATCHLAS_CONSUMER_STD_FLAG)
 endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# 1.0 accepts every 1.x install from 1.0.0 up (SameMajorVersion) and refuses 0.x and 2.x.
-# consumer_test.sh configures this again asking for 0.99, 1.1 and 2.0 and requires find_package
+# 2.0 accepts every 2.x install from 2.0.0 up (SameMajorVersion) and refuses 1.x and 3.x.
+# consumer_test.sh configures this again asking for 1.99, 2.1 and 3.0 and requires find_package
 # to refuse all three.
-set(BATCHLAS_CONSUMER_REQUIRE_VERSION 1.0 CACHE STRING "Version passed to find_package(BatchLAS)")
+set(BATCHLAS_CONSUMER_REQUIRE_VERSION 2.0 CACHE STRING "Version passed to find_package(BatchLAS)")
 find_package(BatchLAS ${BATCHLAS_CONSUMER_REQUIRE_VERSION} CONFIG REQUIRED)
 message(STATUS "BatchLAS package version ${BatchLAS_VERSION} (${BatchLAS_DIR})")
 

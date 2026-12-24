@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 
@@ -530,6 +531,59 @@ template <class Scalar> BATCHLAS_DEVICE_INLINE Scalar qnan() {
     using A = Arith<Scalar>;
     using R = typename A::real_t;
     return A::make(std::numeric_limits<R>::quiet_NaN(), std::numeric_limits<R>::quiet_NaN());
+}
+
+namespace detail {
+template <class Real> using fp_bits_t = std::conditional_t<sizeof(Real) == 4, std::uint32_t, std::uint64_t>;
+}  // namespace detail
+
+/// @brief |x|'s IEEE bits, 0 for a NaN: unsigned integers ordered as the magnitudes are.
+/// @ingroup api_device_arith
+///
+/// A max over them is fmax's over |x| (NaN ignored), a subnormal x included where the arithmetic
+/// flushes it (Metal fp32).
+/// @tparam Real float or double
+/// @param x the value
+/// @return the magnitude's bits; abs_bits(inf) bounds the finite ones
+template <class Real> BATCHLAS_DEVICE_INLINE detail::fp_bits_t<Real> abs_bits(Real x) {
+    using U = detail::fp_bits_t<Real>;
+    constexpr U inf = U(2 * std::numeric_limits<Real>::max_exponent - 1) << (std::numeric_limits<Real>::digits - 1);
+    const U b = sycl::bit_cast<U>(x) & (~U(0) >> 1);
+    return b > inf ? U(0) : b;
+}
+
+/// @brief x * 2^e on the IEEE bits: std::ldexp's result, subnormal operands and results included.
+/// @ingroup api_device_arith
+///
+/// A result below the normal range rounds to nearest, ties to even; zero, Inf and NaN pass
+/// through. Metal's fp32 arithmetic flushes subnormals to zero, its ldexp among it; this does not.
+/// For a scaling boundary, not an inner loop.
+/// @tparam Real float or double
+/// @param x the value
+/// @param e the power of two
+/// @return x * 2^e
+template <class Real> BATCHLAS_DEVICE_INLINE Real ldexp_bits(Real x, int e) {
+    static_assert(std::is_floating_point_v<Real> && std::numeric_limits<Real>::is_iec559, "ldexp_bits: float or double");
+    using U = detail::fp_bits_t<Real>;
+    constexpr int W = 8 * sizeof(U), M = std::numeric_limits<Real>::digits - 1, Emax = 2 * std::numeric_limits<Real>::max_exponent - 1;
+    const U bits = sycl::bit_cast<U>(x), sign = bits & (U(1) << (W - 1)), mag = bits ^ sign;
+    int be = static_cast<int>(mag >> M);
+    if (mag == U(0) || be == Emax) return x;
+    U m = (mag & ((U(1) << M) - 1)) | (U(1) << M);
+    if (be == 0) {  // subnormal: normalise so bit M leads
+        const int s = static_cast<int>(sycl::clz(mag)) - (W - 1 - M);
+        m = mag << s;
+        be = 1 - s;
+    }
+    const int ne = be + sycl::clamp(e, -4 * Emax, 4 * Emax);
+    if (ne >= Emax) return sycl::bit_cast<Real>(sign | (U(Emax) << M));
+    if (ne >= 1) return sycl::bit_cast<Real>(sign | (U(ne) << M) | (m & ((U(1) << M) - 1)));
+    const int sh = 1 - ne;  // into the subnormal range: m / 2^sh, rounded to nearest even
+    if (sh > M + 1) return sycl::bit_cast<Real>(sign);
+    U q = m >> sh;
+    const U rem = m & ((U(1) << sh) - 1), half = U(1) << (sh - 1);
+    q += (rem > half || (rem == half && (q & U(1)))) ? U(1) : U(0);
+    return sycl::bit_cast<Real>(sign | q);
 }
 
 /// @brief x / |x|, and 1 at x == 0: a unit-modulus sign.
