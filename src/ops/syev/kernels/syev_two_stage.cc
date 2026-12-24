@@ -294,6 +294,9 @@ Event syev_two_stage_part(Queue& ctx,
                                     Span<const int32_t>(sb2st_starts.data(), sb2st_starts.size()),
                                     Span<const int32_t>(sb2st_lens.data(), sb2st_lens.size()),
                                     Span<const int32_t>(sb2st_waves.data(), sb2st_waves.size()));
+        // The kernel reads sb2st_starts/lens/waves in place, and their destructors free them when this
+        // function returns or throws. The workspace is the caller's, so the rest stays asynchronous.
+        ctx.wait();
     }
 
     // Z(kd:, :) := Q1 Z(kd:, :).

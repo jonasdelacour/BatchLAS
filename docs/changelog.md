@@ -79,6 +79,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- `syev_two_stage` with eigenvectors, on a GPU backend, could return and free the reflector schedule
+  while its Q2 back-transform kernel was still to read it: a crash or wrong eigenvectors. It now
+  waits for that kernel before returning.
 - The `*_buffer_size` queries no longer reject a view whose data pointer is null: they read only
   shapes, so a caller can size a workspace before allocating the operands.
 - Device `syev` in `tier::Blocked<NB>` accepts `W` as a bare `Real*`, as documented; it did not
