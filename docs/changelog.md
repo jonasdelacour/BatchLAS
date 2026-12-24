@@ -14,7 +14,14 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ## [Unreleased] {#changelog-unreleased}
 
-### Added {#changelog-unreleased-added}
+## [2.0.0] - 2026-12-24 {#changelog-2-0-0}
+
+A major release: #272 and #273 break source and binary compatibility with 1.0.0. The SONAME is
+now `libbatchlas*.so.2` (`.2.dylib` on macOS) and `find_package(BatchLAS 1.0)` refuses this
+version, so ask for 2.0 and rebuild everything that links BatchLAS. The entries marked
+**Breaking** say what to change.
+
+### Added {#changelog-2-0-0-added}
 
 - Host-side device API diagnostics ([guide](guide/device-api.md#device-guide-diagnostics)):
   `device::tier_name`, `explain_tier`, `describe_info`, `check_info` and `check_info_or_throw`
@@ -31,9 +38,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
   (included by `<batchlas/device/lapack.hh>`), the sparse ones in
   `<batchlas/device/sparse_run.hh>`. The device examples use `run`, with the routine tag named
   `<Op>Routine` and its launch `<Op>`.
-- `Queue::enqueue(const Event&)`: `q.enqueue(batchlas::event_from_sycl(ev))` and a `const Event`
+- `Queue::enqueue(const Event&)` (#272): `q.enqueue(batchlas::event_from_sycl(ev))` and a `const Event`
   compile; `enqueue(Event&)` stays.
-- `SyevOptions::info`: the option-struct `syev` reports per-item convergence status like the
+- `SyevOptions::info` (#272): the option-struct `syev` reports per-item convergence status like the
   positional `info` span, so reading it no longer needs a hard-coded `Backend`.
 - `device::workspace(local, global)` builds a routine's `Workspace` from memory a caller's own
   kernel owns (its `local_accessor` arena and an optional global slice); a DPC++ debug build
@@ -42,25 +49,28 @@ short hexadecimal ids are commits of the 1.0 release branch.
   `examples/device/potrf_own_kernel.cc` show the recipe and how to choose a tier for a run-time n.
 - `device::ldexp_bits(x, e)` and `device::abs_bits(x)` (`<batchlas/device/scalar.hh>`): \f$x
   \cdot 2^e\f$ and a magnitude ordering computed on the IEEE bits, exact for subnormal values on a
-  backend whose arithmetic flushes them (Metal fp32).
+  backend whose arithmetic flushes them (Metal fp32) (#284).
 - `device::syevd<J, UL, tier::Blocked<32>>` (`<batchlas/device/lapack/syevd.hh>`): xSYEVD /
   xHEEVD in one work-group, `syev`'s `sytrd` and `ormqr` around the in-group `stedc`. Its global
   workspace is about \f$3n^2\f$ elements per matrix (`syev` Blocked: about \f$1.2n^2\f$). Without
   vectors it also runs `stedc` (`NoEigenVectors`, about \f$3n^2\f$ reals of workspace), not
   LAPACK's xSTERF: its W is bit for bit that of the run with vectors, not `syev`'s.
+- `l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256} (#271): the level 3 preset with W work-items.
+  As the `Alg` of a `tier::Blocked` it runs device `getrf`, `getrs`, `gesv` and `syev` on a
+  work-group of W items ([guide](guide/device-api.md)).
 
-### Changed {#changelog-unreleased-changed}
+### Changed {#changelog-2-0-0-changed}
 
-- **The global-scope names are opt-in.** The headers no longer re-export `Device`, `DeviceType`,
-  `DeviceProperty`, `Event`, `EventImpl`, `Queue`, `QueueImpl`, `Policy`, `Vendor`,
+- **Breaking: the global-scope names are opt-in** (#272). The headers no longer re-export `Device`,
+  `DeviceType`, `DeviceProperty`, `Event`, `EventImpl`, `Queue`, `QueueImpl`, `Policy`, `Vendor`,
   `str_to_vendor`, `Span`, `is_std_array`, `UnifiedVector`, `BumpAllocator` and
   `workspace_bytes` at global scope by default; they collided with consumers that own a `::Device`.
   Migration: spell the names `batchlas::Queue` (or add `using namespace batchlas;`, or
   `using batchlas::Queue;`, in your own source), or define `BATCHLAS_GLOBAL_NAMES` before the
   first BatchLAS include to get the 1.0 behaviour back. `BATCHLAS_NO_GLOBAL_NAMES` is still
   accepted, and wins when both are defined.
-- The installed package no longer sets a C++ standard: `batchlas.pc` drops `-std=c++20` and
-  `BatchLAS::batchlas` drops its `cxx_std_20` compile feature, so a project that passes `-std=c++23`
+- **Breaking: the installed package no longer sets a C++ standard** (#272): `batchlas.pc` drops
+  `-std=c++20` and `BatchLAS::batchlas` drops its `cxx_std_20` compile feature, so a project that passes `-std=c++23`
   itself builds with AdaptiveCpp (which rejects two `-std` flags). Name C++20 or later yourself;
   `find_package(BatchLAS)` fails on a `CMAKE_CXX_STANDARD` below 20.
 - An AdaptiveCpp `cuda:sm_XX` install no longer exports `--acpp-cuda-path` in
@@ -68,19 +78,25 @@ short hexadecimal ids are commits of the 1.0 release branch.
 - Quieter configure: a vendor-free build prints `Vendor BLAS: OFF` instead of `Found cuBLAS` and
   `Found LAPACKE`, and a consumer on another clang >= 16 gets one status line instead of the
   compiler-mismatch warning.
-- Pivots are 1-based `int64_t` on every backend and at every public boundary (no packed int32);
-  the device API takes `int` or `std::int64_t` pivot vectors.
+- **Breaking: pivots are 1-based `int64_t` on every backend and at every public boundary** (#273).
+  1.0 packed int32 pivots into the first half of the `int64_t` span on every backend but `NETLIB`.
+  Migration: drop any `as_span<int>()` or `reinterpret_cast` to `int32_t` and read item \f$b\f$'s
+  pivot \f$i\f$ as `pivots[b * min(m, n) + i]`. `MatrixView::getrf_residual`, `lu_solve_residual`
+  and `pivots_valid` take a `VectorView<std::int64_t>`; their `std::int32_t` forms are gone. The
+  device API takes `int` or `std::int64_t` pivot vectors.
+- **Breaking (ABI): `SyevOptions` has a new member, `info`** (#272), so its size and layout differ from
+  1.0's. Source that names `jobz` and `uplo` compiles unchanged; recompile everything that passes a
+  `SyevOptions` between binaries.
 - `device::stedc` (and with it `device::bdsdc`) runs LAPACK's tree: (d, e) scaled by a power of two,
   leaves of at most 32 solved by `steqr<Cta<32>>`, the merges level by level. Its eigenvalues and
   vectors change in the last bits, its `buffer_size` changes, and `info` is also 1 when a leaf does
   not converge.
-- `device::syevd` with vectors takes 0.48-0.65x its earlier time in real types and 0.51-0.80x in
-  complex ones (\f$n\f$ = 160 to 320, RTX 4090;
-  [evidence](perf/stedc.md#stedc-syevd-after-the-sytrd-and-merge-rework)), and device `sytrd` in
-  `tier::Blocked<NB>` 0.46-0.68x. Their last bits change, and so does their local workspace, which now
-  grows with \f$n\f$ up to 16 KB (real) or 24 KB (complex).
+- Device `sytrd` in `tier::Blocked<NB>` takes 0.46-0.59x its earlier time in real types and 0.50-0.68x
+  in complex ones (\f$n\f$ = 160 to 320, RTX 4090;
+  [evidence](perf/stedc.md#stedc-syevd-after-the-sytrd-and-merge-rework)). Its last bits change, and so
+  does its local workspace, which now grows with \f$n\f$ up to 16 KB (real) or 24 KB (complex).
 
-### Fixed {#changelog-unreleased-fixed}
+### Fixed {#changelog-2-0-0-fixed}
 
 - The `*_buffer_size` queries no longer reject a view whose data pointer is null: they read only
   shapes, so a caller can size a workspace before allocating the operands.
@@ -95,10 +111,10 @@ short hexadecimal ids are commits of the 1.0 release branch.
   ([evidence](perf/stedc.md#stedc-the-pair-deflation-test)).
 - `device::stedc` scaled a tridiagonal whose largest entry is subnormal by an infinite factor.
   Each entry is now scaled by a power of two on its IEEE bits (`device::ldexp_bits`), exactly,
-  also on Metal, whose fp32 arithmetic flushes subnormals to zero.
+  also on Metal, whose fp32 arithmetic flushes subnormals to zero (#284).
 - Device `syev` and `syevd` in `tier::Blocked<NB>` first scale a matrix whose largest entry is
   below \f$\sqrt{\mathrm{safmin}}\f$ by a power of two, as xSYEVD does. On Metal such a matrix
-  returned zero eigenvalues.
+  returned zero eigenvalues (#284).
 - `device::stedc` called the host `VectorView` accessors, whose debug asserts left
   `__assert_fail` unresolved when an AdaptiveCpp CUDA consumer built without `NDEBUG`.
 - `device::stedc` ranked NaN poles with collisions, so on a non-finite matrix its merges read
@@ -375,5 +391,6 @@ pre-release commit (version 0.1.0) will notice.
   but its known failures (`tests/known-failures-acpp*.txt`) are not release-blocking. ROCm is
   unsupported (code paths only).
 
-[Unreleased]: https://github.com/jonasdelacour/BatchLAS/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/jonasdelacour/BatchLAS/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/jonasdelacour/BatchLAS/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/jonasdelacour/BatchLAS/releases/tag/v1.0.0

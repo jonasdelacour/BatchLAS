@@ -20,7 +20,7 @@ Two files carry the number, and they must agree:
 stops when the two disagree (`cmake/BatchLASVersion.cmake`). Everything else follows from
 `project()`:
 
-- the SONAME: `SOVERSION` is the major (`src/CMakeLists.txt`), so `libbatchlas*.so.1`;
+- the SONAME: `SOVERSION` is the major (`src/CMakeLists.txt`), so `libbatchlas*.so.2`;
 - the CMake package version file, `SameMajorVersion` (`cmake/BatchLASPackaging.cmake`);
 - `Version:` in `batchlas.pc` (`cmake/batchlas.pc.in`);
 - `batchlas.__version__`, compiled from `BATCHLAS_VERSION_STRING` (`python/batchlas/module.cc`).
