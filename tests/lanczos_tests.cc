@@ -15,6 +15,9 @@
 #include <string>
 #include <tuple>
 
+// lanczos is deprecated until 3.0; it stays tested until then.
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+
 using namespace batchlas;
 // Test fixture for SYEVX operations
 class LanczosTestBase : public ::testing::Test {

@@ -43,6 +43,11 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   `BATCHLAS_SKIP_POINTER_CHECKS=false` (it disabled the checks), `BATCHLAS_SYEVX_SOFT_LOCK=off` (it
   enabled locking) and an empty `BATCHLAS_DEBUG_FILTER_DEGREE` (it enabled the trace).
 
+### Deprecated {#changelog-unreleased-deprecated}
+
+- `lanczos` and Python's `batchlas.lanczos`, to be removed in 3.0. Use `syevx` for part of the
+  spectrum, or `syev` for all of it. A call gives a compiler warning, or a `DeprecationWarning`.
+
 ### Fixed {#changelog-unreleased-fixed}
 
 - `potrs`, `potri` and `sysv` throw `invalid_argument` for a heterogeneous batch. They threw

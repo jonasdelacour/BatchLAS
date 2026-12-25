@@ -917,6 +917,9 @@ BATCHLAS_API size_t syevx_filtered_buffer_size(Queue& ctx,
 /// Builds an \f$n\f$-step Krylov basis with reorthogonalisation, then solves the resulting
 /// tridiagonal problem. Intended for sparse (CSR) input; dense works too.
 ///
+/// @deprecated Since 2.1, removed in 3.0. It always computes the whole spectrum. Use syevx() for
+///             the eigenpairs you need, or syev() on a dense matrix for all of them.
+///
 /// @param[in]  ctx       queue the work is enqueued on
 /// @param[in]  A         batch of \f$n \times n\f$ symmetric/Hermitian matrices (CSR or dense); read only
 /// @param[out] W         eigenvalue output (real type), \f$n\f$ entries per batch item
@@ -926,6 +929,7 @@ BATCHLAS_API size_t syevx_filtered_buffer_size(Queue& ctx,
 /// @param[in]  params    orthogonalisation and sorting options
 /// @return event of the last enqueued kernel
 template <Backend B, typename T, MatrixFormat MFormat>
+[[deprecated("use syevx() for part of the spectrum, or syev() for all of it; removed in 3.0")]]
 BATCHLAS_API Event lanczos(Queue& ctx,
                  const MatrixView<T, MFormat>& A,
                  Span<typename base_type<T>::type> W,
@@ -934,7 +938,12 @@ BATCHLAS_API Event lanczos(Queue& ctx,
                  const MatrixView<T, MatrixFormat::Dense>& V = MatrixView<T, MatrixFormat::Dense>(),
                  const LanczosParams<T>& params = LanczosParams<T>());
 
+// The forwards below name the deprecated form; only the caller's own call should warn.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+
 /// @brief lanczos() on an owning `A` without eigenvectors: no `V` argument.
+/// @deprecated As the form above.
 /// @param[in]  ctx       queue the work is enqueued on
 /// @param[in]  A         batch of \f$n \times n\f$ symmetric/Hermitian matrices (CSR or dense); read only
 /// @param[out] W         eigenvalue output (real type), \f$n\f$ entries per batch item
@@ -943,6 +952,7 @@ BATCHLAS_API Event lanczos(Queue& ctx,
 /// @param[in]  params    orthogonalisation and sorting options
 /// @return event of the last enqueued kernel
 template <Backend B, typename T, MatrixFormat MFormat>
+[[deprecated("use syevx() for part of the spectrum, or syev() for all of it; removed in 3.0")]]
 inline Event lanczos(Queue& ctx,
     const Matrix<T, MFormat>& A,
     Span<typename base_type<T>::type> W,
@@ -951,6 +961,8 @@ inline Event lanczos(Queue& ctx,
     const LanczosParams<T>& params = LanczosParams<T>()) {
     return lanczos<B, T, MFormat>(ctx, MatrixView<T, MFormat>(A), W, workspace, jobz, MatrixView<T, MatrixFormat::Dense>(), params);
 }
+
+#pragma GCC diagnostic pop
 
 /// @brief Required workspace, in bytes, for lanczos(); arguments as for the call itself.
 /// @param[in] ctx    queue the call will run on
@@ -2812,7 +2824,21 @@ BATCHLAS_DISPATCH_ON_QUEUE(syevx_lobpcg)
 BATCHLAS_DISPATCH_ON_QUEUE(syevx_lobpcg_buffer_size)
 BATCHLAS_DISPATCH_ON_QUEUE(syevx_filtered)
 BATCHLAS_DISPATCH_ON_QUEUE(syevx_filtered_buffer_size)
-BATCHLAS_DISPATCH_ON_QUEUE(lanczos)
+// BATCHLAS_DISPATCH_ON_QUEUE(lanczos), written out to carry the attribute.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+template <typename... Args>
+    requires requires(Queue& probe_ctx, Args&&... probe_args) {
+        lanczos<detail::kProbeBackend>(probe_ctx, std::forward<Args>(probe_args)...);
+    }
+[[deprecated("use syevx() for part of the spectrum, or syev() for all of it; removed in 3.0")]]
+inline Event lanczos(Queue& ctx, Args&&... args) {
+    detail::require_pack_accessible(ctx, "lanczos", args...);
+    return detail::with_backend_gated<detail::needs_fp64_v<Args...>>(ctx, "lanczos", [&](auto Back) {
+        return lanczos<Back.value>(ctx, std::forward<Args>(args)...);
+    });
+}
+#pragma GCC diagnostic pop
 BATCHLAS_DISPATCH_ON_QUEUE(lanczos_buffer_size)
 BATCHLAS_DISPATCH_ON_QUEUE(tridiagonal_solver)
 BATCHLAS_DISPATCH_ON_QUEUE(tridiagonal_solver_buffer_size)

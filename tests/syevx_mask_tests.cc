@@ -502,7 +502,10 @@ TYPED_TEST(SyevxMask, LanczosLeavesInactiveItemsUntouched) {
                         for (std::size_t i = 0; i < w.size(); ++i) w[i] = R(1000 + (i * 7) % 23);
                     };
                     c.call = [&](Span<const std::uint8_t> m, Span<std::byte> ws) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"  // removed in 3.0, supported until then
                         (void)lanczos<B, T, MatrixFormat::Dense>(q, A.view().with_batch_mask(m), w.to_span(), ws, j, v_of(m), lp);
+#pragma GCC diagnostic pop
                     };
                     c.buffer_size = [&](Span<const std::uint8_t> m) {
                         return lanczos_buffer_size<B, T, MatrixFormat::Dense>(q, A.view().with_batch_mask(m), w.to_span(), j,

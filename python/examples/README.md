@@ -140,7 +140,7 @@ These are library defects; the authoritative list, with causes, is
 @ref design_known_defects. The notebooks call them out where they come up.
 
 - **`lanczos` returns a spectrum about three times too wide** (open, cause not located). Use
-  `syevx` or the dense solvers for the values.
+  `syevx` or the dense solvers for the values; `lanczos` is deprecated and goes away in 3.0.
 - **`stedc` without eigenvectors.** The recursive driver may merge from unset leaf vectors under
   `NoEigenVectors` (unverified candidate). The bindings always request vectors internally and
   discard them.

@@ -573,7 +573,10 @@ std::vector<Entry<Scalar>> host_direct_entries() {
     add("syev_align", [=](P& p) { syev_align<B, Scalar>(p.q, p.mat(p.z), p.wspan(), p.mat(p.v), R(1e-3), p.ws); });
     if constexpr (!is_std_complex_v<Scalar>) {  // real only
         add("lanczos", [=](P& p) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"  // removed in 3.0, supported until then
             lanczos<B, Scalar, MatrixFormat::Dense>(p.q, p.mat(p.a), p.wspan(), p.ws, JobType::EigenVectors, p.mat(p.z));
+#pragma GCC diagnostic pop
         });
         out.back().packed = {"w"};
     }
