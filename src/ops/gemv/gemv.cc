@@ -17,6 +17,7 @@
 #include <complex>
 #include <type_traits>
 #include <cstdint>
+#include <string>
 #include <variant>
 
 namespace batchlas {
@@ -46,25 +47,36 @@ select::Key key_of(const MV<Scalar>& A, Transpose transA) {
             {"batch", A.batch_size()}};
 }
 
-// Correctness only (R3). There is no gemv validator, deliberately: a throw would turn a live
-// silent misuse (ortho's transposed arm) into a crash, so the native terms carry the agreement checks:
-// one launch reads A.batch_size() items of all three views with one (m, n), so x and y must
-// match A in batch and length or a native kernel indexes past them. The vendor takes any homogeneous
-// call (defect 13 fixed). m == 0 or n == 0 is legal; the drivers quick-return.
-// evidence: docs/design/known-defects.md#defect-1-orthos-transposed-arm-builds-a-view-that-does-not-describe-the-memory
+// Every family reads A.batch_size() items of all three views with one (m, n), so x and y must match A in
+// batch and length or the call indexes past them. m == 0 or n == 0 is legal; the drivers quick-return.
+template <typename Scalar>
+void validate(const MV<Scalar>& A, const VectorView<Scalar>& X, const VectorView<Scalar>& Y, Transpose transA) {
+    const std::int64_t red = red_len<Scalar>(A, transA), out = out_len<Scalar>(A, transA);
+    if (red >= 0 && out >= 0 && X.size() == red && Y.size() == out && X.batch_size() == A.batch_size() &&
+        Y.batch_size() == A.batch_size())
+        return;
+    auto items = [](std::int64_t len, std::int64_t batch) {
+        return std::to_string(len) + " (batch " + std::to_string(batch) + ")";
+    };
+    throw batchlas::invalid_argument("gemv: incompatible dimensions: op(A) needs x of length " +
+                                     items(red, A.batch_size()) + " and y of length " + items(out, A.batch_size()) +
+                                     ", got x " + items(X.size(), X.batch_size()) + " and y " +
+                                     items(Y.size(), Y.batch_size()));
+}
+
+// Correctness only (R3); validate() has already checked the shapes. The vendor takes any homogeneous
+// call (defect 13 fixed).
 // evidence: docs/design/known-defects.md#defect-13-complexdouble-cublas-calls-segfault-inside-cublaslt
 template <Backend B, typename Scalar>
 bool can_run(const GemvChoice& c, const select::Device& d, const MV<Scalar>& A, const VectorView<Scalar>& X,
              const VectorView<Scalar>& Y, Transpose transA) {
     if (std::holds_alternative<Vendor>(c) && batchlas::detail::any_batch_mask(A, X, Y)) return false;  // strided
-    const bool native = !A.is_heterogeneous() && A.rows() >= 0 && A.cols() >= 0 && A.batch_size() >= 1 &&
-                        X.batch_size() == A.batch_size() && Y.batch_size() == A.batch_size() &&
-                        X.size() == red_len<Scalar>(A, transA) && Y.size() == out_len<Scalar>(A, transA);
+    const bool homogeneous = !A.is_heterogeneous();
     if (!device_allows(c, d, transA != Transpose::NoTrans)) return false;
     return std::visit(overloaded{
-        [&](Cta) { return native; },
-        [&](Direct) { return native; },
-        [&](Vendor) { return !A.is_heterogeneous(); },
+        [&](Cta) { return homogeneous; },
+        [&](Direct) { return homogeneous; },
+        [&](Vendor) { return homogeneous; },
     }, c);
 }
 
@@ -93,6 +105,7 @@ Event gemv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const V
     (void)batchlas::detail::call_mask("gemv", A, X, Y);
     // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    ops::gemv::validate<Scalar>(A, X, Y, transA);
     // The coverage row's key, as before: m, n are A's stored extents, k repeats m.
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = A.rows(), .batch = A.batch_size(),
                                 .transA = transA};

@@ -14,8 +14,18 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ## [Unreleased] {#changelog-unreleased}
 
+### Added {#changelog-unreleased-added}
+
+- `inv` takes an optional trailing `info` span with one status per item, so a singular matrix can be
+  told from a good inverse. The call without it is unchanged and still does not report one.
+
 ### Fixed {#changelog-unreleased-fixed}
 
+- `gemv` throws `invalid_argument` when `x` or `y` does not match `A` in length or batch size. Such a
+  call went to the vendor library before, which wrote past a `y` that was too short.
+- `ortho_buffer_size`, `lanczos_buffer_size`, `ritz_values_buffer_size`, `inv_buffer_size` and the
+  routines themselves no longer overflow 32-bit element counts at large batch sizes (1024 x 256 `ortho`
+  against an external basis at batch 32768, `lanczos` with n = 2048 at batch 512).
 - `syev_two_stage` with eigenvectors, on a GPU backend, could return and free the reflector schedule
   while its Q2 back-transform kernel was still to read it: a crash or wrong eigenvectors. It now
   waits for that kernel before returning.

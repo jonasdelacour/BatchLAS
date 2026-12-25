@@ -236,6 +236,22 @@ TYPED_TEST(OrthoMatrixTest, Cgs2PaddedLd) {
     }
 }
 
+// Sizes only, on null views: every element count here passes 2^31 (k * k * batch and nM * nA * batch).
+TEST(OrthoBufferSize, LargeBatchDoesNotOverflow) {
+    Queue ctx(Device::default_device());
+    const int m = 1024, k = 256, batch = 32768;
+    const MatrixView<float, MatrixFormat::Dense> A(nullptr, m, k, m, m * k, batch);
+    const std::size_t gram = std::size_t(k) * k * batch * sizeof(float);
+    for (OrthoAlgorithm algo : {OrthoAlgorithm::Chol2, OrthoAlgorithm::SVQB, OrthoAlgorithm::CGS2, OrthoAlgorithm::Householder}) {
+        const std::size_t own = ortho_buffer_size(ctx, A, Transpose::NoTrans, algo);
+        EXPECT_GE(own, gram);
+        // A host queue runs Householder whatever the caller asked for, so it needs no output basis.
+        if (algo == OrthoAlgorithm::SVQB && ctx.device().type == DeviceType::GPU)
+            EXPECT_GE(own, gram + std::size_t(m) * k * batch * sizeof(float));
+        EXPECT_GE(ortho_buffer_size(ctx, A, A, Transpose::NoTrans, Transpose::NoTrans, algo), own + gram);
+    }
+}
+
 // Helper function for test name generation
 std::string get_test_name(Transpose trans, OrthoAlgorithm algo) {
     std::string trans_str = (trans == Transpose::NoTrans) ? "NoTrans" : "Trans";
