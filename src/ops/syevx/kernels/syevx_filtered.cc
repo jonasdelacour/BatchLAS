@@ -126,10 +126,8 @@ Event syevx_filtered(Queue& ctx,
     }
     // The derivation is OFF by default: it wins at batch <= 2 and loses at batch >= 4.
     // evidence: docs/perf/syevx.md#syevx-automatic-chebyshev-filter-degree
-    bool auto_degree = false;
-    if (const char* av = batchlas::settings().selection.syevx_filter_degree_auto.get()) {
-        if (std::atoi(av) != 0 && !degree_explicit) auto_degree = true;
-    }
+    const bool auto_degree =
+        !degree_explicit && env_truthy(batchlas::settings().selection.syevx_filter_degree_auto.get());
     const bool find_largest = params.find_largest;
 
     BumpAllocator pool(workspace);

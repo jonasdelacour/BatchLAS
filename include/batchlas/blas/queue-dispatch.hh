@@ -203,8 +203,7 @@ namespace detail {
 
 // USM contract, enforced: host memory on a GPU queue throws invalid_argument here
 // instead of aborting in the runtime. Latched once (it is on every call's path), so
-// a settings reload does not reach it. Any value of BATCHLAS_SKIP_POINTER_CHECKS not
-// starting with '0' disables it ("=off" too); do not tighten that to env_truthy.
+// a settings reload does not reach it.
 // evidence: docs/design/api-conventions.md#api-conventions-the-usm-pointer-check
 inline bool pointer_checks_enabled() {
     static const bool enabled = !batchlas::settings().unsafe.skip_pointer_checks;
@@ -293,6 +292,11 @@ inline void require_pack_accessible(const Queue& ctx, const char* fn, const Args
 consteval bool is_size_query(std::string_view name) {
     return name.ends_with("_buffer_size");
 }
+
+// `gesv<B>(ctx, A, B, pivots, {})` and `syevx<B>(ctx, A, W, neigs, {})` meant an empty workspace
+// span in 2.0. An enum is an exact match for `{}`, so those calls stay unambiguous beside the
+// option-struct overloads; they run the arena spelling.
+enum class EmptyBraces {};
 
 // Any compiled-in backend; used only to probe "is the positional call well-formed?".
 inline constexpr Backend kProbeBackend =

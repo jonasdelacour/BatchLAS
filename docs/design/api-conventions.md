@@ -85,9 +85,8 @@ overloads (`BATCHLAS_CHECK_ARGS`, e.g. `gemm: A`).
 - On a CPU device any non-null pointer passes: ordinary host memory is what its kernels read.
 - Off switch: `BATCHLAS_SKIP_POINTER_CHECKS=1`. It is honoured only when `BATCHLAS_ALLOW_UNSAFE_ENV`
   is ON; otherwise the setting is false whatever the environment says.
-- Any non-empty value whose first character is not `0` disables the checks, so `=false`, `=off`
-  and `=no` all disable them. Do not replace this with `env_truthy`, which would re-enable checks
-  for existing users.
+- It is an ordinary on/off variable: `=0`, `=false` or `=off`, and any unrecognised value, leave the
+  checks on. Before 2.1 `=false` and `=off` disabled them.
 - The setting is latched on first use (`detail::pointer_checks_enabled()`). A settings reload does
   not reach it.
 
@@ -148,11 +147,14 @@ caller's USM, written in place.
   `\::batchlas::detail::require_square`.
 - Pivots and workspace come from the arena or move into the result. `~Matrix` and
   `~UnifiedVector` free USM without waiting, so a wrapper that owns a local copy of `A` (`svd`,
-  `solve`, `solve_spd`, `inv`, the full `eigvalsh`) waits before returning.
+  `solve`, `solve_spd`, `solve_symmetric`, `inv`, the full `eigvalsh`, the generalized `eigh`) waits
+  before returning.
+- A batch mask on any operand is the call's mask: `detail::shared_mask` finds it, and every work copy
+  and result carries it. Results are zeroed first (`detail::result`, `detail::per_item`), so an
+  inactive item never exposes uninitialised memory.
 - `MatmulOptions` is not `GemmOptions`. `matmul` allocates `C`, so a caller `beta` would read
   uninitialised memory, and the field is left out.
-- `svd`, `solve` and `solve_spd` call the positional spellings: `GesvdOptions` has no `info`
-  field, `gesv` and `posv` have no option overload. `eigh` calls the positional `syev` too, and
+- `svd` calls the positional spelling because `GesvdOptions` has no `info` field. `eigh` calls the positional `syev` too, and
   keeps the squareness check that spelling would otherwise lose.
 - Option structs are reused, not mirrored: `solve_triangular` takes `TrsmOptions`, `svd` takes
   `GesvdOptions`, the subset `eigh` takes `SyevxParams`.
@@ -173,8 +175,7 @@ Do not flatten the branch.
 
 - `gesv` chooses between its fused `tiny` kernel and the `blocked` composition through its own
   table (`src/ops/gesv/gesv.cc`). Do not copy that choice into `batchlas::linalg`.
-- `gesv` throws `batchlas::invalid_argument` on an empty problem (`n`, `nrhs` or `batch` < 1)
-  before selection.
+- An empty problem never reaches selection: `n = 0` or `batch = 0` is a no-op, `nrhs = 0` only factors.
 
 ### api conventions: linalg::solve_spd is a separate entry point
 

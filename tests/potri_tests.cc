@@ -312,7 +312,14 @@ TYPED_TEST(PotriTest, PotriWorkspaceAndDegenerateCalls) {
     MV<T> nonsquare(p.a.data_ptr(), 12, 11, p.a.ld(), p.a.stride(), 3, nullptr);
     EXPECT_THROW(([&] { (void)potri_buffer_size<BK, T>(this->q(), nonsquare, p.uplo); }()), batchlas::invalid_argument);
     MV<T> zero_n(p.a.data_ptr(), 0, 0, 1, 1, 3, nullptr);
-    EXPECT_THROW(([&] { (void)potri_buffer_size<BK, T>(this->q(), zero_n, p.uplo); }()), batchlas::internal_error);
+    EXPECT_EQ((potri_buffer_size<BK, T>(this->q(), zero_n, p.uplo)), 0u);
+    UnifiedVector<int32_t> status(3, 7);
+    EXPECT_NO_THROW(([&] { (void)potri<BK, T>(this->q(), zero_n, p.uplo, false, Span<std::byte>{}, status.to_span()).wait(); }()));
+    for (int b = 0; b < 3; ++b) EXPECT_EQ(status[b], 0) << "n = 0, item " << b;
+    UnifiedVector<int> act(3);
+    for (int b = 0; b < 3; ++b) act[b] = 100 - b;
+    const auto het = MV<T>(p.a).with_active_dims(act.to_span(), act.to_span());
+    EXPECT_THROW(([&] { (void)potri_buffer_size<BK, T>(this->q(), het, p.uplo); }()), batchlas::invalid_argument);
 }
 
 // blocked runs the batch in parts: with the chunk forced to 3 items, a 10-item batch is parts of

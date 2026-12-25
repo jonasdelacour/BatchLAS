@@ -14,8 +14,39 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ## [Unreleased] {#changelog-unreleased}
 
+Existing code keeps compiling, with two things to check: an empty problem no longer throws, and some
+`BATCHLAS_*` on/off variables read a few spellings differently (both under Changed).
+
+### Added {#changelog-unreleased-added}
+
+- Every operation has the same short call: matrices, then an optional options struct, with the
+  workspace leased from the queue. New for `gesv`, `posv`, `potrs`, `potri`, `sytrf`, `sytrs`, `sysv`,
+  `sygst`, `sygvd`, `syfn`, `syevx`, `spmm` and `inv`: `posv(ctx, A, B, {.uplo = Uplo::Upper})`,
+  `syevx(ctx, A, W, 4)`. The positional spellings are unchanged.
+- The options argument has a default: `gemm(ctx, A, B, C)` and `trsm(ctx, A, B)` compile.
+- `herk`, `her2k` and `hemm` accept real matrices and run `syrk`, `syr2k` and `symm`.
+- `linalg::solve_symmetric` (symmetric indefinite), `linalg::eigh(ctx, A, B)` and
+  `linalg::eigvalsh(ctx, A, B)` (generalized eigenproblem), and `linalg::matrix_function` (inverse
+  square root, square root, inverse, exponential, or your own weights).
+- The `linalg` layer accepts a batch mask, which it refused before. An inactive item is not computed
+  and reads 0 in every result.
+- `env_flag` (`<batchlas/util/env.hh>`), the parser behind every on/off variable.
+
+### Changed {#changelog-unreleased-changed}
+
+- \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,
+  `posv`, `potrs`, `potri` and `trsm` threw; `sytrf`, `sysv`, `sygvd` and `syfn` left `info` unwritten;
+  on the CPU `potrf`, `getrf`, `syev` and `syevx` reported a negative `info`, because LAPACK refuses a
+  leading dimension of 0. With no right-hand side `gesv` and `posv` factor `A`, and `potrs` does nothing.
+- Every on/off variable accepts the same spellings: `1`/`0`, `true`/`false`, `on`/`off`, `yes`/`no`, in
+  any letter case. An empty or unrecognised value now means the default everywhere. This turns around
+  `BATCHLAS_SKIP_POINTER_CHECKS=false` (it disabled the checks), `BATCHLAS_SYEVX_SOFT_LOCK=off` (it
+  enabled locking) and an empty `BATCHLAS_DEBUG_FILTER_DEGREE` (it enabled the trace).
+
 ### Fixed {#changelog-unreleased-fixed}
 
+- `potrs`, `potri` and `sysv` throw `invalid_argument` for a heterogeneous batch. They threw
+  `internal_error`, which means a defect in BatchLAS.
 - `syev_two_stage` with eigenvectors, on a GPU backend, could return and free the reflector schedule
   while its Q2 back-transform kernel was still to read it: a crash or wrong eigenvectors. It now
   waits for that kernel before returning.

@@ -11,6 +11,7 @@
 #include <src/ops/geqrf/choice.hh>
 #include <src/select/select.hh>
 #include <tests/eigen_verify.hh>
+#include <tests/masked_contract.hh>
 #include <tests/test_utils.hh>
 
 #include <algorithm>
@@ -264,6 +265,12 @@ Matrix<float, MatrixFormat::Dense> spd(int n, int batch) {
     (void)gemm(ctx, A, B, C, {.alpha = 2.0f, .transA = Transpose::Trans});
     (void)syev(ctx, A, W, {.jobz = JobType::NoEigenVectors});
     (void)getrs(ctx, A, C, pivots, {.trans = Transpose::Trans});
+    (void)gemm(ctx, A, B, C);
+    (void)trsm(ctx, A, B);
+    (void)gesv(ctx, A, B, pivots);
+    (void)posv(ctx, A, B, {.uplo = Uplo::Upper});
+    (void)sygvd(ctx, A, B, W);
+    (void)syevx(ctx, A, W, /*neigs=*/4);
 
     // "Which spelling each entry point takes"
     (void)getrf(ctx, A, pivots);
@@ -372,6 +379,10 @@ Matrix<float, MatrixFormat::Dense> spd(int n, int batch) {
         [[maybe_unused]] auto outer = linalg::gram(ctx, A, Transpose::NoTrans);
         [[maybe_unused]] auto t = linalg::solve_triangular(ctx, A, B, {.uplo = Uplo::Upper});
         [[maybe_unused]] auto spd_solution = linalg::solve_spd(ctx, A, B);
+        [[maybe_unused]] auto symmetric_solution = linalg::solve_symmetric(ctx, A, B);
+        [[maybe_unused]] auto generalized = linalg::eigh(ctx, A, B);
+        [[maybe_unused]] auto generalized_values = linalg::eigvalsh(ctx, A, B);
+        [[maybe_unused]] auto inverse_root = linalg::matrix_function(ctx, A, SyfnFunction<float>::inv_sqrt());
         [[maybe_unused]] auto by_index =
             linalg::eigh(ctx, A, SyevxParams<float>{.select = SyevxSelect::Index, .il = 0, .iu = 1});
         [[maybe_unused]] auto by_value =
@@ -1156,6 +1167,214 @@ TYPED_TEST(LinalgTyped, LuSolveSolveSpdInvReportSingularItems) {
         expect_info(ys.info, batch, bad, "solve_spd, non-SPD item");
         expect_info(ais.info, batch, bad, "inv, singular item");
     }
+}
+
+// Symmetric indefinite A (complex symmetric, not Hermitian), then with one zero item.
+TYPED_TEST(LinalgTyped, SolveSymmetricBothTrianglesAndInfo) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int nrhs = 3, batch = 5, bad = 2;
+    for (int n : {9, 40}) {
+        auto A = make<T>(q, n, n, batch, Fill::general, 91);
+        for (int b = 0; b < batch; ++b)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < j; ++i) elem<T>(A, i, j, b) = elem<T>(A, j, i, b);
+        auto B = make<T>(q, n, nrhs, batch, Fill::general, 92);
+        for (Uplo uplo : {Uplo::Lower, Uplo::Upper}) {
+            const auto P = padded<T>(q, poison_other_triangle<T>(q, A, uplo)), Bp = padded<T>(q, B);
+            const auto P0 = P.clone();
+            auto s = linalg::solve_symmetric(q, P, Bp, uplo);
+            EXPECT_VERIFY(T, verify::Check::solve, n, MV<T>::solve_residual(q, A, s.x, B, A.all_items()))
+                << "n=" << n << " uplo " << int(uplo);
+            expect_info(s.info, batch, -1, "solve_symmetric");
+            EXPECT_TRUE(MV<T>::all_close(q, P, P0, Real<T>(0))) << "A was modified";
+        }
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) elem<T>(A, i, j, bad) = T(0);
+        expect_info(linalg::solve_symmetric(q, A, B).info, batch, bad, "solve_symmetric, zero item");
+    }
+}
+
+TYPED_TEST(LinalgTyped, GeneralizedEighBothTrianglesTypesAndInfo) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int n = 10, batch = 5, bad = 3;
+    auto A = make<T>(q, n, n, batch, Fill::hermitian, 93);
+    auto M = make<T>(q, n, n, batch, Fill::spd, 94);
+    for (Uplo uplo : {Uplo::Lower, Uplo::Upper}) {
+        const auto Ap = padded<T>(q, poison_other_triangle<T>(q, A, uplo));
+        const auto Mp = padded<T>(q, poison_other_triangle<T>(q, M, uplo));
+        const auto A0 = Ap.clone(), M0 = Mp.clone();
+        auto e = linalg::eigh(q, Ap, Mp, uplo);
+        EXPECT_VERIFY(T, verify::Check::eigen_residual, n,
+                      MV<T>::generalized_eigen_residual(q, A, M, e.vectors, VectorView<Real<T>>(e.values.data(), n, batch),
+                                                        1, A.all_items()));
+        expect_info(e.info, batch, -1, "generalized eigh");
+        test_utils::expect_eigenvalues_agree<T>(linalg::eigvalsh(q, Ap, Mp, uplo), e.values, n, batch);
+        EXPECT_TRUE(MV<T>::all_close(q, Ap, A0, Real<T>(0))) << "A was modified";
+        EXPECT_TRUE(MV<T>::all_close(q, Mp, M0, Real<T>(0))) << "B was modified";
+
+        auto e2 = linalg::eigh(q, Ap, Mp, uplo, 2);
+        EXPECT_VERIFY(T, verify::Check::eigen_residual, n,
+                      MV<T>::generalized_eigen_residual(q, A, M, e2.vectors, VectorView<Real<T>>(e2.values.data(), n, batch),
+                                                        2, A.all_items()));
+    }
+    elem<T>(M, 0, 0, bad) = T(-1);
+    auto e = linalg::eigh(q, A, M);
+    expect_info(e.info, batch, bad, "generalized eigh, B not positive definite");
+    EXPECT_GT(e.info[bad], n);
+}
+
+TYPED_TEST(LinalgTyped, MatrixFunctionBothTrianglesAndInfo) {
+    using T = TypeParam;
+    using F = SyfnFunction<Real<T>>;
+    auto& q = this->q;
+    const int n = 11, batch = 4, bad = 1;
+    auto S = make<T>(q, n, n, batch, Fill::spd, 95);
+    for (Uplo uplo : {Uplo::Lower, Uplo::Upper}) {
+        const auto P = padded<T>(q, poison_other_triangle<T>(q, S, uplo));
+        const auto P0 = P.clone();
+        auto root = linalg::matrix_function(q, P, F::sqrt(), uplo);
+        auto inverse = linalg::matrix_function(q, P, F::inverse(), uplo);
+        q.wait();
+        EXPECT_VERIFY(T, verify::Check::solve, n,
+                      MV<T>::solve_residual(q, root.value, root.value, S, S.all_items())) << "sqrt(S)^2 = S";
+        EXPECT_VERIFY(T, verify::Check::solve, n,
+                      MV<T>::solve_residual(q, S, inverse.value, MV<T>(nullptr, 0, 0, 1), S.all_items())) << "S^-1";
+        expect_info(root.info, batch, -1, "matrix_function");
+        EXPECT_TRUE(MV<T>::all_close(q, P, P0, Real<T>(0))) << "A was modified";
+    }
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) elem<T>(S, i, j, bad) = i == j ? T(i == 0 ? -4 : 9) : T(0);
+    auto root = linalg::matrix_function(q, S, F::sqrt());
+    q.wait();
+    expect_info(root.info, batch, bad, "one negative eigenvalue");
+    EXPECT_EQ(root.info[bad], 1);
+}
+
+// A batch mask reaches every wrapper: an active item is the unmasked call's bit for bit, an inactive
+// item reads 0 in every result, info included. The mask is device-only and sits on one operand or on
+// both. Where the build serves an op from a library that cannot skip items, the call is refused.
+TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
+    using T = TypeParam;
+    using R = Real<T>;
+    auto& q = this->q;
+    const int n = 9, m = 12, nrhs = 2, batch = 6;
+    const std::vector<std::uint8_t> on{0, 1, 0, 1, 1, 0};
+    const masked_contract::DeviceMask mask(q, on);
+    const auto G = padded<T>(q, make<T>(q, n, n, batch, Fill::pivoted, 101));
+    const auto H = padded<T>(q, make<T>(q, n, n, batch, Fill::hermitian, 102));
+    const auto S = padded<T>(q, make<T>(q, n, n, batch, Fill::spd, 103));
+    const auto Bm = padded<T>(q, make<T>(q, n, nrhs, batch, Fill::general, 104));
+    const auto Tall = padded<T>(q, make<T>(q, m, n, batch, Fill::general, 105));
+    Vector<T> x(n, batch);
+    for (int b = 0; b < batch; ++b)
+        for (int i = 0; i < n; ++i) x(i, b) = elem<T>(Bm, i, 0, b);
+
+    int ran = 0;
+    // `call(f)` runs the wrapper with f as the identity, then attaching the mask; `collect` appends
+    // the result's bytes per item.
+    using Bytes = std::vector<std::vector<std::byte>>;
+    const auto matrix = [&](Bytes& out, const Matrix<T>& M) {
+        for (int b = 0; b < batch; ++b)
+            for (int j = 0; j < M.cols(); ++j) {
+                const auto* p = reinterpret_cast<const std::byte*>(&elem<T>(M, 0, j, b));
+                out[size_t(b)].insert(out[size_t(b)].end(), p, p + sizeof(T) * size_t(M.rows()));
+            }
+    };
+    const auto items = [&](Bytes& out, const auto& v) {
+        const std::size_t per = v.size() / size_t(batch) * sizeof(v[0]);
+        const auto* p = reinterpret_cast<const std::byte*>(v.data());
+        for (int b = 0; b < batch; ++b) out[size_t(b)].insert(out[size_t(b)].end(), p + size_t(b) * per, p + size_t(b + 1) * per);
+    };
+    const auto check = [&](const char* what, auto call, auto collect) {
+        SCOPED_TRACE(what);
+        Bytes want(batch), got(batch);
+        auto plain = call([](const auto& v) { return v.with_batch_mask(Span<const std::uint8_t>{}); });
+        q.wait();
+        collect(want, plain);
+        try {
+            auto masked = call([&](const auto& v) { return v.with_batch_mask(mask.span()); });
+            q.wait();
+            collect(got, masked);
+        } catch (const batchlas::unsupported&) {
+            return;  // a library-only route: refused, as the masked op itself is
+        }
+        ++ran;
+        for (int b = 0; b < batch; ++b) {
+            if (on[size_t(b)]) {
+                EXPECT_TRUE(got[size_t(b)] == want[size_t(b)]) << "active item " << b << " differs from the unmasked call";
+            } else {
+                EXPECT_TRUE(std::all_of(got[size_t(b)].begin(), got[size_t(b)].end(), [](std::byte v) { return v == std::byte{0}; }))
+                    << "inactive item " << b << " is not zero";
+            }
+            EXPECT_FALSE(std::all_of(want[size_t(b)].begin(), want[size_t(b)].end(), [](std::byte v) { return v == std::byte{0}; }))
+                << "the unmasked item " << b << " is zero, so the check proves nothing";
+        }
+    };
+    const auto mat = [&](Bytes& o, const auto& r) { matrix(o, r); };
+    const auto solved = [&](Bytes& o, const auto& r) { matrix(o, r.x); items(o, r.info); };
+    const auto eig = [&](Bytes& o, const auto& r) { items(o, r.values); matrix(o, r.vectors); items(o, r.info); };
+    const auto values = [&](Bytes& o, const auto& r) { items(o, r); };
+    const auto subset = [&](Bytes& o, const auto& r) {
+        items(o, r.values);
+        if (r.vectors.cols() > 0) matrix(o, r.vectors);
+        items(o, r.count);
+        items(o, r.info);
+    };
+    SyevxParams<T> two;
+    two.select = SyevxSelect::Index;
+    two.il = 0, two.iu = 1;
+
+    check("add", [&](auto f) { return linalg::add(q, f(G), f(H)); }, mat);
+    check("subtract", [&](auto f) { return linalg::subtract(q, f(G), H); }, mat);
+    check("multiply", [&](auto f) { return linalg::multiply(q, G, f(H)); }, mat);
+    check("divide", [&](auto f) { return linalg::divide(q, f(G), f(H)); }, mat);
+    check("scaled", [&](auto f) { return linalg::scaled(q, f(G), T(2)); }, mat);
+    check("triu", [&](auto f) { return linalg::triu(q, f(G)); }, mat);
+    check("tril", [&](auto f) { return linalg::tril(q, f(G)); }, mat);
+    check("matmul", [&](auto f) { return linalg::matmul(q, f(G), Bm); }, mat);
+    check("gram", [&](auto f) { return linalg::gram(q, f(Tall)); }, mat);
+    check("solve_triangular", [&](auto f) { return linalg::solve_triangular(q, f(S), Bm); }, mat);
+    check("cholesky", [&](auto f) { return linalg::cholesky(q, f(S)); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.factor); items(o, r.info); });
+    check("eigvalsh", [&](auto f) { return linalg::eigvalsh(q, f(H)); }, values);
+    check("eigh", [&](auto f) { return linalg::eigh(q, f(H)); }, eig);
+    check("eigh, generalized", [&](auto f) { return linalg::eigh(q, H, f(S)); }, eig);
+    check("eigvalsh, generalized", [&](auto f) { return linalg::eigvalsh(q, f(H), S); }, values);
+    check("eigh, subset", [&](auto f) { return linalg::eigh(q, f(H), two); }, subset);
+    check("eigvalsh, subset", [&](auto f) { return linalg::eigvalsh(q, f(H), two); }, subset);
+    check("matrix_function", [&](auto f) { return linalg::matrix_function(q, f(S), SyfnFunction<R>::sqrt()); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.value); items(o, r.info); });
+    check("solve", [&](auto f) { return linalg::solve(q, f(G), Bm); }, solved);
+    check("solve^H", [&](auto f) { return linalg::solve(q, G, f(Bm), Transpose::ConjTrans); }, solved);
+    check("solve_spd", [&](auto f) { return linalg::solve_spd(q, f(S), Bm); }, solved);
+    check("solve_symmetric", [&](auto f) { return linalg::solve_symmetric(q, G, f(Bm)); }, solved);
+    check("inv", [&](auto f) { return linalg::inv(q, f(G)); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.inverse); items(o, r.info); });
+    check("svd", [&](auto f) { return linalg::svd(q, f(Tall), SvdVectors::Thin); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.U); items(o, r.values); matrix(o, r.Vh); items(o, r.info); });
+    check("svd, U only", [&](auto f) { return linalg::svd(q, f(Tall), {.jobu = SvdVectors::Thin, .jobvh = SvdVectors::None}); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.U); items(o, r.values); items(o, r.info); });
+    check("lu", [&](auto f) { return linalg::lu(q, f(G)); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.factors); items(o, r.pivots); items(o, r.info); });
+    check("qr", [&](auto f) { return linalg::qr(q, f(Tall)); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.q); matrix(o, r.r); });
+
+    // The unmasked matvec may come from a library, whose rounding is its own: check the product instead.
+    const auto y = linalg::matvec(q, G.with_batch_mask(mask.span()), VectorView<T>(x));
+    q.wait();
+    const std::vector<int> active{1, 3, 4};
+    EXPECT_VERIFY(T, verify::Check::blas, n,
+                  MV<T>::gemv_backward_error(q, G, Transpose::NoTrans, x, y, y, T(1), T(0), active)) << "matvec";
+    for (int b : {0, 2, 5})
+        for (int i = 0; i < n; ++i) EXPECT_EQ(y(i, b), T(0)) << "matvec, inactive item " << b;
+
+    EXPECT_GE(ran, 12) << "too few wrappers accepted a mask for this test to mean anything";
+
+    const masked_contract::DeviceMask other(q, on);
+    EXPECT_THROW((void)linalg::solve(q, G.with_batch_mask(mask.span()), Bm.with_batch_mask(other.span())),
+                 batchlas::invalid_argument);
 }
 
 TYPED_TEST(LinalgTyped, SolveTriangularEverySideTriangleAndOp) {

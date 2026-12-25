@@ -54,6 +54,8 @@ Three decisions are fixed:
   `linalg` elementwise helpers and `transpose`. Masked, they skip their memset and memcpy fast
   paths. `fill_random_sparse_hermitian` throws `batchlas::unsupported`, because it builds the row
   offsets on the host.
+- **The `linalg` layer** passes the operands' mask to every call it makes. Its results are new
+  matrices, so an inactive item of a result reads 0.
 
 ## The kernel contract {#masked-batches-kernel-contract}
 
