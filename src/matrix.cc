@@ -1589,6 +1589,8 @@ Event MatrixView<T, MType>::fill_random_sparse_hermitian(const Queue& ctx,
             values_ptr[value_base + diag_pos] = csr_random_make_diagonal<T>(offdiag_sums_data[row_base + row] + diagonal_boost);
         }
     });
+    // The kernel reads the scratch vectors above, which are freed on return.
+    ctx.wait_and_throw();
 
     return ctx.get_event();
 }
