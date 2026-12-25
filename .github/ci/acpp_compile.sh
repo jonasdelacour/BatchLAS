@@ -1,5 +1,6 @@
 #!/bin/sh
 # GPU-less AdaptiveCpp compile gate: configure BatchLAS with acpp, then build every target.
+# acpp_test.sh runs the result.
 #
 #   .github/ci/acpp_compile.sh <acpp-prefix> <build-dir> [extra cmake args...]
 #
@@ -53,5 +54,5 @@ grep -q '^BATCHLAS_SYCL_IMPL_RESOLVED:INTERNAL=ACPP$' "$build/CMakeCache.txt" \
 cmake --build "$build" -j "$jobs"
 
 # `all` must have produced every registered test executable: one that fell out of `all` was not
-# compiled, and nothing runs the tests here to notice.
+# compiled.
 python3 -I "$src/.github/ci/check_built_tests.py" "$build"

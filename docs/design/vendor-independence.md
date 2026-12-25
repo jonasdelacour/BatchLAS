@@ -260,7 +260,7 @@ is present is not a kernel that runs.
 |---|---|---|
 | configure | `-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF -DBATCHLAS_ENABLE_CUDA=ON` | preset `acpp-metal-tests` |
 | result | `BATCHLAS_HAS_CUDA_BACKEND 1`, every vendor library 0 | `BATCHLAS_HAS_SYCL_BACKEND 1`; double on the host (NETLIB, OpenBLAS) |
-| CI | nightly "Vendor-free configure, build and ctest", `continue-on-error`: reports, never gates | not in CI |
+| CI | nightly `gpu-gate`, once a GPU runner is registered: the build gates, the tests only report | not in CI |
 | ledger | none: no per-case list has been recorded on the current tree | `tests/known-failures-acpp-metal.txt` |
 
 Both build, link, load and run; the vendor-free CUDA suite is not green. Do not measure it by pass

@@ -257,7 +257,8 @@ On top of @ref dev_agent_guide §10:
 
 - Hosted job `acpp-compile` ([CI](../ci.md#the-acpp-compile-job), `.github/ci/build_adaptivecpp.sh`)
   builds AdaptiveCpp 25.10 (cached) and compiles every target with `--acpp-targets=generic`, CUDA
-  off; it runs nothing and turns red when a DPC++-only construct leaks in.
+  off, so it turns red when a DPC++-only construct leaks in. It then runs the tests on the CPU against
+  `tests/known-failures-acpp-cpu.txt`.
 - The full acpp gate is local: an `acpp-tests` tree against its ledger, plus `acpp_jit_tests`.
 
 ## Rejected alternatives {#sycl-impl-decisions}

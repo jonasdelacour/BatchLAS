@@ -37,8 +37,8 @@ scripts/ctest_gpus.sh --test-dir build-vf -L eig  # another tree
   trees run plain serial `ctest`.
 - `syev_cta_tests` and `consumer_package_tests` are `RUN_SERIAL`. Plain `ctest` without
   `--resource-spec-file` ignores the resource groups.
-- Use the serial run for a `GTEST_OUTPUT=xml:<dir>/` gate (docs/ci.md): a route-pinned rerun
-  writes the same file name as its twin, and in parallel they can overlap.
+- A route-pinned rerun writes its `GTEST_OUTPUT=xml:<dir>/` report beside its twin's, so the two
+  share a `RESOURCE_LOCK` and never overlap; which of them gets the `_1` name is not fixed in parallel.
 
 Validated on threadripper02 only (2 slots per GPU is 6x faster than serial, agent guide §8).
 Keep each gate tree's ctest serial on the 2x RTX 4090 box (zero swap; OOM kills under
