@@ -14,6 +14,12 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ## [Unreleased] {#changelog-unreleased}
 
+### Fixed {#changelog-unreleased-fixed}
+
+- DPC++: vendor calls (cuBLAS, cuSOLVER, cuSPARSE and the ROCm libraries) no longer overtake a
+  pending `host_task`, or work queued behind one, on the same queue. They read unfinished data
+  before. Such a call now blocks the caller until that work is done.
+
 ## [2.0.0] - 2026-12-24 {#changelog-2-0-0}
 
 A major release: #272 and #273 break source and binary compatibility with 1.0.0. The SONAME is

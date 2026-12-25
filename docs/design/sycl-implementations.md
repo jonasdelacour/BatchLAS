@@ -33,7 +33,8 @@ JIT-compiled at first launch); a third configuration is acpp with its Metal back
 ### Runtime: one interop seam {#sycl-impl-runtime-interop-seam}
 
 `src/sycl/impl.hh` (`batchlas::impl`) holds every implementation difference above the kernel level;
-on DPC++ each helper is the plain DPC++ call.
+on DPC++ each helper is the plain DPC++ call, except `run_native`, which submits `f` with
+`ext_codeplay_enqueue_native_command` so that it cannot overtake a pending `host_task`.
 
 | Helper | acpp |
 | --- | --- |

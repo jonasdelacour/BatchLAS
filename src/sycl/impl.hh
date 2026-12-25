@@ -109,14 +109,18 @@ auto query_stream(Q& q) {
 #endif
 }
 
-// Runs f(native stream) ordered in q. DPC++: inline on get_native's stream, exactly as the call
-// sites did. acpp: inside a custom operation, valid for in-order and out-of-order queues, and
-// finished (host side) when this returns. f is copied, so it captures by value; it must not
-// submit to q. Q is QueueImpl: an untraced submit_and_record keeps vendor work out of the kernel trace, as on
-// DPC++, while still recording the queue's last event.
+inline sycl::event submit_barrier(sycl::queue& q);
+
+// Runs f(native stream) as a command of q, after all work submitted to it, and returns once f has
+// returned on the host. DPC++: ext_codeplay_enqueue_native_command; acpp: a custom operation. Both
+// normally run f inside submit. f is copied, so it captures by value; it must not submit to q.
+// DPC++ defers f while a host_task, or work queued behind one, is pending: this then blocks until
+// that work and f's have finished. Calling f on get_native's stream instead overtakes such work,
+// which the runtime has not put on the stream yet.
+// Q is QueueImpl: an untraced submit_and_record keeps vendor work out of the kernel trace while
+// still recording the queue's last event.
 template <Native N, typename Q, typename F>
 void run_native(Q& q, F f) {
-#if BATCHLAS_SYCL_IMPL_ACPP
     struct State {
         std::atomic<bool> done{false};
         std::exception_ptr error;
@@ -124,29 +128,38 @@ void run_native(Q& q, F f) {
     auto state = std::make_shared<State>();
     // Out-of-order: after all prior work, as a host call between submissions would be.
     std::vector<sycl::event> deps;
-    if (!q.is_in_order()) deps = q.get_wait_list();
+    if (!q.is_in_order()) {
+#if BATCHLAS_SYCL_IMPL_ACPP
+        deps = q.get_wait_list();
+#else
+        deps.push_back(submit_barrier(q));
+#endif
+    }
+    const auto command = [f, state](sycl::interop_handle ih) {
+        try {
+            F call = f;  // f may be a mutable lambda; the command itself is invoked const
+            call(ih.get_native_queue<backend_v<N>>());
+        } catch (...) {
+            state->error = std::current_exception();
+        }
+        state->done.store(true, std::memory_order_release);
+    };
     sycl::event e = q.submit_and_record(nullptr, [&] {
         return static_cast<sycl::queue&>(q).submit([&](sycl::handler& h) {
             h.depends_on(deps);
-            h.AdaptiveCpp_enqueue_custom_operation([f, state](sycl::interop_handle& ih) {
-                try {
-                    F call = f;  // f may be a mutable lambda; the operation itself is invoked const
-                    call(ih.get_native_queue<backend_v<N>>());
-                } catch (...) {
-                    state->error = std::current_exception();
-                }
-                state->done.store(true, std::memory_order_release);
-            });
+#if BATCHLAS_SYCL_IMPL_ACPP
+            h.AdaptiveCpp_enqueue_custom_operation(command);
+#else
+            h.ext_codeplay_enqueue_native_command(command);
+#endif
         });
     }, /*traced=*/false);
-    // acpp 25.10 runs the operation inside submit (in-order and out-of-order alike). Should a
-    // scheduler defer it, wait: the error must reach the caller, and the caller's static vendor
+    // Deferred: wait, because the error must reach the caller and the caller's static vendor
     // handle must never be used by two threads at once.
     if (!state->done.load(std::memory_order_acquire)) e.wait();
-    if (state->done.load(std::memory_order_acquire) && state->error) std::rethrow_exception(state->error);
-#else
-    f(sycl::get_native<backend_v<N>>(q));
-#endif
+    if (!state->done.load(std::memory_order_acquire))
+        throw sycl::exception(sycl::make_error_code(sycl::errc::runtime), "run_native: the vendor call never ran");
+    if (state->error) std::rethrow_exception(state->error);
 }
 
 // Barrier after all prior work of q, or after `wait_list` only (out-of-order queue).
