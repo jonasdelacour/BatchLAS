@@ -12,6 +12,8 @@
 #include <complex>
 #include <iostream>
 #include <src/queue.hh>
+#include <src/select/select.hh>
+#include <src/select/vendor.hh>
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +23,7 @@
 #include <cstdlib>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -745,6 +748,110 @@ TEST(SyclInterop, QueueFromSyclSharesContext) {
     sycl::free(c, plain);
     sycl::free(c0, plain);
 }
+
+#if BATCHLAS_HAS_CUDA_BACKEND && !BATCHLAS_SYCL_IMPL_ACPP  // AdaptiveCpp has no host_task
+// A vendor call must not overtake a pending host_task, work queued behind one, or an enqueue()d
+// event of another queue's host_task. The host_task sleeps past the few ms an overtaking gemm
+// takes, then writes A; the stale A is finite and valid, so an overtaking gemm gives a wrong C
+// instead of a GPU fault. The warm-up keeps cuBLAS's initialisation out of the sleep.
+TEST(VendorOrdering, GemmWaitsForPendingHostTask) {
+    if constexpr (!select::kHasCudaVendor) {
+        GTEST_SKIP() << "no CUDA vendor libraries";
+    } else {
+        using T = std::complex<float>;
+        using MV = batchlas::MatrixView<T, batchlas::MatrixFormat::Dense>;
+        enum class Behind { HostTask, CopyAfterHostTask, EnqueuedEvent };
+        constexpr int m = 13, n = 9, k = 11, batch = 3;
+        constexpr int lda = m + 3, ldb = k + 2, ldc = m + 5;
+        constexpr int sa = lda * k + 7, sb = ldb * n + 5, sc = ldc * n + 11;
+        const T alpha(1.5f, -0.5f), beta(0.25f, 0.75f);
+        for (const bool in_order : {true, false}) {
+            const auto root = cuda_gpu_queue();
+            if (!root) GTEST_SKIP() << "no CUDA GPU";
+            Queue q(*root, in_order), other(*root, true);
+            sycl::queue& sq = batchlas::sycl_queue(q);
+            const auto make = [&](int len, int seed) {
+                T* p = sycl::malloc_shared<T>(size_t(len) * batch, sq);
+                for (int i = 0; i < len * batch; ++i)
+                    p[i] = T(float((i * 7 + seed) % 13) / 13.0f - 0.4f, float((i * 5 + 2 * seed) % 11) / 11.0f - 0.3f);
+                return p;
+            };
+            T* const a = make(sa, 1);
+            T* const a_new = make(sa, 4);
+            T* const b = make(sb, 2);
+            T* const c = make(sc, 3);
+            T* const c0 = make(sc, 3);
+            const MV A(a, m, k, lda, sa, batch), A_new(a_new, m, k, lda, sa, batch), B(b, k, n, ldb, sb, batch),
+                C(c, m, n, ldc, sc, batch), C0(c0, m, n, ldc, sc, batch);
+            const auto vendor_gemm = [&] {
+                const select::ScopedPin<std::string> pin("gemm", "vendor", select::StrictPin{});
+                batchlas::gemm(q, A, B, C, {.alpha = alpha, .beta = beta});
+            };
+            vendor_gemm();
+            q.wait();
+            for (const Behind behind : {Behind::HostTask, Behind::CopyAfterHostTask, Behind::EnqueuedEvent}) {
+                std::fill(a, a + size_t(sa) * batch, T(0.5f, 0.25f));
+                std::copy(c0, c0 + size_t(sc) * batch, c);
+                const auto late_write = [=](sycl::handler& h) {
+                    h.host_task([=] {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                        if (behind != Behind::CopyAfterHostTask) std::copy(a_new, a_new + size_t(sa) * batch, a);
+                    });
+                };
+                if (behind == Behind::EnqueuedEvent) {
+                    q.enqueue(batchlas::event_from_sycl(batchlas::sycl_queue(other).submit(late_write)));
+                } else {
+                    const sycl::event held = sq.submit(late_write);
+                    if (behind == Behind::CopyAfterHostTask) sq.memcpy(a, a_new, sizeof(T) * sa * batch, held);
+                }
+                vendor_gemm();
+                q.wait();
+                other.wait();
+                const double err = MV::gemm_backward_error(q, A_new, Transpose::NoTrans, B, Transpose::NoTrans, C0, C,
+                                                           MV::up(alpha), MV::up(beta), C.all_items());
+                EXPECT_VERIFY(T, batchlas::verify::Check::blas, k, err)
+                    << "in_order " << in_order << ", case " << static_cast<int>(behind);
+            }
+            for (T* p : {a, a_new, b, c, c0}) sycl::free(p, sq);
+        }
+    }
+}
+
+// The call runs once, after the host_task, before run_native returns, and its exception reaches
+// the caller with its type, whether the runtime runs the command at once or defers it.
+TEST(VendorOrdering, RunNativeRethrowsAndLeavesTheQueueUsable) {
+    for (const bool in_order : {true, false}) {
+        const auto root = cuda_gpu_queue();
+        if (!root) GTEST_SKIP() << "no CUDA GPU";
+        Queue q(*root, in_order);
+        for (const bool deferred : {false, true}) {
+            std::atomic<int> host_done{deferred ? 0 : 1}, calls{0};
+            std::atomic<bool> early{false};
+            if (deferred) {
+                q->submit([&](sycl::handler& h) {
+                    h.host_task([&] {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                        host_done = 1;
+                    });
+                });
+            }
+            const auto call = [&](bool fail) {
+                impl::run_native<impl::Native::Cuda>(*q, [&, fail](auto stream) {
+                    if (stream == nullptr || host_done == 0) early = true;
+                    ++calls;
+                    if (fail) throw std::out_of_range("vendor status");
+                });
+            };
+            EXPECT_THROW(call(true), std::out_of_range) << "in_order " << in_order << ", deferred " << deferred;
+            EXPECT_EQ(calls, 1);
+            EXPECT_NO_THROW(call(false));
+            EXPECT_EQ(calls, 2);
+            EXPECT_NO_THROW(q.wait_and_throw());
+            EXPECT_FALSE(early) << "in_order " << in_order << ", deferred " << deferred;
+        }
+    }
+}
+#endif
 
 // Every rejection is a batchlas::device_error. Which cases run depends on the machine: a
 // sub-device needs a partitionable gpu, "not in the context" needs a second device (a second gpu

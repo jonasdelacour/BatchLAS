@@ -285,8 +285,8 @@ TYPED_TEST(SyevTwoStageTest, SpectrumMatchesBlocked) {
 // not free them under that kernel. The gate holds the in-order queue until the call has returned and
 // blocks of the same sizes are taken and zeroed, or for 300 ms: a correct call waits for the kernel
 // and so for the gate. Without that wait the kernel reads freed memory: a crash or a wrong residual.
-// The strict pins keep cuBLAS out: run_native calls it on the CUDA stream at once, past a pending
-// host_task, so behind the gate it would read pointer arrays no kernel has filled yet.
+// The strict pins must stay: a vendor call blocks on the pending host_task (impl::run_native), so one
+// ahead of Q2 would sit out the gate, and the case would pass without the wait it guards.
 TYPED_TEST(SyevTwoStageTest, ScheduleOutlivesTheBackTransform) {
     using T = typename TestFixture::ScalarType;
     using Real = typename base_type<T>::type;

@@ -485,6 +485,10 @@ Lifetime rules: @ref design_workspace.
 else `nullptr`); it belongs to the `Queue`. Work you push to it runs after BatchLAS's; call
 `ctx.create_event_after_external_work()` to make BatchLAS wait for yours.
 
+A `host_task` you submit through `sycl_queue(ctx)` is ordered like any other work. On DPC++ a call
+that uses a vendor library (cuBLAS, cuSOLVER, cuSPARSE, rocBLAS, ...) blocks the calling thread
+while such a task, or work queued behind one, is pending.
+
 `<batchlas/sycl_interop.hh>`, the one header that includes `<sycl/sycl.hpp>`, provides
 `sycl_queue(ctx)`, `sycl_event(e)`, `event_from_sycl(ev)` (pass to `ctx.enqueue`) and
 `queue_from_sycl(context, device, in_order)`, which builds a `Queue` in your SYCL context so USM

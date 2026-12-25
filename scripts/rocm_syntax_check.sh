@@ -18,9 +18,9 @@
 #
 # THE ONE EXPECTED ERROR
 #
-# This DPC++ is built for CUDA only, so `sycl::get_native<ext_oneapi_hip>` in
-# src/sycl/impl.hh has no matching overload, once per run_native/query_stream
-# instantiation. That is a property of the toolchain, not of the code. So the
+# This DPC++ is built for CUDA only, so `sycl::get_native<ext_oneapi_hip>` and
+# `interop_handle::get_native_queue<ext_oneapi_hip>` in src/sycl/impl.hh have no
+# matching overload, once per query_stream/run_native instantiation. That is a property of the toolchain, not of the code. So the
 # gate is: only that error (any count, hence -ferror-limit=0) and nothing else.
 # Any other diagnostic is a real defect in the ROCm sources.
 #
@@ -39,7 +39,7 @@ BUILD_INCLUDE="${BATCHLAS_BUILD_INCLUDE:-build/include}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-EXPECTED_ERROR="no matching function for call to 'get_native'"
+EXPECTED_ERROR="no matching \(member \)\?function for call to 'get_native\(_queue\)\?'"
 
 if [ ! -f "$BUILD_INCLUDE/batchlas/backend_config.h" ]; then
     echo "error: $BUILD_INCLUDE/batchlas/backend_config.h not found."
