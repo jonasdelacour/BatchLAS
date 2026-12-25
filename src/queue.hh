@@ -314,9 +314,13 @@ struct QueueImpl : public sycl::queue{
 
 #if BATCHLAS_SYCL_IMPL_ACPP && BATCHLAS_HAS_SYCL_BACKEND
     bool metal_ = impl::is_metal(impl::backend_of(get_device()));
-    bool omp_in_order_ = is_in_order() && get_device().is_cpu();
 #else
     static constexpr bool metal_ = false;
+#endif
+    // Not tied to the SYCL backend: a CPU-only acpp build derives in-order queues too.
+#if BATCHLAS_SYCL_IMPL_ACPP
+    bool omp_in_order_ = is_in_order() && get_device().is_cpu();
+#else
     static constexpr bool omp_in_order_ = false;
 #endif
 

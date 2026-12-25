@@ -17,12 +17,10 @@ rm -rf "$report/gtest-xml" "$report/appdb"
 mkdir -p "$report/gtest-xml" "$report/appdb"
 report=$(CDPATH= cd -- "$report" && pwd)
 
-# Cases left out because the ledger can only excuse a case that ends.
-#   OutOfOrderEighSvdGramOrderTheirLaunches: hangs. AdaptiveCpp's OpenMP backend destroys a
-#     temporary queue on that queue's own worker thread, which then waits for itself.
+# Cases left out because they are too slow for this device:
 #   StebzMatchesHostRoute, SteinMatchesHostRoute: 100 s and 300 s per scalar type.
 # A <name>_heavy or route-pinned entry passes its own --gtest_filter, which wins over this one.
-export GTEST_FILTER='-LinalgWrappers.OutOfOrderEighSvdGramOrderTheirLaunches:DeviceApiStebzStein/*.StebzMatchesHostRoute:DeviceApiStebzStein/*.SteinMatchesHostRoute'
+export GTEST_FILTER='-DeviceApiStebzStein/*.StebzMatchesHostRoute:DeviceApiStebzStein/*.SteinMatchesHostRoute'
 
 # One OpenMP and BLAS thread per test: the tests themselves fill the cores. Level 1 is
 # AdaptiveCpp's default (one module per kernel), pinned because level 0 crashes its JIT compiler
