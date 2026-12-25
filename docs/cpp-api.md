@@ -287,7 +287,8 @@ The structs are in @ref api_options. Defaults: `alpha = 1`, `beta = 0`, `side = 
 
 - **Option struct, backend from the queue:** the dense BLAS calls, and `potrf`, `getrs`, `syev`,
   `ormqr`, `gesvd`, `ortho` with an optional trailing workspace. `getrf`, `getri`, `geqrf`, `orgqr`
-  take no options and lease their workspace (`getrf(ctx, A, pivots)`).
+  take no options and lease their workspace (`getrf(ctx, A, pivots)`); `gtsv`, `pttrf` and `pttrs`
+  need none.
 - **Positional with a workspace span:** `gesv`, `posv`, `spmm` and the extension surface; lease
   the span yourself ([Workspaces](#workspaces-come-from-the-queues-arena)).
 - **Explicit `f<Backend, T>(...)` only:** entry points whose template arguments cannot be deduced,
@@ -388,8 +389,8 @@ try {
 
 ### Per-item status
 
-`potrf`, `getrf`, `getri`, `gesv`, `posv`, `potri`, `sytrf`, `sysv`, `sygvd` and the eigen/SVD
-routines take an optional `Span<int32_t> info`, one entry per batch item, LAPACK convention (`0`
+`potrf`, `getrf`, `getri`, `gesv`, `posv`, `potri`, `sytrf`, `sysv`, `gtsv`, `pttrf`, `sygvd` and the
+eigen/SVD routines take an optional `Span<int32_t> info`, one entry per batch item, LAPACK convention (`0`
 good). It is a field on `PotrfOptions` and a trailing parameter elsewhere. Empty (the default)
 costs nothing; a non-empty span shorter than the batch throws. `info` flags only an exactly
 singular (or not positive-definite) item: a near-singular one reports `0`, so check the residual

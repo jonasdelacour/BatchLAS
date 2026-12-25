@@ -14,6 +14,12 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ## [Unreleased] {#changelog-unreleased}
 
+### Added {#changelog-unreleased-added}
+
+- Batched tridiagonal solves: `gtsv` (general, partial pivoting), `pttrf` and `pttrs` (Hermitian
+  positive definite \f$L D L^H\f$), LAPACK semantics with per-item `info`. They need no workspace, take
+  any number of right-hand sides, and read packed or interleaved diagonals (@ref algo_gtsv).
+
 ### Fixed {#changelog-unreleased-fixed}
 
 - `syev_two_stage` with eigenvectors, on a GPU backend, could return and free the reflector schedule

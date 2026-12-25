@@ -1,0 +1,71 @@
+# gtsv, pttrf, pttrs: batched tridiagonal solves {#algo_gtsv}
+
+> **Status:** current · checked on a CPU device 2026-12-25; no GPU timing yet.
+
+`gtsv` solves \f$A X = B\f$ for general tridiagonal \f$A\f$ by Gaussian elimination with partial
+pivoting (LAPACK `?gtsv` [1]). `pttrf` factors a Hermitian positive definite tridiagonal as
+\f$L D L^H\f$ and `pttrs` solves with the factor (`?pttrf`, `?pttrs` [2, 3]). Each is one kernel for
+every backend, shape and scalar type: no kernel selection, tuned table or workspace.
+
+## gtsv: elimination with row interchanges
+
+With subdiagonal \f$l\f$, diagonal \f$d\f$ and superdiagonal \f$u\f$, step \f$i\f$ sees two rows, the
+current pivot row \f$(\delta, \upsilon, 0)\f$ and row \f$i+1\f$, \f$(l_i, d_{i+1}, u_{i+1})\f$. The one
+with the larger leading entry (`cabs1` for complex, a tie keeps the order) becomes row \f$i\f$ of
+\f$U\f$ and eliminates the other, so \f$|f| \le 1\f$ (complex: in `cabs1`, up to rounding by
+\f$\sqrt 2\f$):
+
+| | Row \f$i\f$ of \f$U\f$ | \f$f\f$ | Next pivot row |
+| --- | --- | --- | --- |
+| no interchange | \f$(\delta,\ \upsilon,\ 0)\f$ | \f$l_i / \delta\f$ | \f$(d_{i+1} - f\upsilon,\ u_{i+1})\f$ |
+| interchange | \f$(l_i,\ d_{i+1},\ u_{i+1})\f$ | \f$\delta / l_i\f$ | \f$(\upsilon - f d_{i+1},\ -f u_{i+1})\f$ |
+
+\f$U\f$ has two superdiagonals and overwrites \f$d\f$, \f$u\f$ and \f$l\f$. The right-hand sides take
+the same steps, then \f$x_i = (b_i - u_i x_{i+1} - u^{(2)}_i x_{i+2}) / d_i\f$ runs upwards. `info` is
+the first \f$i\f$ with \f$U_{ii} = 0\f$.
+
+Cyclic reduction and its parallel variants expose parallelism inside one system but do not pivot, so
+they need diagonal dominance or similar for their accuracy; they are not used here.
+
+## pttrf: the positive definite recurrence
+
+\f$\ell_i = e_i / d_i\f$, \f$d_{i+1} \leftarrow d_{i+1} - |e_i|^2 / d_i\f$, with `info` the first
+\f$i\f$ whose \f$d_i\f$ is not positive (NaN included). `pttrs` runs \f$L y = b\f$ down and
+\f$L^H x = D^{-1} y\f$ up. The same numbers factor \f$U^H D U\f$ when \f$e\f$ was the superdiagonal;
+`uplo` then only moves the conjugate.
+
+## gtsv: tiled streaming
+
+The recurrences are serial in \f$i\f$, so the batch is the parallelism: a work-group owns 32 items,
+one per lane (`src/kernels/common/batch_tile.hh`). A lane reading its own packed item would touch one
+element per cache line, 32 lines per instruction. Instead the group streams the items through a tile
+of local memory, a few rows per pass:
+
+1. the lanes together copy the next rows of all 32 items into the tile, neighbouring lanes reading
+   neighbouring addresses;
+2. each lane eliminates its own item inside the tile;
+3. the lanes together copy the finished rows back, in place.
+
+So global traffic is coalesced for both layouts: a packed operand (`inc` 1) is copied down its rows,
+an interleaved one (`stride` 1) across its items. For `gtsv` with one right-hand side each row costs
+4 reads and 4 writes on the way down, 4 reads and 1 write on the way up, plus the rows two passes
+share. The multipliers stay in the tile while every right-hand side passes through, which is why no
+workspace is needed for any \f$n_{\mathrm{rhs}}\f$.
+
+- **Rows per pass** is the only size the kernels choose: the largest of 32, 16, 8, 4 whose tiles take
+  at most a quarter of the device's local memory. It is a rule, not a table, and it is untimed.
+- **Limit.** One item occupies one lane, so a batch of a few hundred leaves most of a large GPU idle
+  however long the systems are. Small batches of long systems need a method that splits the system
+  (partitioning with pivoting inside each part); that is not implemented.
+
+## gtsv: tests
+
+`tests/gtsv_tests.cc`: every order 1 to 70, 130 and 257; both layouts bit-identical; \f$U\f$ against
+LAPACK's recurrence with every step and with no step interchanging; `info` at the first, last and
+pass-boundary rows; batch masks; 2048 identical items bit-identical.
+
+## gtsv: references
+
+1. LAPACK, `DGTSV`. https://github.com/Reference-LAPACK/lapack/blob/master/SRC/dgtsv.f
+2. LAPACK, `ZPTTRF`. https://github.com/Reference-LAPACK/lapack/blob/master/SRC/zpttrf.f
+3. LAPACK, `ZPTTRS`. https://github.com/Reference-LAPACK/lapack/blob/master/SRC/zpttrs.f
