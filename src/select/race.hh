@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+/// @file
+/// @brief Pilot of table-free selection: a short rule list per op, optionally settled by a race on
+/// the caller's device. evidence: docs/design/rules-and-race.md @ingroup api_selection
+
+#include <batchlas/export.hh>
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace batchlas::select {
+
+/// One field of a lookup key, value as text; a Key lists the fields an op's table keys name.
+struct KeyField {
+    std::string name;
+    std::string value;
+    KeyField(std::string_view n, std::string_view v) : name(n), value(v) {}
+    KeyField(std::string_view n, std::int64_t v) : name(n), value(std::to_string(v)) {}
+};
+using Key = std::vector<KeyField>;
+
+}  // namespace batchlas::select
+
+namespace batchlas::select::race {
+
+/// `BATCHLAS_SELECT`: the tuned tables (default), the rules alone, or the rules plus the race.
+enum class Mode { tables, rules, race };
+
+BATCHLAS_API Mode mode();  ///< @throws batchlas::invalid_argument for any other word
+
+struct Rule {
+    std::string_view when;   ///< conditions that must all hold, e.g. "n<=16 jobz=V bytes>4 real"
+    std::string_view order;  ///< spellings, best first
+};
+
+struct RuleSet {
+    std::string_view op;
+    std::string_view weights;     ///< the log keys as "<field>:<weight>", as in a table's `# keys:`
+    std::span<const Rule> rules;  ///< first match first
+};
+
+/// nullptr where the pilot does not cover @p op.
+BATCHLAS_API const RuleSet* rules_of(std::string_view op);
+
+/// Does @p when hold? @throws batchlas::internal_error if it does not parse or names no field.
+BATCHLAS_API bool holds(std::string_view when, std::string_view dtype, const Key& key);
+
+/// Every spelling of the matching rules, first match first, without repeats.
+BATCHLAS_API std::vector<std::string> ranked(const RuleSet& set, std::string_view dtype, const Key& key);
+
+inline constexpr std::size_t kArms = 4;
+inline constexpr int kTimedRuns = 2;        ///< per arm, after one untimed run
+inline constexpr double kGrossLoser = 1.5;  ///< an arm this far behind the leader leaves
+inline constexpr double kTie = 1.03;        ///< ties keep the arms' order
+inline constexpr double kReach = 3.0;       ///< weighted log2 distance to a settled neighbour
+
+/// One call's part in a race. While `timed`, the caller drains the queue, launches, drains it
+/// again and calls stop(); a ticket destroyed without stop() records nothing.
+class BATCHLAS_API Ticket {
+public:
+    Ticket() = default;
+    Ticket(Ticket&&) noexcept;
+    Ticket& operator=(Ticket&&) = delete;
+    ~Ticket();
+    bool timed() const { return entry_ != nullptr; }
+    void start();
+    void stop();
+
+    std::string spelling;  ///< the arm to launch; empty when no arm can run this call
+    std::string_view tag;  ///< for the trace: "race" or "raced"
+
+private:
+    friend BATCHLAS_API Ticket enter(const RuleSet&, std::string_view, std::string_view, const Key&,
+                                     const std::function<bool(const std::string&)>&);
+    std::shared_ptr<void> entry_;
+    std::size_t arm_ = 0;
+    std::size_t depth_ = 0;
+    std::chrono::steady_clock::time_point t0_{};
+};
+
+/// The arm for one call. A key's first call fixes its arms: the winners of up to two settled
+/// neighbours, then ranked(), restricted to @p runnable, at most kArms.
+BATCHLAS_API Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
+                          const std::function<bool(const std::string&)>& runnable);
+
+/// Every arm a later enter() of this key may return: what a workspace query must cover.
+BATCHLAS_API std::vector<std::string> arms(const RuleSet& set, std::string_view device, std::string_view dtype,
+                                           const Key& key, const std::function<bool(const std::string&)>& runnable);
+
+BATCHLAS_API std::size_t open_races();  ///< begun in this process and not settled
+
+BATCHLAS_API void reset();  ///< forgets every race; the cache file is read again on next use
+
+}  // namespace batchlas::select::race

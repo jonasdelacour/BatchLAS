@@ -166,10 +166,12 @@ size_t syev_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
                         Span<typename base_type<Scalar>::type> eigenvalues, JobType jobtype, Uplo uplo) {
     ops::syev::validate<Scalar>(A, "syev_buffer_size");
     if (A.batch_size() == 0) return 0;
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::syev::spec, ctx, ops::syev::key_of<Scalar>(A, jobtype), ops::syev::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::syev::can_run<Back, Scalar>(k, d, A); });
-    return ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo);
+        [&](const auto& k, const auto& d) { return ops::syev::can_run<Back, Scalar>(k, d, A); },
+        [&](const auto& c) {
+            return ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo);
+        });
 }
 
 namespace ops::syev::detail {

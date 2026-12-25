@@ -14,6 +14,13 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ## [Unreleased] {#changelog-unreleased}
 
+### Added {#changelog-unreleased-added}
+
+- An off-by-default way to choose kernels without tuned tables for gemm, trsm and syev:
+  `BATCHLAS_SELECT=rules` uses a short built-in rule list, and `BATCHLAS_SELECT=race` also times the
+  likeliest kernels during a program's own calls and remembers the winner
+  (@ref design_rules_and_race).
+
 ### Fixed {#changelog-unreleased-fixed}
 
 - `syev_two_stage` with eigenvectors, on a GPU backend, could return and free the reflector schedule
