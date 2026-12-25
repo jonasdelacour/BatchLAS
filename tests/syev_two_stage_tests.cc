@@ -17,8 +17,11 @@
 #include <batchlas/util/sycl-span.hh>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <complex>
+#include <deque>
+#include <future>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -27,6 +30,11 @@
 #include <tests/test_utils.hh>
 
 #include <batchlas/verify/tolerance.hh>
+
+#include <src/kernels/common/two_stage_common.hh>
+#include <src/ops/syev/sytrd/sytrd_sb2st_hh.hh>
+#include <src/queue.hh>
+#include <src/select/select.hh>
 
 using namespace batchlas;
 
@@ -271,6 +279,49 @@ TYPED_TEST(SyevTwoStageTest, SpectrumMatchesBlocked) {
         test_utils::expect_eigenvalues_match_lapacke<T>(A0, w2, n, /*sorted_copy=*/true, A0.all_items());
     }
 }
+
+#if BATCHLAS_HAS_CUDA_BACKEND && !BATCHLAS_SYCL_IMPL_ACPP  // AdaptiveCpp has no host_task for the gate
+// The Q2 back-transform reads its reflector schedule from vectors syev_two_stage owns, so the call may
+// not free them under that kernel. The gate holds the in-order queue until the call has returned and
+// blocks of the same sizes are taken and zeroed, or for 300 ms: a correct call waits for the kernel
+// and so for the gate. Without that wait the kernel reads freed memory: a crash or a wrong residual.
+// The strict pins must stay: a vendor call blocks on the pending host_task (impl::run_native), so one
+// ahead of Q2 would sit out the gate, and the case would pass without the wait it guards.
+TYPED_TEST(SyevTwoStageTest, ScheduleOutlivesTheBackTransform) {
+    using T = typename TestFixture::ScalarType;
+    using Real = typename base_type<T>::type;
+
+    auto& ctx = *this->ctx;
+    const int n = 65, batch = 5;
+    const int kd = two_stage_detail::choose_two_stage_kd_for_job(n, JobType::EigenVectors);
+    const auto sched = detail::build_sb2st_hh_schedule(n, kd);
+    const auto waves = detail::build_sb2st_hh_wave_offsets(sched, n);
+    ASSERT_GT(sched.size(), 0u);
+    std::deque<select::ScopedPin<std::string>> pins;
+    for (const char* op : {"geqrf", "ormqr", "gemm", "trmm", "symm", "hemm", "syr2k", "her2k"})
+        pins.emplace_back(op, "native", select::StrictPin{});
+
+    const auto Aref = Matrix<T, MatrixFormat::Dense>::Random(n, n, /*hermitian=*/true, batch, /*seed=*/41);
+    UnifiedVector<Real> w(static_cast<size_t>(n) * batch);
+    UnifiedVector<std::byte> ws(syev_two_stage_buffer_size(
+        ctx, Aref, JobType::EigenVectors, Uplo::Lower, StedcParams<Real>{}));
+    // The first rep may spend the gate's 300 ms building kernels; the second is warm.
+    for (int r = 0; r < 2; ++r) {
+        Matrix<T, MatrixFormat::Dense> A = Aref;
+        ctx.wait();
+        std::promise<void> reused;
+        ctx->submit([&](sycl::handler& h) {
+            h.host_task([gate = reused.get_future().share()] { gate.wait_for(std::chrono::milliseconds(300)); });
+        });
+        (void)syev_two_stage(ctx, A, w.to_span(), JobType::EigenVectors, Uplo::Lower, ws.to_span(),
+                             StedcParams<Real>{});
+        const UnifiedVector<int32_t> starts(sched.size(), 0), lens(sched.size(), 0), offsets(waves.size(), 0);
+        reused.set_value();
+        ctx.wait();
+        expect_residual(ctx, Aref, A, w, n, "two-stage, schedule memory reused");
+    }
+}
+#endif
 #endif
 
 // Isolates stage 1: sy2sb must be a similarity, so the band it produces has to

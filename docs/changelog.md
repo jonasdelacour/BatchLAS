@@ -16,6 +16,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- `syev_two_stage` with eigenvectors, on a GPU backend, could return and free the reflector schedule
+  while its Q2 back-transform kernel was still to read it: a crash or wrong eigenvectors. It now
+  waits for that kernel before returning.
 - DPC++: vendor calls (cuBLAS, cuSOLVER, cuSPARSE and the ROCm libraries) no longer overtake a
   pending `host_task`, or work queued behind one, on the same queue. They read unfinished data
   before. Such a call now blocks the caller until that work is done.
