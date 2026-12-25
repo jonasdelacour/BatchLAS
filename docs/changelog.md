@@ -14,7 +14,7 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ## [Unreleased] {#changelog-unreleased}
 
-## [2.0.1] - 2026-12-25 {#changelog-2-0-1}
+## [2.0.1] - 2026-12-26 {#changelog-2-0-1}
 
 Two fixes for wrong results on GPUs. The API and the ABI are those of 2.0.0.
 
