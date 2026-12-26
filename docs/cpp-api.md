@@ -229,6 +229,9 @@ Queue sibling(ctx, /*in_order=*/true);                   // ctx's SYCL context a
 
 ## What the operations compute
 
+An empty problem is a no-op: a batch of 0, and \f$n = 0\f$ for every operation on square matrices, for
+which a requested `info` reads 0. `gesv` and `posv` with no right-hand side still factor `A`.
+
 Every entry point is batched and applies one operation to every item; **all matrix arguments of
 one call must have the same batch size**. What each call computes and writes is in its group:
 @ref api_blas2, @ref api_blas3, @ref api_factorizations, @ref api_qr, @ref api_eigen,
@@ -269,6 +272,10 @@ diag)`. The old alpha-last order is a `= delete` overload, so it fails to compil
 ```cpp
 gemm(ctx, A, B, C, {.alpha = 2.0f, .transA = Transpose::Trans});
 syev(ctx, A, W, {.jobz = JobType::NoEigenVectors});
+gemm(ctx, A, B, C);                         // every option at its default
+posv(ctx, A, B, {.uplo = Uplo::Upper});     // solvers lease their own workspace
+sygvd(ctx, A, B, W);                        // A x = lambda B x
+syevx(ctx, A, W, /*neigs=*/4);              // four extremal eigenvalues
 ```
 
 The structs are in @ref api_options. Defaults: `alpha = 1`, `beta = 0`, `side = Left`,
@@ -278,18 +285,25 @@ The structs are in @ref api_options. Defaults: `alpha = 1`, `beta = 0`, `side = 
 > `syev` with default options and the lower one is factorised, with no report.
 
 - The transpose field is `transA`/`transB` on `gemm` and `gemv`, `trans` elsewhere.
-- Write `PotrfOptions{}`, never a bare `{}`
+- `herk`, `her2k` and `hemm` on real matrices run `syrk`, `syr2k` and `symm`, so one spelling serves
+  every type.
+- When you also pass a workspace, write `PotrfOptions{}`, never a bare `{}`
   ([why](design/api-conventions.md#api-conventions-the-bare-braces-potrf-trap)).
-- `*Params` structs (`SyevxParams`, `SteqrParams`, ...) belong to positional entry points with no
-  option-struct spelling; read the declaration for their position.
+- `SyevxParams` is the `params` field of `SyevxOptions`. The other `*Params` structs
+  (`SteqrParams`, ...) belong to positional entry points with no option-struct spelling; read the
+  declaration for their position.
 
 ### Which spelling each entry point takes {#which-spelling-each-entry-point-takes}
 
-- **Option struct, backend from the queue:** the dense BLAS calls, and `potrf`, `getrs`, `syev`,
-  `ormqr`, `gesvd`, `ortho` with an optional trailing workspace. `getrf`, `getri`, `geqrf`, `orgqr`
-  take no options and lease their workspace (`getrf(ctx, A, pivots)`).
-- **Positional with a workspace span:** `gesv`, `posv`, `spmm` and the extension surface; lease
-  the span yourself ([Workspaces](#workspaces-come-from-the-queues-arena)).
+- **Option struct, backend from the queue:** the dense BLAS calls and `spmm`; `gesv`, `posv`,
+  `sysv`, `potrf`, `potrs`, `potri`, `sytrf`, `sytrs`, `getrs`; `syev`, `syevx`, `sygst`, `sygvd`,
+  `syfn`, `ormqr`, `gesvd`, `ortho`. The options can be left out, and the workspace is leased.
+  `potrf`, `getrs`, `syev`, `ormqr`, `gesvd` and `ortho` also take your own workspace after the
+  options; the others take it in their positional spelling.
+- **No options:** `getrf`, `getri`, `geqrf`, `orgqr` and `inv` lease their workspace
+  (`getrf(ctx, A, pivots)`); `gtsv`, `pttrf` and `pttrs` need none.
+- **Positional with a workspace span:** the building blocks of the eigen and SVD solvers (`steqr`,
+  `stedc`, `bdsqr`, ...); lease the span yourself ([Workspaces](#workspaces-come-from-the-queues-arena)).
 - **Explicit `f<Backend, T>(...)` only:** entry points whose template arguments cannot be deduced,
   such as `tridiagonal_solver_buffer_size` and the `random_*_with_log10_cond_metric` generators.
 
@@ -388,9 +402,10 @@ try {
 
 ### Per-item status
 
-`potrf`, `getrf`, `getri`, `gesv`, `posv`, `potri`, `sytrf`, `sysv`, `sygvd` and the eigen/SVD
-routines take an optional `Span<int32_t> info`, one entry per batch item, LAPACK convention (`0`
-good). It is a field on `PotrfOptions` and a trailing parameter elsewhere. Empty (the default)
+`potrf`, `getrf`, `getri`, `inv`, `gesv`, `posv`, `potri`, `sytrf`, `sysv`, `gtsv`, `pttrf`, `sygvd`
+and the eigen/SVD routines take an optional `Span<int32_t> info`, one entry per batch item, LAPACK
+convention (`0` good). It is the `info` field of the option struct, and a trailing parameter of the
+calls without one and of the positional spellings. Empty (the default)
 costs nothing; a non-empty span shorter than the batch throws. `info` flags only an exactly
 singular (or not positive-definite) item: a near-singular one reports `0`, so check the residual
 when inputs are not known to be well-conditioned.
@@ -449,6 +464,8 @@ s.routing.route("gemm") = EnvValue::of("native");
 batchlas::configure(s);                     // before the first Queue
 ```
 
+- On/off variables accept `1`/`0`, `true`/`false`, `on`/`off` and `yes`/`no` in any letter case; an
+  empty or unrecognised value means the default.
 - `configure()` after any `Queue` exists throws `batchlas::api_misuse`.
 - Code that changes the environment mid-process must call `batchlas::detail::reload_settings()`
   (`ScopedEnvVar` does), and must not do it between a `*_buffer_size()` query and its call.
@@ -507,6 +524,10 @@ ctx.wait();                           // before reading any of them
 ```
 
 - Factorisation, solve, eigen and SVD results carry a per-item `info`; check it.
+- Solvers by structure: `solve` (general), `solve_spd`, `solve_symmetric`, `solve_triangular`.
+  `eigh(ctx, A, B)` solves the generalized problem, and
+  `matrix_function(ctx, A, SyfnFunction<float>::inv_sqrt())` gives \f$A^{-1/2}\f$.
+- A [batch mask](design/masked-batches.md) on an operand applies to the whole call; an inactive item reads 0 in every result.
 - `multiply` is elementwise; `matmul` is the matrix product, and its options have no `beta`.
 - `qr` is the reduced QR of a tall or square \f$A\f$ (`f.q` \f$m \times n\f$, `f.r` \f$n \times n\f$ upper triangular); like
   `svd` it blocks before returning.

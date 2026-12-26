@@ -478,12 +478,17 @@ TYPED_TEST(GeqrfCandidates, CanRunFalsePinsThrow) {
     while (this->cta_fits(24, wide_n + 1)) ++wide_n;
     struct Case { C c; int m, n; };
     const Case cases[] = {{gq::Tiny{}, 24, 40},       {gq::Cta{}, 24, wide_n + 1},
-                          {gq::Tiny{}, 2 * t, t},     {gq::Tiny{}, t + 1, t + 1}, {gq::Cta{}, tall_m + 1, 24},
-                          {gq::Blocked{}, 8, 0},      {gq::Cta{}, 0, 0},          {gq::Tiny{}, 0, 0}};
+                          {gq::Tiny{}, 2 * t, t},     {gq::Tiny{}, t + 1, t + 1}, {gq::Cta{}, tall_m + 1, 24}};
     for (const auto& k : cases) {
         const Spec s{k.m, k.n, 2};
         auto p = make_qr<T>(s);
         EXPECT_FALSE(this->pin_accepted(k.c, p)) << name(k.c, s) << " was accepted";
+    }
+    // An empty matrix returns before selection, so every pin takes it as a no-op.
+    for (const auto& k : {Case{gq::Blocked{}, 8, 0}, Case{gq::Cta{}, 0, 0}, Case{gq::Tiny{}, 0, 0}}) {
+        const Spec s{k.m, k.n, 2};
+        auto p = make_qr<T>(s);
+        EXPECT_TRUE(this->pin_accepted(k.c, p)) << name(k.c, s);
     }
 }
 

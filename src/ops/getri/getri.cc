@@ -12,6 +12,7 @@
 #include <batchlas/blas/functions/getri.hh>
 #include <batchlas/blas/functions/trsm.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/getri/choice.hh>
 #include <src/select/select.hh>
 #include <src/util/batch_mask.hh>
@@ -103,8 +104,9 @@ Event getri(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A_, const
     const bool adopt = !mask.empty() && A_.batch_size() == C_.batch_size();
     const auto A = adopt ? A_.with_batch_mask(mask) : A_;
     const auto C = adopt ? C_.with_batch_mask(mask) : C_;
-    // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
+    // An empty batch or matrix is a no-op under any pin, as gemm's is: it never reaches selection.
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
     // The coverage row's key: m = k = order, n = A.cols (equal unless the vendor takes a non-square A).
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = A.rows(), .batch = A.batch_size()};
     const select::Key key = ops::getri::key_of<Scalar>(A);
@@ -121,7 +123,7 @@ template <Backend Back, typename Scalar>
 size_t getri_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A) {
     getri_validate_params<Scalar>(A);
     (void)detail::call_mask("getri_buffer_size", A);
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || A.rows() == 0) return 0;
     return select::workspace_of<Back, Scalar>(
         ops::getri::spec, ctx, ops::getri::key_of<Scalar>(A), ops::getri::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::getri::can_run<Back, Scalar>(k, d, A); },

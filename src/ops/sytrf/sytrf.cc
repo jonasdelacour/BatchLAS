@@ -8,6 +8,7 @@
 #include <batchlas/blas/functions/gemm.hh>
 #include <batchlas/blas/functions/sytrf.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/sytrf/choice.hh>
 #include <src/ops/sytrf/sytrf_native.hh>
 #include <src/select/select.hh>
@@ -98,9 +99,10 @@ template <Backend B, typename Scalar>
 Event sytrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, Span<int64_t> pivots,
             Span<std::byte> work_space, Span<int32_t> info) {
     sytrf_validate_params<Scalar>(A, uplo);
-    (void)detail::call_mask("sytrf", A);
+    const auto mask = detail::call_mask("sytrf", A);
     // An empty problem is a no-op under any pin: it never reaches selection.
-    if (A.batch_size() == 0 || A.rows() == 0) return ctx.create_event_after_external_work();
+    if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
     const coverage::Shape shape{.m = A.rows(), .n = A.rows(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::sytrf::key_of<Scalar>(A);
     auto fits = select::fits_in<ops::sytrf::SytrfChoice>(

@@ -9,6 +9,7 @@
 #include <batchlas/blas/functions/sytrf.hh>
 #include <batchlas/util/mempool.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/sysv/choice.hh>
 #include <src/ops/sytrf/sytrf_native.hh>
 #include <src/ops/sytrs/sytrs.hh>
@@ -102,10 +103,11 @@ Event sysv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const M
            MatrixFormat::Dense>& B,
            Uplo uplo, Span<int64_t> pivots, Span<std::byte> work_space, Span<int32_t> info) {
     sytrs_validate_params<Scalar>(A, B, uplo);
-    (void)detail::call_mask("sysv", A, B);
-    if (A.batch_size() == 0 || A.rows() == 0) return ctx.create_event_after_external_work();
+    const auto mask = detail::call_mask("sysv", A, B);
+    if (A.batch_size() == 0) return ctx.create_event_after_external_work();
     if (A.is_heterogeneous() || B.is_heterogeneous())
-        throw batchlas::internal_error("sysv: a heterogeneous batch, which no sysv kernel serves.");
+        throw batchlas::invalid_argument("sysv: a heterogeneous batch, which no sysv kernel serves.");
+    if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::sysv::key_of<Scalar>(A, B);
     auto fits = select::fits_in<ops::sysv::SysvChoice>(
@@ -129,7 +131,7 @@ size_t sysv_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
     (void)detail::call_mask("sysv", A, B);
     if (A.batch_size() == 0 || A.rows() == 0) return 0;
     if (A.is_heterogeneous() || B.is_heterogeneous())
-        throw batchlas::internal_error("sysv_buffer_size: a heterogeneous batch, which no sysv kernel serves.");
+        throw batchlas::invalid_argument("sysv_buffer_size: a heterogeneous batch, which no sysv kernel serves.");
     return select::workspace_of<Back, Scalar>(
         ops::sysv::spec, ctx, ops::sysv::key_of<Scalar>(A, B), ops::sysv::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::sysv::can_run<Scalar>(k, d, A, B); },

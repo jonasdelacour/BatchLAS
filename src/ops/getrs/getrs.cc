@@ -111,8 +111,8 @@ Event getrs(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const 
     const bool adopt = !mask.empty() && A.batch_size() == B.batch_size();
     const auto Am = adopt ? A.with_batch_mask(mask) : A;
     const auto Bmk = adopt ? B.with_batch_mask(mask) : B;
-    // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
-    if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    // An empty batch or matrix is a no-op under any pin, as gemm's is: it never reaches selection.
+    if (A.batch_size() == 0 || B.rows() == 0 || B.cols() == 0) return ctx.create_event_after_external_work();
     // The coverage row's key: m = k = order, n = nrhs, and transA (the field separating rows).
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size(),
                                 .transA = transA};
@@ -131,7 +131,7 @@ size_t getrs_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
                          const MatrixView<Scalar, MatrixFormat::Dense>& B, Transpose transA) {
     getrs_validate_params<Scalar>(A, B);
     (void)detail::call_mask("getrs_buffer_size", A, B);
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || B.rows() == 0 || B.cols() == 0) return 0;
     return select::workspace_of<Back, Scalar>(
         ops::getrs::spec, ctx, ops::getrs::key_of<Scalar>(A, B, transA), ops::getrs::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::getrs::can_run<Back, Scalar>(k, d, A, B); },

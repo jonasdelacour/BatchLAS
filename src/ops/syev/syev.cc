@@ -9,6 +9,7 @@
 #include <batchlas/blas/functions/syev.hh>
 #include <batchlas/settings.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/syev/choice.hh>
 #include <src/ops/syev/vendor.hh>
 #include <src/select/select.hh>
@@ -144,8 +145,10 @@ Event syev(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
            Span<typename base_type<Scalar>::type> eigenvalues,
            JobType jobtype, Uplo uplo, Span<std::byte> workspace, Span<int32_t> info) {
     ops::syev::validate<Scalar>(A, "syev");
-    // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
+    // An empty batch or matrix is a no-op under any pin, as gemm's is: it never reaches selection.
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    if (A.rows() == 0)
+        return batchlas::detail::empty_problem(ctx, info, A.batch_size(), batchlas::detail::call_mask("syev", A));
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::syev::key_of<Scalar>(A, jobtype);
     auto fits = select::fits_in<ops::syev::SyevChoice>(workspace.size(), [&](const auto& c) {
@@ -169,7 +172,7 @@ template <Backend Back, typename Scalar>
 size_t syev_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
                         Span<typename base_type<Scalar>::type> eigenvalues, JobType jobtype, Uplo uplo) {
     ops::syev::validate<Scalar>(A, "syev_buffer_size");
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || A.rows() == 0) return 0;
     return select::workspace_of<Back, Scalar>(
         ops::syev::spec, ctx, ops::syev::key_of<Scalar>(A, jobtype), ops::syev::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::syev::can_run<Back, Scalar>(k, d, A); },

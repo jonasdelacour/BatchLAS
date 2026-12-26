@@ -128,8 +128,8 @@ Event ormqr(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A_, const
     const bool adopt = !mask.empty() && A_.batch_size() == C_.batch_size();
     const auto A = adopt ? A_.with_batch_mask(mask) : A_;
     const auto C = adopt ? C_.with_batch_mask(mask) : C_;
-    // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
-    if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    // An empty batch or matrix is a no-op under any pin, as gemm's is: it never reaches selection.
+    if (A.batch_size() == 0 || C.rows() == 0 || C.cols() == 0) return ctx.create_event_after_external_work();
     // The coverage row's key (m, n = A's extents, k = reflectors); select::run adds the backend.
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = std::min(A.rows(), A.cols()),
                                 .batch = A.batch_size(), .transA = trans, .side = side};
@@ -160,7 +160,7 @@ size_t ormqr_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
                          int32_t block_size_hint) {
     ops::ormqr::throw_if_undefined<Scalar>(trans, "ormqr_buffer_size");
     (void)::batchlas::detail::call_mask("ormqr_buffer_size", A, C);
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || C.rows() == 0 || C.cols() == 0) return 0;
     return select::workspace_of<Back, Scalar>(
         ops::ormqr::spec, ctx, ops::ormqr::key_of<Scalar>(A, C, side, trans), ops::ormqr::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::ormqr::can_run<Back, Scalar>(k, d, A, C, side, trans); },

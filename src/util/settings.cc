@@ -121,19 +121,9 @@ void load_selection(SelectionSettings& s) {
 
     set_if_present(s.sytrd_force_local_small, "BATCHLAS_SYTRD_FORCE_LOCAL_SMALL", truthy);
 
-    // Tri-state from ONE read of the value, as the call site does.
-    {
-        const char* v = std::getenv("BATCHLAS_SYTRD_FUSE_PANEL_UPDATE");
-        if (v) {
-            if (env_truthy(v)) {
-                s.sytrd_fuse_panel_update = true;
-            } else if (env_falsy(v)) {
-                s.sytrd_fuse_panel_update = false;
-            } else {
-                s.sytrd_fuse_panel_update.reset();  // a spelling that is neither
-            }
-        }
-    }
+    // Tri-state: a spelling that is neither on nor off resets it to the tuned default.
+    set_if_present(s.sytrd_fuse_panel_update, "BATCHLAS_SYTRD_FUSE_PANEL_UPDATE",
+                   [](const char* name) { return env_flag(std::getenv(name)); });
 }
 
 void load_geometry(GeometrySettings& g) {
@@ -233,9 +223,7 @@ void load_diagnostics(DiagnosticsSettings& d) {
     set_if_present(d.coverage_out, "BATCHLAS_COVERAGE_OUT");
     set_if_present(d.select_trace, "BATCHLAS_SELECT_TRACE", truthy);
 
-    // PRESENCE ONLY, empty string included: the call site tests the pointer.
-    set_if_present(d.debug_filter_degree, "BATCHLAS_DEBUG_FILTER_DEGREE", [](const char*) { return true; });
-
+    set_if_present(d.debug_filter_degree, "BATCHLAS_DEBUG_FILTER_DEGREE", truthy);
     set_if_present(d.debug_sytrd_small, "BATCHLAS_DEBUG_SYTRD_SMALL", truthy);
     set_if_present(d.gesvd_profile, "BATCHLAS_GESVD_PROFILE", truthy);
     set_if_present(d.cta_debug_sync, "BATCHLAS_CTA_DEBUG_SYNC", truthy);
@@ -262,12 +250,8 @@ void load_unsafe(UnsafeSettings& u) {
     // Only a move the ENVIRONMENT made is gated: configure() is not, and is the base here.
     [[maybe_unused]] const UnsafeSettings base = u;
 
-    // ANY non-empty value not starting with '0' skips, "false"/"off"/"no" included. Not env_truthy.
-    {
-        const char* v = std::getenv("BATCHLAS_SKIP_POINTER_CHECKS");
-        if (v) u.skip_pointer_checks = (*v && *v != '0');
-    }
-
+    // An unrecognised spelling leaves the checks on.
+    set_if_present(u.skip_pointer_checks, "BATCHLAS_SKIP_POINTER_CHECKS", truthy);
     set_if_present(u.latrd_grid_force_unsafe, "BATCHLAS_LATRD_GRID_FORCE_UNSAFE", truthy);
 
     if (const char* v = std::getenv("BATCHLAS_BLAS_HEALTH")) {

@@ -38,7 +38,7 @@ using trsm_vendor = Event(Queue&,
 ///
 /// With \f$m\f$ = `B.rows()` and \f$n\f$ = `B.cols()`, requires \f$m, n \ge 0\f$; valid enum values
 /// for `side`, `uplo`, `transA` and `diag`; `A` square of order \f$m\f$ (Left) or \f$n\f$
-/// (Right) with `A.ld()` \f$\ge \max(1, \text{order})\f$; `B.ld()` \f$\ge \max(1, m)\f$; and `A` and `B`
+/// (Right) with `A.ld()` \f$\ge \text{order}\f$; `B.ld()` \f$\ge m\f$; and `A` and `B`
 /// with the same batch size. Reads only the views' shape metadata, never their data.
 /// @param[in] A       triangular operand
 /// @param[in] B       right-hand sides
@@ -83,8 +83,8 @@ inline void trsm_validate_params(
                                                 std::to_string(A.rows()) + "x" + std::to_string(A.cols()) +
                                                 " instead of " + std::to_string(m) + "x" + std::to_string(m));
                 }
-                if (lda < std::max(1, m)) {
-                        throw batchlas::invalid_argument("trsm: lda must be >= max(1, m). Got lda=" +
+                if (lda < m) {
+                        throw batchlas::invalid_argument("trsm: lda must be >= m. Got lda=" +
                                                 std::to_string(lda) + ", m=" + std::to_string(m));
                 }
         } else {
@@ -93,14 +93,14 @@ inline void trsm_validate_params(
                                                 std::to_string(A.rows()) + "x" + std::to_string(A.cols()) +
                                                 " instead of " + std::to_string(n) + "x" + std::to_string(n));
                 }
-                if (lda < std::max(1, n)) {
-                        throw batchlas::invalid_argument("trsm: lda must be >= max(1, n). Got lda=" +
+                if (lda < n) {
+                        throw batchlas::invalid_argument("trsm: lda must be >= n. Got lda=" +
                                                 std::to_string(lda) + ", n=" + std::to_string(n));
                 }
         }
 
-        if (ldb < std::max(1, m)) {
-                throw batchlas::invalid_argument("trsm: ldb must be >= max(1, m). Got ldb=" +
+        if (ldb < m) {
+                throw batchlas::invalid_argument("trsm: ldb must be >= m. Got ldb=" +
                                         std::to_string(ldb) + ", m=" + std::to_string(m));
         }
         // Every kernel walks one batch count over both operands; a mismatch indexes past one.

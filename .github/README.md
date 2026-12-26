@@ -22,7 +22,7 @@ every measurement behind a routing decision).
   (`-DBATCHLAS_SYCL_IMPL=ACPP`) from one tree
   ([two SYCL implementations](../docs/design/sycl-implementations.md)).
 - **Tested platforms** ([full table](../docs/guide/build.md#tested-platforms)): DPC++ with CUDA on
-  RTX 4090 (`sm_89`, CI gate) and RTX PRO 6000 (`sm_120`); vendor-free builds on the same GPUs and
+  RTX 4090 (`sm_89`) and RTX PRO 6000 (`sm_120`); vendor-free builds on the same GPUs and
   their host CPU. AdaptiveCpp on Linux (generic SSCP and multipass CUDA) is **experimental**. Apple
   GPUs need AdaptiveCpp with every local patch in `scripts/macos/adaptivecpp-patches/` (0001 to
   0014; [macOS](../docs/guide/build.md#macos-apple-gpu-through-adaptivecpp-metal)). ROCm is
@@ -30,9 +30,9 @@ every measurement behind a routing decision).
 
 | Backend | Runs on | Status |
 | --- | --- | --- |
-| `CUDA` | NVIDIA GPUs: native SYCL kernels plus cuBLAS/cuSOLVER/cuSPARSE | RTX 4090 (`sm_89`) in daily CI; RTX PRO 6000 (`sm_120`) built and tested |
+| `CUDA` | NVIDIA GPUs: native SYCL kernels plus cuBLAS/cuSOLVER/cuSPARSE | RTX 4090 (`sm_89`) and RTX PRO 6000 (`sm_120`) built and tested by hand before releases |
 | `SYCL` | a GPU without a vendor library: native kernels only | Apple M5 Max through AdaptiveCpp Metal; `float` and `complex<float>` only; not in CI |
-| `NETLIB` | host LAPACKE/CBLAS plus native kernels on a CPU device | built and tested beside the GPU backends |
+| `NETLIB` | host LAPACKE/CBLAS plus native kernels on a CPU device | tested in CI on a CPU (AdaptiveCpp), and beside the GPU backends |
 | `ROCM` | AMD GPUs: rocBLAS/rocSOLVER/rocSPARSE | **unsupported (code paths only)**: no build or CI job compiles them, nothing runs them |
 
 A vendor-free build (`-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF`) runs native kernels only; its gaps are in
@@ -44,6 +44,7 @@ A vendor-free build (`-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF`) runs native kernels on
 | --- | --- |
 | BLAS | `gemm`, `gemv`, `symm`, `syrk`, `syr2k`, `trmm`, `trsm`, `hemm`, `herk`, `her2k` |
 | Factorizations and solvers | `potrf`, `posv`, `getrf`, `getrs`, `getri`, `gesv`, `inv`, `geqrf`, `orgqr`, `ormqr` |
+| Tridiagonal solvers | `gtsv`, `pttrf`, `pttrs` |
 | Eigenvalues | `syev`, `syevx` (selected range: direct, filtered, LOBPCG), `lanczos`, `ritz_values` |
 | SVD | `gesvd` (one-sided Jacobi and blocked), `gebrd`, `bdsqr`, `bdsdc`, `ormbr` |
 | Tridiagonal and band reduction | `sytrd`, `steqr`, `stedc`, `stebz`, `stein`, `tridiagonal_solver` |

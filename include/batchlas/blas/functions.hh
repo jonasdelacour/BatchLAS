@@ -19,6 +19,7 @@
 #include <batchlas/blas/functions/getrs.hh>
 #include <batchlas/blas/functions/gesv.hh>
 #include <batchlas/blas/functions/gesvd.hh>
+#include <batchlas/blas/functions/gtsv.hh>
 #include <batchlas/blas/functions/hemm.hh>
 #include <batchlas/blas/functions/her2k.hh>
 #include <batchlas/blas/functions/herk.hh>
@@ -28,6 +29,7 @@
 #include <batchlas/blas/functions/potrf.hh>
 #include <batchlas/blas/functions/potri.hh>
 #include <batchlas/blas/functions/potrs.hh>
+#include <batchlas/blas/functions/pttrf.hh>
 #include <batchlas/blas/functions/spmm.hh>
 #include <batchlas/blas/functions/symm.hh>
 #include <batchlas/blas/functions/syrk.hh>

@@ -1,11 +1,11 @@
 # CI: what it proves, and how to stand the runner up {#dev_ci}
 
-> **Status:** current · self-hosted runner: RTX 4090 (sm_89), CUDA 13.2, Ubuntu 22.04
+> **Status:** current · no GPU runner is registered yet, so CUDA is not tested by CI
 
-Static checks and the AdaptiveCpp compile jobs run on GitHub-hosted runners. The GPU jobs run on one
-self-hosted workstation, only when the repository variable `GPU_RUNNER` is `true`. CI gates one
-configuration (CUDA DPC++ on `sm_89`), no other row of
-[Tested platforms](guide/build.md#tested-platforms). `.github/workflows/ci.yml` is the authority.
+Two jobs run tests. `acpp-compile` builds everything with AdaptiveCpp on a GitHub-hosted machine and
+runs the suite on its CPU. `gpu-gate` builds with DPC++ and CUDA and runs the full suite on a
+self-hosted workstation, only while the repository variable `GPU_RUNNER` is `true`; when it does not
+run, the check list shows "CUDA NOT TESTED". `.github/workflows/ci.yml` is the authority.
 
 ## The jobs
 
@@ -22,18 +22,16 @@ Triggers: push to `main`, pull requests, `workflow_dispatch` (input `run_nightly
 | `tuned-tables-ledgers` | `ubuntu-latest` | always | Fetches ledger LFS objects, `sweep_to_table.py --self-test` and `--check` ([generation and the check](design/tuning-data.md#tuning-data-generation-and-check)) |
 | `docs` | `ubuntu-latest` | always | `gen_db_pages.py --self-test`, pinned Doxygen 1.18.0, `BATCHLAS_DOCS_STRICT=1 sh scripts/build_docs.sh build/docs` (fails on any warning or dead cited anchor); uploads `docs-html` |
 | `docs-deploy` | `ubuntu-latest` | push to `main` | Publishes the Pages artifact; fails until an admin sets Settings → Pages → Source to "GitHub Actions" |
-| `acpp-compile` | `ubuntu-24.04` | always | AdaptiveCpp 25.10 generic target, CUDA off; compiles every target. 90 min |
+| `acpp-compile` | `ubuntu-24.04` | always | AdaptiveCpp 25.10 generic target, CUDA off: compiles every target, then runs `ctest -LE slow` on the CPU against `tests/known-failures-acpp-cpu.txt`. 120 min |
 | `acpp-cuda-consumer` | `ubuntu-24.04` | always | Vendor-free BatchLAS for `cuda:sm_89` via acpp, installed, consumed as C++23. Nothing runs. 120 min |
-| `gpu-build-test` | `[self-hosted, linux, x64, cuda]` | push, non-fork PR | Configure with `-DBATCHLAS_ENABLE_CUDA=ON`, assert `nvidia_gpu_sm_89`, `cmake --build --preset dev-tests`, `ctest -LE slow`, `compare_failures.py --min-tests 95`, `cmake --install` + `run_local_checks.sh <prefix>`. 180 min |
-| `gpu-nightly-full` | same | cron, `run_nightly` | Full `ctest`, `compare_failures.py --min-tests 100 --require consumer_package_tests`; then a vendor-free build + `ctest -LE slow` with `continue-on-error` (reports, no ledger). 360 min |
+| `gpu-gate` | `[self-hosted, linux, x64, cuda]` | push, pull requests from this repository's branches, cron | `scripts/gate.sh --only full` ([locally](#running-all-of-it-locally)): CUDA required at configure, full `ctest`, the ledger; asserts `nvidia_gpu_sm_89`; `cmake --install` + `run_local_checks.sh <prefix>`. Cron and `run_nightly` add the vendor-free tree (build gated, tests reported). The gate summary is on the run page |
+| `gpu-coverage` | `ubuntu-latest` | always | Named "CUDA NOT TESTED (no GPU runner)", with a warning, when `gpu-gate` cannot run |
 
-Both GPU jobs share concurrency group `batchlas-gpu-runner` (`cancel-in-progress: false`) and refuse
-fork PRs (the runner executes PR content as the box's user). Doxygen version bumps:
-[Building the site](developer/documentation.md#building-the-site).
+Doxygen version bumps: [Building the site](developer/documentation.md#building-the-site).
 
-**Not covered:** AMD/ROCm; CPU-only DPC++/`icpx` builds (no host-only mode exists; reasoning at the
-foot of `ci.yml`); macOS, Windows; Python bindings and benchmarks under DPC++; performance; other
-NVIDIA architectures and CUDA versions; multi-GPU; flakiness; anything a skipped test would cover.
+**Not covered:** AMD/ROCm; Apple GPUs; CPU-only DPC++/`icpx` builds (reasoning at the foot of
+`ci.yml`); macOS, Windows; Python bindings and benchmarks under DPC++; performance; other NVIDIA
+architectures and CUDA versions; multi-GPU; flakiness; anything a skipped test would cover.
 
 ### The acpp-compile job
 
@@ -46,13 +44,17 @@ or CUDA toolkit and has no device link; it catches DPC++-only spellings.
 | AdaptiveCpp | `.github/ci/build_adaptivecpp.sh`: tag `v25.10.0` (must resolve to `9f842c70`), OpenMP + generic only; cached on tag, commit, `llvm-20-dev` version, script hash |
 | BatchLAS | `.github/ci/acpp_compile.sh`: preset `acpp-tests`, `Release`, `-Werror=unknown-attributes`, `BATCHLAS_ENABLE_CUDA=OFF`, benchmarks on; asserts `Using AdaptiveCpp targets: generic`, `Using AdaptiveCpp for SYCL:`, `Found LAPACKE:`; builds `all` |
 | Completeness | `.github/ci/check_built_tests.py`: every registered ctest executable exists |
+| Tests | `.github/ci/acpp_test.sh`: `ctest -LE slow`, one test per core, each on one thread; `compare_failures.py` against `tests/known-failures-acpp-cpu.txt`, `--min-tests 240` |
 
 Blind spot: with CUDA off, `src/backends/{cublas,cusolver,cusparse}.cc`, `tools/tune`,
-`tune_race_gpu_tests` and every `#if BATCHLAS_HAS_CUDA_BACKEND` block are not compiled.
+`tune_race_gpu_tests` and every `#if BATCHLAS_HAS_CUDA_BACKEND` block are not compiled. The tests run the
+NETLIB instantiations on AdaptiveCpp's OpenMP device, whose sub-group size is 1, so kernels that need
+32 lanes are refused there, and the `slow` label and three cases named in `acpp_test.sh` do not run.
 
 ```bash
 .github/ci/build_adaptivecpp.sh "$HOME/acpp-ci"          # or reuse an existing 25.10 install
 JOBS=32 .github/ci/acpp_compile.sh "$HOME/acpp-ci" build/acpp-ci
+.github/ci/acpp_test.sh build/acpp-ci /tmp/acpp-tests        # about 11 minutes on 4 cores
 ```
 
 ### The acpp-cuda-consumer job {#ci_acpp_cuda_consumer_job}
@@ -70,43 +72,87 @@ target `batchlas_components`. Asserts: `backend_config.h` has `BATCHLAS_HAS_CUDA
 
 > **Warning:** no runner has yet been observed working end to end. Expect to iterate on the first run.
 
-Get a one-hour registration token, the version and the URL from Settings → Actions → Runners → New
-self-hosted runner.
+Do these in order; the first keeps strangers' code off the machine.
 
-```bash
-mkdir -p ~/actions-runner && cd ~/actions-runner
-curl -o actions-runner-linux-x64.tar.gz -L \
-  https://github.com/actions/runner/releases/download/v<VERSION>/actions-runner-linux-x64-<VERSION>.tar.gz
-tar xzf ./actions-runner-linux-x64.tar.gz
-./config.sh --url https://github.com/jonasdelacour/BatchLAS --token <REGISTRATION_TOKEN> \
-  --name batchlas-4090 --labels self-hosted,linux,x64,cuda --work _work --unattended --replace
-sudo ./svc.sh install jonaslacour     # as jonaslacour, not root: HOME must be /home/jonaslacour for ccache
-sudo ./svc.sh start && sudo ./svc.sh status
-```
+1. **Approval for forks.** Settings → Actions → General → "Approval for running fork pull request
+   workflows from contributors": choose **Require approval for all external contributors**, Save.
+2. **The hook.** On the workstation, from a checkout of `main`:
+
+   ```bash
+   mkdir -p ~/actions-runner
+   install -m 755 .github/ci/runner_job_started.sh ~/batchlas-runner-hook.sh
+   ```
+
+3. **The runner.** Settings → Actions → Runners → New self-hosted runner → Linux, x64. Run the page's
+   download and extract commands inside `~/actions-runner`, then, with the page's one-hour token:
+
+   ```bash
+   cd ~/actions-runner
+   ./config.sh --url https://github.com/jonasdelacour/BatchLAS --token <REGISTRATION_TOKEN> \
+     --name jrhnbr --labels cuda --work _work --unattended --replace
+   echo "ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOME/batchlas-runner-hook.sh" >> .env
+   sudo ./svc.sh install "$USER"     # not root: HOME must be yours, for ccache and the gate trees
+   sudo ./svc.sh start && sudo ./svc.sh status
+   ```
+
+4. **The switch.** Settings → Secrets and variables → Actions → Variables → New repository variable:
+   `GPU_RUNNER` = `true`. Then run the CI workflow on `main` from the Actions tab.
 
 Use the system service, not `./run.sh` (inherits the login shell, so it hides the environment trap)
-and not a `systemd --user` unit (`Linger=no`).
+and not a `systemd --user` unit (`Linger=no`). The job needs `git-lfs` on the `PATH` below. To take
+the machine out of CI, set `GPU_RUNNER` to `false` and `sudo ./svc.sh stop`.
+
+### Who may use the runner {#who-may-use-the-runner}
+
+A job runs as the workstation's user, with that user's files and keys. The repository is public, and a
+fork's pull request runs the fork's copy of `ci.yml`, so nothing in this repository's workflow can keep
+a fork off the runner. Two things on the owner's side do:
+
+- **The approval setting.** No workflow of an outside contributor's pull request starts until a
+  maintainer approves it. GitHub's default asks only for first-time contributors. Approving a run
+  approves its workflow file: read the pull request's `.github/` first.
+- **The hook.** `.github/ci/runner_job_started.sh` runs before every job and refuses a pull request
+  from a fork, any event other than `push`, `pull_request`, `schedule` and `workflow_dispatch`, and
+  another repository's job. It is a copy outside the checkout, so a pull request cannot change it;
+  copy it again after editing it.
+
+The `if:` on `gpu-gate` only makes a fork's job show as skipped instead of refused.
+
+### Sharing the box {#sharing-the-box}
+
+`scripts/gate.sh` holds `/tmp/batchlas-build.lock` from its first build to its last test, in CI as by
+hand, so a CI gate, a release gate and a pre-push gate never overlap: each waits for the one before.
+A timing campaign gets the same protection by holding the lock itself:
+
+```bash
+flock /tmp/batchlas-build.lock <the campaign's command>
+```
+
+It then starts after a running CI gate, and CI waits until it ends (the job allows 12 h). Without the
+lock a campaign can share the box with a CI gate: the gate avoids busy GPUs, not a busy machine.
+`scripts/b` does not take this lock in its default mode, so builds inside the campaign are fine;
+`scripts/gate.sh` does, so never run it inside. `cat /tmp/batchlas-build.lock.info` names the last
+holder that recorded itself.
 
 ## The environment trap
 
 The service gets `/etc/environment` only: no `/opt/dpcpp-cuda`, no CUDA, no `LD_LIBRARY_PATH`. Under
 `BATCHLAS_ENABLE_CUDA=AUTO` that configures and passes `ctest` as a CPU-only build, so `ci.yml` records
-the toolchain (`clang++ --version`, `sycl-ls`, `nvidia-smi -L`), pins `-DBATCHLAS_ENABLE_CUDA=ON` and
-greps the configure log for `nvidia_gpu_sm_89`. Keep all three.
+the toolchain and runs `scripts/agent/gpu_health.sh`, `scripts/gate.sh` pins
+`-DBATCHLAS_ENABLE_CUDA=ON`, and the job greps the configure log for `nvidia_gpu_sm_89`. Keep all three.
 
 | Variable | Value |
 | --- | --- |
-| `PATH` | prepend `/opt/dpcpp-cuda/bin`, `/usr/local/cuda-13.2/bin` |
-| `LD_LIBRARY_PATH` | `/opt/dpcpp-cuda/lib` (mandatory), `/usr/local/cuda-13.2/lib64`, `/opt/intel/oneapi-tbb-2022.3.0/lib/intel64/gcc4.8`, `/usr/lib/x86_64-linux-gnu` |
-| `CUDA_PATH` | `/usr/local/cuda-13.2` |
+| `PATH` | prepend `/opt/dpcpp-cuda/bin`, `/usr/local/cuda-13.3/bin` |
+| `LD_LIBRARY_PATH` | `/opt/dpcpp-cuda/lib` (mandatory), `/usr/local/cuda-13.3/lib64`, `/opt/intel/oneapi-tbb-2022.3.0/lib/intel64/gcc4.8`, `/usr/lib/x86_64-linux-gnu` |
+| `CUDA_PATH` | `/usr/local/cuda-13.3` |
 | `HOME` | `/home/jonaslacour` (from the service user) |
 
 Must not be set: `LIBRARY_PATH` (drags the HPC SDK `libgomp` into links), `BATCHLAS_TEST_BACKEND` /
 `BATCHLAS_TEST_FLOAT_TYPE` (a typo skips every test green), `OPENBLAS_CORETYPE` (set per test).
 
-The workflow `env:` block of both GPU jobs is authoritative; `~/actions-runner/.env` repeats `PATH`
-and `LD_LIBRARY_PATH` for pre-`env:` steps and is read at service start. Verify with `sycl-ls`: it
-must list a `[cuda:gpu]` entry.
+The workflow `env:` block is authoritative; `~/actions-runner/.env` holds only the hook's path and is
+read at service start.
 
 ## The known-failures workflow
 
@@ -125,10 +171,10 @@ python3 .github/ci/compare_failures.py --junit ctest.xml \
 
 | Flag | Meaning |
 | --- | --- |
-| `--known` | Ledger; default by tree: `known-failures.txt` (DPC++), `-acpp.txt` (`--sycl-impl ACPP`), `-acpp-metal.txt` (`--gpu-family METAL`), `-acpp-cuda.txt` (`--acpp-targets cuda:sm_XX`); `--build-dir <tree>` reads these from the cache |
+| `--known` | Ledger (`acpp_test.sh` names `-acpp-cpu.txt`); default by tree: `known-failures.txt` (DPC++), `-acpp.txt` (`--sycl-impl ACPP`), `-acpp-metal.txt` (`--gpu-family METAL`), `-acpp-cuda.txt` (`--acpp-targets cuda:sm_XX`); `--build-dir <tree>` reads these from the cache |
 | `--host-ledger` | Per-host supplement `tests/known-failures-host-<host>.txt`; DPC++ trees only |
 | `--expected-tests-from <tree>` | JUnit count must equal `ctest -N` of the tree (catches a truncated run); add `--label-exclude slow` after `-LE slow` |
-| `--min-tests N` | Fixed floor from a known-good full configure of `main`, never the tree under test. CI: 95 (`-LE slow`), 100 (full) |
+| `--min-tests N` | Fixed floor from a known-good full configure of `main`, never the tree under test. `scripts/gate.sh`: 100 (full) |
 | `--require <test>` | Anything but a real pass is an error; full runs only (`consumer_package_tests` is `slow`) |
 
 Exit 1 on `NEW FAILURES` (failed, not listed) and on `NEWLY PASSING` (listed, passed: delete the line
@@ -151,7 +197,7 @@ BATCHLAS_BUILD_DIR=build .github/ci/run_local_checks.sh   # picks the tree's led
 It builds the docs when Doxygen 1.18+ is on `PATH` (`DOXYGEN=` to override; `BATCHLAS_DOCS_STRICT=1`
 to match the `docs` job).
 
-Full gate as the nightly runs it (the preset sets `execution.jobs=1`; do not add `-j`):
+The full tree by hand (the preset sets `execution.jobs=1`; do not add `-j`):
 
 ```bash
 cmake --preset dev-tests -DBATCHLAS_ENABLE_CUDA=ON
@@ -196,9 +242,9 @@ no saturating-batch race guards), `BATCHLAS_TEST_TARGET_SET=smoke`. Scoping tabl
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Runner offline | Unit not enabled after reboot; registration removed; failed self-update | `sudo ~/actions-runner/svc.sh status`, `journalctl -u 'actions.runner.*' -n 100`; restart or re-run `config.sh --replace` |
-| Workflow stuck for hours | No online runner, or the `batchlas-gpu-runner` group is held | Check the Actions tab; times out at 6 h |
-| ccache never warms | Bare `ccache` launcher hashes absolute paths | Use `<builddir>/batchlas-ccache` (`cmake/BatchLASCcache.cmake`). Links are never cached; the nightly vendor-free tree is cold by construction |
-| Green, but packaging untested | `consumer_package_tests` skips with code 77 | `--require consumer_package_tests` (nightly), or run the full `ctest` |
+| Workflow stuck for hours | No online runner, or another gate or campaign holds `/tmp/batchlas-build.lock` | Check the Actions tab and `/tmp/batchlas-build.lock.info`; times out at 12 h |
+| ccache never warms | Bare `ccache` launcher hashes absolute paths | Use `<builddir>/batchlas-ccache` (`cmake/BatchLASCcache.cmake`). Links are never cached |
+| Green, but packaging untested | `consumer_package_tests` skips with code 77 | `--require consumer_package_tests` (`scripts/gate.sh` passes it) |
 | Green, zero assertions | `GTEST_SKIP()` in `BatchLASTest::SetUp` (bad `BATCHLAS_TEST_BACKEND`/`_FLOAT_TYPE`) | Read `SKIPPED` in the `compare_failures.py` report, not the exit code |
 
 ### OOM kill during ctest

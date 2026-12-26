@@ -9,6 +9,7 @@
 #include <batchlas/blas/functions/potrf.hh>
 #include <batchlas/blas/functions/trsm.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/potrf/choice.hh>
 #include <src/select/select.hh>
 #include <src/util/batch_mask.hh>
@@ -114,9 +115,10 @@ template <Backend B, typename Scalar>
 Event potrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, Span<std::byte> workspace,
             Span<int32_t> info) {
     potrf_validate_params<Scalar>(A, uplo);
-    (void)detail::call_mask("potrf", A);
-    // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
+    const auto mask = detail::call_mask("potrf", A);
+    // An empty batch or matrix is a no-op under any pin, as gemm's is: it never reaches selection.
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
     // uplo is part of the coverage key; never inferred.
     const coverage::Shape shape{.m = A.rows(), .n = A.rows(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     auto fits = select::fits_in<ops::potrf::PotrfChoice>(
@@ -132,7 +134,7 @@ template <Backend B, typename Scalar>
 size_t potrf_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo) {
     potrf_validate_params<Scalar>(A, uplo);
     (void)detail::call_mask("potrf_buffer_size", A);
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || A.rows() == 0) return 0;
     return select::workspace_of<B, Scalar>(
         ops::potrf::spec, ctx, ops::potrf::key_of(A, uplo), ops::potrf::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::potrf::can_run<Scalar>(k, d, A, uplo); },

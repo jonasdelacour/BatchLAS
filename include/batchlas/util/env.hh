@@ -2,14 +2,14 @@
 #pragma once
 #include <batchlas/config.hh>
 #include <cstdlib>
+#include <optional>
 #include <string>
 
 /// @file
 /// @brief The shared environment-variable parsers and the ScopedEnvVar RAII setter.
 ///
-/// These parsers define the exact spellings that `BATCHLAS_*` knobs accept; batchlas::settings()
-/// calls them for every typed field. The accepted sets are the contract: widening one would
-/// change how every existing call site reads the same strings.
+/// These parsers define the spellings that `BATCHLAS_*` knobs accept; batchlas::settings() calls
+/// them for every typed field.
 /// @see @ref design_environment
 /// @ingroup api_config
 
@@ -21,32 +21,45 @@ namespace detail {
 BATCHLAS_API void reload_settings();
 }  // namespace detail
 
-/// @brief True when `v` is exactly one of `1`, `true`, `TRUE`, `on`, `ON`.
+/// @brief Parses an on/off value. Every `BATCHLAS_*` switch reads its variable through this.
+///
+/// On: `1`, `true`, `t`, `on`, `yes`, `y`, `enable`, `enabled`, or any other non-zero integer. Off:
+/// `0`, `false`, `f`, `off`, `no`, `n`, `disable`, `disabled`. Letter case is ignored.
 /// @param[in] v the variable's value (`std::getenv(...)`), not its name; `nullptr` means unset
-/// @return false for an unset variable and for every other spelling
+/// @return the parsed value; `std::nullopt` when unset, empty or not a recognised spelling, which
+///         every switch treats as "use the default"
 /// @ingroup api_config_lowlevel
 // Takes the VALUE. A name-taking overload once existed and made env_truthy("BATCHLAS_X") silently
 // always false. evidence: docs/design/environment.md#environment-the-shared-parsers-in-envhh
-inline bool env_truthy(const char* v) {
-    if (!v) return false;
-    const std::string s(v);
-    return (s == "1" || s == "true" || s == "TRUE" || s == "on" || s == "ON");
+inline std::optional<bool> env_flag(const char* v) {
+    if (!v || !*v) return std::nullopt;
+    std::string s(v);
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    for (const char* on : {"true", "t", "on", "yes", "y", "enable", "enabled"})
+        if (s == on) return true;
+    for (const char* off : {"false", "f", "off", "no", "n", "disable", "disabled"})
+        if (s == off) return false;
+    char* end = nullptr;
+    const long number = std::strtol(s.c_str(), &end, 10);
+    if (end == s.c_str() || *end != '\0') return std::nullopt;
+    return number != 0;
 }
 
-/// @brief True when `v` is exactly one of `0`, `false`, `FALSE`, `off`, `OFF`.
+/// @brief True when env_flag() reads `v` as on.
+/// @param[in] v the variable's value, or `nullptr` when unset
+/// @return false for an unset, empty or unrecognised value
+/// @ingroup api_config_lowlevel
+inline bool env_truthy(const char* v) { return env_flag(v).value_or(false); }
+
+/// @brief True when env_flag() reads `v` as off.
 ///
 /// Not `!env_truthy(v)`: an unset variable is neither truthy nor falsy, which lets a caller
 /// distinguish "forced off" from "not specified".
 /// @param[in] v the variable's value, or `nullptr` when unset
-/// @return false for an unset variable and for every other spelling
+/// @return false for an unset, empty or unrecognised value
 /// @ingroup api_config_lowlevel
-// A knob that wants "Off"/"No" must case-fold its own value (sytrd_sb2st_hh.cc does); do not
-// fold that helper back into this one.
-inline bool env_falsy(const char* v) {
-    if (!v) return false;
-    const std::string s(v);
-    return (s == "0" || s == "false" || s == "FALSE" || s == "off" || s == "OFF");
-}
+inline bool env_falsy(const char* v) { return !env_flag(v).value_or(true); }
 
 /// @brief The integer value of environment variable `name`.
 /// @param[in] name     the variable's name

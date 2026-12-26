@@ -10,6 +10,7 @@
 #include <batchlas/blas/functions/potrf.hh>
 #include <batchlas/blas/functions/trsm.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/posv/choice.hh>
 #include <src/ops/potrs/potrs.hh>
 #include <src/select/select.hh>
@@ -92,8 +93,7 @@ std::size_t workspace(Queue& q, const PosvChoice& c, const MatrixView<Scalar, Ma
     }, c);
 }
 
-// n or nrhs 0 (batch 0 returned earlier, a no-op) or a heterogeneous batch has no kernel, so
-// both throw before choose(): neither Auto nor a pin can take them.
+// A heterogeneous batch has no kernel, so it throws before choose(): neither Auto nor a pin can take it.
 template <typename Scalar>
 void throw_if_unservable(const MatrixView<Scalar, MatrixFormat::Dense>& A, const MatrixView<Scalar,
                          MatrixFormat::Dense>& Bm,
@@ -101,10 +101,6 @@ void throw_if_unservable(const MatrixView<Scalar, MatrixFormat::Dense>& A, const
     if (A.is_heterogeneous() || Bm.is_heterogeneous())
         throw batchlas::invalid_argument(std::string(who) + ": a heterogeneous batch (per-item active dims on " +
                                        (A.is_heterogeneous() ? "A" : "B") + "), which no posv kernel serves.");
-    if (A.rows() >= 1 && Bm.cols() >= 1 && A.batch_size() >= 1) return;
-    throw batchlas::invalid_argument(std::string(who) + ": n = " + std::to_string(A.rows()) + ", nrhs = " +
-                                   std::to_string(Bm.cols()) + ", batch = " + std::to_string(A.batch_size()) +
-                                   " is an empty problem, which no posv kernel serves.");
 }
 
 }  // namespace ops::posv
@@ -114,10 +110,13 @@ Event posv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const M
            MatrixFormat::Dense>& B,
            Uplo uplo, Span<std::byte> workspace, Span<int32_t> info) {
     posv_validate_params<Scalar>(A, B, uplo);
-    (void)detail::call_mask("posv", A, B);
+    const auto mask = detail::call_mask("posv", A, B);
     // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
     ops::posv::throw_if_unservable<Scalar>(A, B, "posv");
+    // Empty problems, under any pin: n = 0 is a no-op, and nrhs = 0 leaves only the factorisation.
+    if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
+    if (B.cols() == 0) return potrf<Back, Scalar>(ctx, A.with_batch_mask(mask), uplo, workspace, info);
     // The coverage row's key: m = k = order, n = nrhs, and uplo (the only field separating rows).
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     auto fits = select::fits_in<ops::posv::PosvChoice>(
@@ -139,9 +138,11 @@ template <Backend Back, typename Scalar>
 size_t posv_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
                         const MatrixView<Scalar, MatrixFormat::Dense>& B, Uplo uplo) {
     posv_validate_params<Scalar>(A, B, uplo);
-    (void)detail::call_mask("posv_buffer_size", A, B);
+    const auto mask = detail::call_mask("posv_buffer_size", A, B);
     if (A.batch_size() == 0) return 0;
     ops::posv::throw_if_unservable<Scalar>(A, B, "posv_buffer_size");
+    if (A.rows() == 0) return 0;
+    if (B.cols() == 0) return potrf_buffer_size<Back, Scalar>(ctx, A.with_batch_mask(mask), uplo);
     return select::workspace_of<Back, Scalar>(
         ops::posv::spec, ctx, ops::posv::key_of(A, B, uplo), ops::posv::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::posv::can_run<Scalar>(k, d, A, B); },

@@ -5,15 +5,14 @@
 /// @brief Every `BATCHLAS_*` environment variable the library reads, captured once into
 /// batchlas::Settings, plus the programmatic override configure().
 ///
-/// The environment is read once, on the first call to settings(). A knob whose call site uses
-/// one of the shared parsers in `<batchlas/util/env.hh>` is a typed field parsed by that same
-/// parser; a knob with a bespoke parser is an EnvValue (the raw string) and its parser stays at
-/// the call site, so every variable means exactly what it meant before this header existed.
+/// The environment is read once, on the first call to settings(). Every on/off variable is parsed
+/// by env_flag() (`<batchlas/util/env.hh>`): it accepts the usual spellings (`1`/`0`, `true`/`false`,
+/// `on`/`off`, `yes`/`no`, in any letter case), and an empty or unrecognised value means "use the
+/// default". A variable with values of its own is an EnvValue (the raw string), parsed at its call site.
 /// The user guide, with a field/variable/default table per group, is the "Configuration"
 /// section of @ref md_docs_2cpp-api.
 /// @see @ref design_environment
 /// @ingroup api_config
-// Move where the STRING comes from, never how it is parsed (seven boolean dialects coexist).
 // evidence: docs/design/environment.md#environment-move-the-string-not-the-parser
 
 #include <batchlas/error.hh>
@@ -174,8 +173,8 @@ struct SelectionSettings {
     /// `BATCHLAS_GETRS_LASWP` = `walk` | `gather`. Deliberately not latched (as gemv_segt).
     EnvValue getrs_laswp{};
 
-    /// `BATCHLAS_ILUK_DEVICE`: only a first character of `0` or `1` is inspected; `true`, `on`
-    /// and `yes` fall through to the shape default (`batch_size` \f$\ge 32\f$).
+    /// `BATCHLAS_ILUK_DEVICE` (env_flag): factorise on the device (on) or the host (off). The
+    /// default goes by shape: the device for `batch_size` \f$\ge 32\f$.
     EnvValue iluk_device{};
 
     /// `BATCHLAS_LATRD_IMPL` = `legacy` | `grid`. Re-read per call.
@@ -188,13 +187,10 @@ struct SelectionSettings {
     /// route in place of the syrk one).
     EnvValue ortho_gram{};
 
-    /// `BATCHLAS_SB2ST_BACK_WAVE`: the wave-parallel back-transform is on unless disabled with one
-    /// of `0`, `false`, `off`, `no`, `n`, `disable`, `disabled` (case-insensitive).
-    // Fails OPEN, with a disable set deliberately WIDER than env_falsy. Must stay raw: never
-    // route it through env_falsy. evidence: docs/design/environment.md#environment-sb2st-back-wave-fails-open
+    /// `BATCHLAS_SB2ST_BACK_WAVE` (env_flag, default on): the wave-parallel back-transform.
     EnvValue sb2st_back_wave{};
 
-    /// `BATCHLAS_SB2ST_SUBGROUP` = `auto` | `on` | `off` (case-folded). `on` throws when \f$\mathit{kd} > 32\f$
+    /// `BATCHLAS_SB2ST_SUBGROUP` = `auto` | `on` | `off` (on and off as env_flag). `on` throws when \f$\mathit{kd} > 32\f$
     /// or the device lacks sub-group size 32.
     EnvValue sb2st_subgroup{};
 
@@ -208,23 +204,20 @@ struct SelectionSettings {
     EnvValue syevx_preconditioner{};
 
     /// `BATCHLAS_SYEVX_FILTER_DEGREE_AUTO`: derive the Chebyshev filter degree automatically.
-    /// Off by default because it wins only at batch 1. Parsed with `atoi != 0`.
+    /// Off by default because it wins only at batch 1 (env_flag).
     // evidence: docs/perf/syevx.md#syevx-automatic-chebyshev-filter-degree
     EnvValue syevx_filter_degree_auto{};
 
-    /// `BATCHLAS_SYEVX_INSTR_HOST`: forces the host instrumentation path. First-character parser
-    /// `{1,t,T,y,Y}`: `true` works, `on` does not.
+    /// `BATCHLAS_SYEVX_INSTR_HOST`: forces the host instrumentation path (env_flag, default off).
     EnvValue syevx_instr_host{};
 
-    /// `BATCHLAS_SYEVX_PROJECTED_VENDOR`: same first-character dialect.
+    /// `BATCHLAS_SYEVX_PROJECTED_VENDOR` (env_flag, default off): solve LOBPCG's small projected
+    /// problems with the vendor syev.
     /// @warning Changes the workspace size: do not change it between a buffer-size query and its
     ///          call.
     EnvValue syevx_projected_vendor{};
 
-    /// `BATCHLAS_SYEVX_SOFT_LOCK`.
-    /// @warning The parser is inverted: it enables unless the first character is one of
-    ///          `{0,n,N,f,F}`, so `=off` and an empty export both read as on.
-    // Recorded, not fixed. evidence: docs/design/environment.md#environment-parser-defects-recorded-not-fixed
+    /// `BATCHLAS_SYEVX_SOFT_LOCK` (env_flag, default off): soft locking of converged LOBPCG columns.
     EnvValue syevx_soft_lock{};
 
     /// `BATCHLAS_SYTRD_FORCE_LOCAL_SMALL` (env_truthy): forces the local-memory small-n path past
@@ -412,8 +405,7 @@ struct DiagnosticsSettings {
     /// (`src/select/select.hh`).
     bool select_trace = false;
 
-    /// `BATCHLAS_DEBUG_FILTER_DEGREE`: presence only, so any value including the empty string
-    /// enables it. Prints one line per batch item per iteration.
+    /// `BATCHLAS_DEBUG_FILTER_DEGREE` (env_truthy): prints one line per batch item per iteration.
     bool debug_filter_degree = false;
 
     /// `BATCHLAS_DEBUG_SYTRD_SMALL` (env_truthy). Prints once.
@@ -431,7 +423,7 @@ struct DiagnosticsSettings {
     // Not "unsafe": it removes no check. evidence: docs/design/environment.md#environment-two-knobs-that-look-unsafe-and-are-not
     bool cta_debug_sync = false;
 
-    /// `BATCHLAS_STEQR_CTA_CHECK` (first character `{1,t,T,y,Y}`): steqr_cta scans its per-item
+    /// `BATCHLAS_STEQR_CTA_CHECK` (env_flag, default off): steqr_cta scans its per-item
     /// status and throws if any item did not converge.
     /// @warning Unset, non-convergence in steqr_cta is silent.
     // ADDS a check, so it is not "unsafe"; forcing it to its default would entrench the silence.
@@ -469,9 +461,7 @@ struct UnsafeSettings {
     /// `BATCHLAS_SKIP_POINTER_CHECKS`: disables the per-argument USM reachability check that turns
     /// host memory passed to a device call into an invalid_argument. Without it such a call dies
     /// in the CUDA runtime with no catchable error.
-    /// @warning Any non-empty value whose first character is not `0` disables the checks, so
-    ///          `=false`, `=off` and `=no` all turn them off.
-    // Parser !(v && *v && *v != '0') preserved character for character on purpose.
+    /// Parsed by env_truthy, so an unrecognised value leaves the checks on.
     bool skip_pointer_checks = false;
 
     /// `BATCHLAS_LATRD_GRID_FORCE_UNSAFE` (env_truthy): lets `BATCHLAS_LATRD_GRID_GROUPS` exceed
