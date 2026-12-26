@@ -481,7 +481,8 @@ def test_lanczos_without_eigenvectors_runs():
     a = _symmetric_batch(2, 32, seed=14)
 
     try:
-        values = bl.lanczos(a, compute_vectors=False)
+        with pytest.warns(DeprecationWarning, match="syevx"):
+            values = bl.lanczos(a, compute_vectors=False)
     except Exception as exc:  # pragma: no cover - backend/runtime dependent
         _skip_if_unavailable(exc)
 

@@ -501,7 +501,7 @@ TEST(TunedTables, EveryOpShipsATableForEveryDtypeOnEveryShippedDevice) {
     for (const auto& e : sel::embedded_tables())
         for (const sel::Table& t : sel::parse_tables(e.text, e.name))
             names.insert(t.op + "." + t.dtype + "." + t.device + ".txt");
-    // hemm, herk and her2k are ComplexScalar-constrained: no real instantiation, so no real table.
+    // hemm, herk and her2k forward to symm, syrk and syr2k for real T, so they have no real table.
     const std::set<std::string> real_only{};
     const std::set<std::string> complex_only{"hemm", "herk", "her2k"};
     for (const char* op : {"potrf", "posv", "trsm", "gemm", "gemv", "geqrf", "orgqr", "ormqr", "getrf", "getrs",

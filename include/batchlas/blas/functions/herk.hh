@@ -5,6 +5,7 @@
 #include <batchlas/util/sycl-device-queue.hh>
 #include <batchlas/blas/matrix.hh>
 #include <batchlas/blas/enums.hh>
+#include <batchlas/blas/functions/syrk.hh>
 #include <batchlas/blas/queue-dispatch.hh>
 
 namespace batchlas {
@@ -41,8 +42,8 @@ using herk_vendor = Event(Queue&,
 /// is neither read nor produced.
 ///
 /// \f$\alpha\f$ and \f$\beta\f$ are real (`float_t<T>`), as in BLAS `?herk`: a complex
-/// \f$\alpha\f$ would make \f$\alpha A A^H\f$ non-Hermitian. Constrained to complex `T`;
-/// the real spelling is syrk. Also callable as
+/// \f$\alpha\f$ would make \f$\alpha A A^H\f$ non-Hermitian. For real `T`
+/// the overload below forwards to syrk(). Also callable as
 /// `herk(ctx, A, C, HerkOptions<T>{...})`, with owning `Matrix` arguments, and
 /// without `Ba` (taken from `ctx.backend()`).
 ///
@@ -81,6 +82,32 @@ BATCHLAS_API Event herk(Queue& ctx,
                         float_t<T> beta,
                         Uplo uplo,
                         Transpose transA);
+
+/// @brief herk() for real `T`, where it is syrk(): `ConjTrans` means `Trans`.
+/// @tparam Ba  backend the call is compiled for; must match `ctx`'s device
+/// @tparam T   `float` or `double`
+/// @param[in]     ctx     queue the work is enqueued on
+/// @param[in]     A       batch of \f$n \times k\f$ (`NoTrans`) or \f$k \times n\f$ matrices; not modified
+/// @param[in,out] C       batch of symmetric \f$n \times n\f$ matrices; only the `uplo` triangle is
+///                        read (scaled by \f$\beta\f$) and written
+/// @param[in]     alpha   scale \f$\alpha\f$ of the product
+/// @param[in]     beta    scale \f$\beta\f$ of the input `C`
+/// @param[in]     uplo    which triangle of `C` is read and written
+/// @param[in]     transA  `NoTrans`, or `ConjTrans` / `Trans` for \f$A^T A\f$
+/// @return event of the last enqueued kernel; `C` is valid once it completes
+/// @note Selected, traced and pinned as `syrk`: `BATCHLAS_HERK_ROUTE` does not apply.
+/// @ingroup api_blas3
+template <Backend Ba, RealScalar T>
+inline Event herk(Queue& ctx,
+                  const MatrixView<T, MatrixFormat::Dense>& A,
+                  const MatrixView<T, MatrixFormat::Dense>& C,
+                  T alpha,
+                  T beta,
+                  Uplo uplo,
+                  Transpose transA) {
+    return syrk<Ba, T>(ctx, A, C, alpha, beta, uplo,
+                       transA == Transpose::ConjTrans ? Transpose::Trans : transA);
+}
 
 }  // namespace batchlas
 

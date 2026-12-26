@@ -102,8 +102,8 @@ template <Backend Back, typename Scalar>
 Event orgqr(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<Scalar> tau, Span<std::byte> workspace) {
     orgqr_validate_params<Scalar>(A);
     (void)detail::call_mask("orgqr", A);
-    // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
-    if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    // An empty batch or matrix is a no-op under any pin, as gemm's is: it never reaches selection.
+    if (A.batch_size() == 0 || A.rows() == 0 || A.cols() == 0) return ctx.create_event_after_external_work();
     // The coverage row's key: k = min(m, n) reflectors, (Left, NoTrans).
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = std::min(A.rows(), A.cols()),
                                 .batch = A.batch_size(), .transA = Transpose::NoTrans, .side = Side::Left};
@@ -119,7 +119,7 @@ template <Backend Back, typename Scalar>
 size_t orgqr_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<Scalar> tau) {
     orgqr_validate_params<Scalar>(A);
     (void)detail::call_mask("orgqr_buffer_size", A);
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || A.rows() == 0 || A.cols() == 0) return 0;
     const auto c = select::pick<Back, Scalar>(
         ops::orgqr::spec, ctx, ops::orgqr::key_of<Scalar>(A), ops::orgqr::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::orgqr::can_run<Back, Scalar>(k, d, A); });

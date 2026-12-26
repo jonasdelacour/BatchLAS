@@ -453,7 +453,7 @@ TYPED_TEST(GetrfCandidates, CanRunEqualsLaunch) {
     for (const C& c : gf::candidates<T>()) {
         if (std::holds_alternative<gf::Vendor>(c)) continue;
         std::vector<int> ns = this->straddle();
-        ns.insert(ns.end(), {this->tiny_n(), this->tiny_n() + 1, this->cta_n() + 2, 0});
+        ns.insert(ns.end(), {this->tiny_n(), this->tiny_n() + 1, this->cta_n() + 2});
         for (int n : ns) {
             auto a = make_lu<T>(n, 2, 61u + n);
             auto b = make_lu<T>(n, 2, 61u + n);
@@ -465,12 +465,12 @@ TYPED_TEST(GetrfCandidates, CanRunEqualsLaunch) {
             EXPECT_EQ(pin, this->expect_runs(c, n)) << TestFixture::name(c, n, 2) << ": can_run disagrees with the oracle";
             disagreements += pin != run;
         }
-        // An empty batch returns before selection (WP3 batch policy): accepted under every pin as a
-        // no-op, although the native driver itself refuses it as degenerate extents.
-        {
-            auto a = make_lu<T>(8, 0, 67u);
-            EXPECT_TRUE(this->pin_accepted(c, a.A())) << TestFixture::name(c, 8, 0);
-            EXPECT_NO_THROW(this->run_pinned(c, a)) << TestFixture::name(c, 8, 0);
+        // An empty batch or matrix returns before selection (WP3 batch policy): accepted under every pin
+        // as a no-op, although the native driver itself refuses it as degenerate extents.
+        for (auto [n, batch] : {std::pair{8, 0}, std::pair{0, 2}}) {
+            auto a = make_lu<T>(n, batch, 67u);
+            EXPECT_TRUE(this->pin_accepted(c, a.A())) << TestFixture::name(c, n, batch);
+            EXPECT_NO_THROW(this->run_pinned(c, a)) << TestFixture::name(c, n, batch);
         }
         // Non-square views, wide and tall, inside and past the CTA fit: pin == driver == oracle.
         for (auto [m, n] : {std::pair{24, 32}, std::pair{32, 24}, std::pair{24, this->cta_wide_n() + 1},
@@ -681,14 +681,13 @@ TYPED_TEST(GetrfCandidates, UnknownPinsThrow) {
     }
 }
 
-// The named can_run-false cases, each with its message: one past each ceiling and n = 0 (batch 0
-// returns before selection, so no pin sees it).
+// The named can_run-false cases, each with its message: one past each ceiling (n = 0 and batch 0
+// return before selection, so no pin sees them).
 TYPED_TEST(GetrfCandidates, CanRunFalsePinsThrow) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     struct Case { C c; int n, batch; };
-    const std::vector<Case> cases{{gf::Tiny{}, this->tiny_n() + 1, 1}, {gf::Cta{}, this->cta_n() + 1, 1},
-                                  {gf::Tiny{}, 0, 1},  {gf::Cta{}, 0, 1},  {gf::Blocked{}, 0, 1}};
+    const std::vector<Case> cases{{gf::Tiny{}, this->tiny_n() + 1, 1}, {gf::Cta{}, this->cta_n() + 1, 1}};
     for (const auto& [c, n, batch] : cases) {
         auto p = make_lu<T>(n, batch, 7u);
         const Pin pin("getrf", c);

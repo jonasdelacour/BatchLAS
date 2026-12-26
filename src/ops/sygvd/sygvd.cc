@@ -10,6 +10,7 @@
 #include <batchlas/blas/functions/sygst.hh>
 #include <batchlas/blas/functions/sygvd.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/sygvd/choice.hh>
 #include <src/ops/sygvd/sygvd_native.hh>
 #include <src/select/select.hh>
@@ -91,7 +92,8 @@ void validate(const char* who, const Args<Scalar>& a) {
 template <Backend B, class Scalar>
 Event run(Queue& ctx, const Args<Scalar>& a, Span<std::byte> ws, Span<int32_t> info, const char* who) {
     validate<Scalar>(who, a);
-    if (a.A.batch_size() == 0 || a.A.rows() == 0) return ctx.create_event_after_external_work();
+    if (a.A.batch_size() == 0) return ctx.create_event_after_external_work();
+    if (a.A.rows() == 0) return detail::empty_problem(ctx, info, a.A.batch_size(), a.A.batch_mask());
     const coverage::Shape shape{.m = a.A.rows(), .n = a.A.rows(), .k = a.A.rows(), .batch = a.A.batch_size(),
                                 .uplo = a.uplo};
     const select::Key key = key_of<Scalar>(a);

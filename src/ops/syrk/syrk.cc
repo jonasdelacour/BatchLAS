@@ -120,8 +120,8 @@ Event syrk(Queue& ctx, const MatrixView<T, MatrixFormat::Dense>& A, const Matrix
     (void)backend::shape::validate_rank_k<batchlas::invalid_argument>("syrk", A, C, transA, /*hermitian=*/false);
     if (ComplexScalar<T> && transA == Transpose::ConjTrans)
         throw batchlas::invalid_argument("syrk: ConjTrans with a complex T is herk's A^H A, not a symmetric update");
-    // An empty batch launches nothing under any pin, as gemm's does.
-    if (C.batch_size() == 0) return ctx.create_event_after_external_work();
+    // An empty batch or C launches nothing under any pin, as gemm's does.
+    if (C.batch_size() == 0 || C.rows() == 0) return ctx.create_event_after_external_work();
     // The coverage row's key: m = n = C's order, k = op(A)'s inner extent.
     const coverage::Shape shape{.m = C.rows(), .n = C.rows(), .k = ops::syrk::inner<T>(A, transA),
                                 .batch = A.batch_size(), .transA = transA, .uplo = uplo};

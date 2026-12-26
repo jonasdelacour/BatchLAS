@@ -834,21 +834,19 @@ TYPED_TEST(PosvCandidates, CoverageRowCarriesNativeFlags) {
     EXPECT_EQ(rows[hi][10], "blocked");  // nrhs 9 is past tiny's and cta's ceilings
 }
 
-// n or nrhs 0 has no kernel: an explicit throw before choose(), never a silent no-op. An empty
-// batch is the one empty shape that is a no-op (WP3 batch policy): 0 bytes under any pin.
-TYPED_TEST(PosvCandidates, EmptyShapesThrowBeforeChoose) {
+// n = 0 and an empty batch are no-ops that need 0 bytes under any pin; nrhs = 0 leaves the
+// factorisation, so it needs what potrf needs.
+TYPED_TEST(PosvCandidates, EmptyShapesNeverReachChoose) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
-    for (auto [n, nrhs, batch] : {std::tuple{0, 1, 1}, std::tuple{4, 0, 1}}) {
-        Matrix<T, MatrixFormat::Dense> A(n, n, batch), Bm(n, nrhs, batch);
-        const Pin pin("posv", C{ps::Blocked{}});
-        EXPECT_THROW(((void)posv_buffer_size<B, T>(*this->ctx, A, Bm, Uplo::Lower)),
-                     batchlas::invalid_argument)
-            << n << " " << nrhs << " " << batch;
-    }
-    Matrix<T, MatrixFormat::Dense> A(4, 4, 0), Bm(4, 1, 0);
     const Pin pin("posv", C{ps::Blocked{}});
-    EXPECT_EQ((posv_buffer_size<B, T>(*this->ctx, A, Bm, Uplo::Lower)), 0u);
+    for (auto [n, nrhs, batch] : {std::tuple{0, 1, 1}, std::tuple{4, 1, 0}}) {
+        Matrix<T, MatrixFormat::Dense> A(n, n, batch), Bm(n, nrhs, batch);
+        EXPECT_EQ((posv_buffer_size<B, T>(*this->ctx, A, Bm, Uplo::Lower)), 0u) << n << " " << nrhs << " " << batch;
+    }
+    Matrix<T, MatrixFormat::Dense> A(4, 4, 1), Bm(4, 0, 1);
+    EXPECT_EQ((posv_buffer_size<B, T>(*this->ctx, A, Bm, Uplo::Lower)),
+              (potrf_buffer_size<B, T>(*this->ctx, A, Uplo::Lower)));
 }
 
 // The transcribed sm_89 rows, read with Table::nearest directly so every device checks them:

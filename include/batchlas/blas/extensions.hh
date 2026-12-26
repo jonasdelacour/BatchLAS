@@ -334,6 +334,142 @@ inline Event syevx(Queue& ctx,
     return syevx<B, Scalar, MFormat>(ctx, MatrixView<Scalar, MFormat>(A), W, m, neigs, workspace, jobz, MatrixView<Scalar, MatrixFormat::Dense>(), params, info);
 }
 
+/// @brief Options for the syevx() calls that lease their own workspace.
+template <typename Scalar>
+struct SyevxOptions {
+    SyevxParams<Scalar> params = {};  ///< selection range and algorithm parameters
+    /// Per-item TRUE count of eigenpairs found, at least `batch_size` long; required for
+    /// `SyevxSelect::Value`, otherwise optional.
+    Span<int32_t> m = {};
+    /// Per-item convergence status, at least `batch_size` long: 0 converged, \f$> 0\f$ did not.
+    /// Empty (the default) reports nothing.
+    Span<int32_t> info = {};
+};
+
+/// @}
+namespace detail {
+template <Backend B, typename Scalar, MatrixFormat MFormat>
+inline Event syevx_arena(Queue& ctx, const MatrixView<Scalar, MFormat>& A, Span<typename base_type<Scalar>::type> W,
+                         size_t neigs, JobType jobz, const MatrixView<Scalar, MatrixFormat::Dense>& V,
+                         const SyevxOptions<Scalar>& opts) {
+    const size_t batch = static_cast<size_t>(A.batch_size());
+    if (A.rows() != A.cols())
+        throw batchlas::invalid_argument("syevx: A must be square");
+    if (W.size() < neigs * batch)
+        throw batchlas::invalid_argument("syevx: W is shorter than neigs * batch_size");
+    if (jobz == JobType::EigenVectors &&
+        (V.rows() != A.rows() || static_cast<size_t>(V.cols()) < neigs || V.batch_size() != A.batch_size()))
+        throw batchlas::invalid_argument("syevx: V must be n x neigs with A's batch size");
+    if ((!opts.m.empty() && opts.m.size() < batch) || (!opts.info.empty() && opts.info.size() < batch))
+        throw batchlas::invalid_argument("syevx: m and info must be empty or hold batch_size entries");
+    auto lease = ctx.workspace(syevx_buffer_size<B, Scalar, MFormat>(ctx, A, W, neigs, jobz, V, opts.params));
+    if (opts.m.empty())
+        return syevx<B, Scalar, MFormat>(ctx, A, W, neigs, lease.span(), jobz, V, opts.params, opts.info);
+    return syevx<B, Scalar, MFormat>(ctx, A, W, opts.m, neigs, lease.span(), jobz, V, opts.params, opts.info);
+}
+}  // namespace detail
+/// @addtogroup api_eigen
+/// @{
+
+/// @brief syevx(), eigenvalues only, with a compile-time backend; workspace leased from the arena.
+/// @tparam B        backend to run on
+/// @tparam MFormat  `MatrixFormat::Dense` or `MatrixFormat::CSR`
+/// @param[in]  ctx    queue; supplies the workspace arena
+/// @param[in]  A      batch of \f$n \times n\f$ symmetric/Hermitian matrices, dense or CSR; not modified
+/// @param[out] W      eigenvalue output (real type), `neigs` entries per batch item
+/// @param[in]  neigs  capacity of `W` per item
+/// @param[in]  opts   selection range and algorithm parameters, and the optional `m` and `info` spans
+/// @return event of the last enqueued kernel
+template <Backend B, typename Scalar, MatrixFormat MFormat>
+inline Event syevx(Queue& ctx,
+                   const MatrixView<Scalar, MFormat>& A,
+                   Span<typename base_type<Scalar>::type> W,
+                   size_t neigs,
+                   const SyevxOptions<Scalar>& opts = {}) {
+    return detail::syevx_arena<B, Scalar, MFormat>(ctx, A, W, neigs, JobType::NoEigenVectors, {}, opts);
+}
+
+/// @brief syevx() with eigenvectors and a compile-time backend; workspace leased from the arena.
+/// @tparam B        backend to run on
+/// @tparam MFormat  `MatrixFormat::Dense` or `MatrixFormat::CSR`
+/// @param[in]  ctx    queue; supplies the workspace arena
+/// @param[in]  A      batch of \f$n \times n\f$ symmetric/Hermitian matrices, dense or CSR; not modified
+/// @param[out] W      eigenvalue output (real type), `neigs` entries per batch item
+/// @param[in]  neigs  capacity of `W` and of `V`'s columns per item
+/// @param[out] V      \f$n \times \mathit{neigs}\f$ eigenvector output per item
+/// @param[in]  opts   selection range and algorithm parameters, and the optional `m` and `info` spans
+/// @return event of the last enqueued kernel
+template <Backend B, typename Scalar, MatrixFormat MFormat>
+inline Event syevx(Queue& ctx,
+                   const MatrixView<Scalar, MFormat>& A,
+                   Span<typename base_type<Scalar>::type> W,
+                   size_t neigs,
+                   const MatrixView<Scalar, MatrixFormat::Dense>& V,
+                   const SyevxOptions<Scalar>& opts = {}) {
+    return detail::syevx_arena<B, Scalar, MFormat>(ctx, A, W, neigs, JobType::EigenVectors, V, opts);
+}
+
+/// @brief `syevx<B>(ctx, A, W, neigs, {})`: the values-only arena call with default options.
+/// @tparam B        backend to run on
+/// @tparam MFormat  `MatrixFormat::Dense` or `MatrixFormat::CSR`
+/// @param[in]  ctx    queue; supplies the workspace arena
+/// @param[in]  A      as syevx()
+/// @param[out] W      as syevx()
+/// @param[in]  neigs  as syevx()
+/// @return event of the last enqueued kernel
+template <Backend B, typename Scalar, MatrixFormat MFormat>
+inline Event syevx(Queue& ctx,
+                   const MatrixView<Scalar, MFormat>& A,
+                   Span<typename base_type<Scalar>::type> W,
+                   size_t neigs,
+                   detail::EmptyBraces) {
+    return syevx<B, Scalar, MFormat>(ctx, A, W, neigs, SyevxOptions<Scalar>{});
+}
+
+/// @brief Selected eigenvalues, dense or CSR; workspace leased from the arena.
+/// @tparam MFormat  `MatrixFormat::Dense` or `MatrixFormat::CSR`
+/// @param[in]  ctx    queue; supplies the backend and the workspace arena
+/// @param[in]  A      batch of \f$n \times n\f$ symmetric/Hermitian matrices, dense or CSR; not modified
+/// @param[out] W      eigenvalue output (real type), `neigs` entries per batch item
+/// @param[in]  neigs  capacity of `W` per item
+/// @param[in]  opts   selection range and algorithm parameters, and the optional `m` and `info` spans
+/// @return event of the last enqueued kernel
+/// @throws batchlas::invalid_argument as the positional syevx(), or if a span is too short
+template <typename Scalar, MatrixFormat MFormat>
+inline Event syevx(Queue& ctx,
+                   const MatrixView<Scalar, MFormat>& A,
+                   Span<typename base_type<Scalar>::type> W,
+                   size_t neigs,
+                   const SyevxOptions<Scalar>& opts = {}) {
+    detail::require_pack_accessible(ctx, "syevx", A, W, opts.m, opts.info);
+    return with_backend_for<Scalar>(ctx, "syevx", [&](auto Back) {
+        return syevx<Back.value, Scalar, MFormat>(ctx, A, W, neigs, opts);
+    });
+}
+
+/// @brief Selected eigenpairs, dense or CSR; workspace leased from the arena.
+/// @tparam MFormat  `MatrixFormat::Dense` or `MatrixFormat::CSR`
+/// @param[in]  ctx    queue; supplies the backend and the workspace arena
+/// @param[in]  A      batch of \f$n \times n\f$ symmetric/Hermitian matrices, dense or CSR; not modified
+/// @param[out] W      eigenvalue output (real type), `neigs` entries per batch item
+/// @param[in]  neigs  capacity of `W` and of `V`'s columns per item
+/// @param[out] V      \f$n \times \mathit{neigs}\f$ eigenvector output per item
+/// @param[in]  opts   selection range and algorithm parameters, and the optional `m` and `info` spans
+/// @return event of the last enqueued kernel
+/// @throws batchlas::invalid_argument as the positional syevx(), or if a span is too short
+template <typename Scalar, MatrixFormat MFormat>
+inline Event syevx(Queue& ctx,
+                   const MatrixView<Scalar, MFormat>& A,
+                   Span<typename base_type<Scalar>::type> W,
+                   size_t neigs,
+                   const MatrixView<Scalar, MatrixFormat::Dense>& V,
+                   const SyevxOptions<Scalar>& opts = {}) {
+    detail::require_pack_accessible(ctx, "syevx", A, W, V, opts.m, opts.info);
+    return with_backend_for<Scalar>(ctx, "syevx", [&](auto Back) {
+        return syevx<Back.value, Scalar, MFormat>(ctx, A, W, neigs, V, opts);
+    });
+}
+
 /// @brief Required workspace, in bytes, for syevx(); arguments as for the call minus
 ///        the workspace. Unlike the solve, this accepts `SyevxSelect::Value`: sizing
 ///        writes no counts.
@@ -781,6 +917,9 @@ BATCHLAS_API size_t syevx_filtered_buffer_size(Queue& ctx,
 /// Builds an \f$n\f$-step Krylov basis with reorthogonalisation, then solves the resulting
 /// tridiagonal problem. Intended for sparse (CSR) input; dense works too.
 ///
+/// @deprecated Since 2.1, removed in 3.0. It always computes the whole spectrum. Use syevx() for
+///             the eigenpairs you need, or syev() on a dense matrix for all of them.
+///
 /// @param[in]  ctx       queue the work is enqueued on
 /// @param[in]  A         batch of \f$n \times n\f$ symmetric/Hermitian matrices (CSR or dense); read only
 /// @param[out] W         eigenvalue output (real type), \f$n\f$ entries per batch item
@@ -790,6 +929,7 @@ BATCHLAS_API size_t syevx_filtered_buffer_size(Queue& ctx,
 /// @param[in]  params    orthogonalisation and sorting options
 /// @return event of the last enqueued kernel
 template <Backend B, typename T, MatrixFormat MFormat>
+[[deprecated("use syevx() for part of the spectrum, or syev() for all of it; removed in 3.0")]]
 BATCHLAS_API Event lanczos(Queue& ctx,
                  const MatrixView<T, MFormat>& A,
                  Span<typename base_type<T>::type> W,
@@ -798,7 +938,12 @@ BATCHLAS_API Event lanczos(Queue& ctx,
                  const MatrixView<T, MatrixFormat::Dense>& V = MatrixView<T, MatrixFormat::Dense>(),
                  const LanczosParams<T>& params = LanczosParams<T>());
 
+// The forwards below name the deprecated form; only the caller's own call should warn.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+
 /// @brief lanczos() on an owning `A` without eigenvectors: no `V` argument.
+/// @deprecated As the form above.
 /// @param[in]  ctx       queue the work is enqueued on
 /// @param[in]  A         batch of \f$n \times n\f$ symmetric/Hermitian matrices (CSR or dense); read only
 /// @param[out] W         eigenvalue output (real type), \f$n\f$ entries per batch item
@@ -807,6 +952,7 @@ BATCHLAS_API Event lanczos(Queue& ctx,
 /// @param[in]  params    orthogonalisation and sorting options
 /// @return event of the last enqueued kernel
 template <Backend B, typename T, MatrixFormat MFormat>
+[[deprecated("use syevx() for part of the spectrum, or syev() for all of it; removed in 3.0")]]
 inline Event lanczos(Queue& ctx,
     const Matrix<T, MFormat>& A,
     Span<typename base_type<T>::type> W,
@@ -815,6 +961,8 @@ inline Event lanczos(Queue& ctx,
     const LanczosParams<T>& params = LanczosParams<T>()) {
     return lanczos<B, T, MFormat>(ctx, MatrixView<T, MFormat>(A), W, workspace, jobz, MatrixView<T, MatrixFormat::Dense>(), params);
 }
+
+#pragma GCC diagnostic pop
 
 /// @brief Required workspace, in bytes, for lanczos(); arguments as for the call itself.
 /// @param[in] ctx    queue the call will run on
@@ -2643,6 +2791,26 @@ template <Backend B, typename Scalar>
 BATCHLAS_API Matrix<Scalar, MatrixFormat::Dense> inv(Queue& ctx,
                  const MatrixView<Scalar, MatrixFormat::Dense>& A);
 
+/// @brief inv() into a caller's matrix; workspace is leased from the Queue's arena.
+/// @param[in]  ctx  queue the work is enqueued on
+/// @param[in]  A    matrices to invert, \f$n \times n\f$ per item; read only
+/// @param[out] Ainv the inverses \f$A^{-1}\f$, \f$n \times n\f$ per item
+/// @param[out] info per-item status as in the overload with a workspace; empty (the default) = not requested
+/// @return event to track operation completion
+/// @throws batchlas::invalid_argument if `A` is not square, `Ainv` has another shape or batch size, or
+///         @p info is not empty and shorter than the batch
+template <Backend B, typename Scalar>
+inline Event inv(Queue& ctx,
+                 const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                 const MatrixView<Scalar, MatrixFormat::Dense>& Ainv,
+                 Span<int32_t> info = {}) {
+    if (A.rows() != A.cols() || Ainv.rows() != A.rows() || Ainv.cols() != A.cols() ||
+        Ainv.batch_size() != A.batch_size())
+        throw batchlas::invalid_argument("inv: A must be square and Ainv must have its shape and batch size");
+    auto lease = ctx.workspace(inv_buffer_size<B, Scalar>(ctx, A));
+    return inv<B, Scalar>(ctx, A, Ainv, lease.span(), info);
+}
+
 /// @brief Scales `mat` by \f$\mathit{cto} / \mathit{cfrom}\f$ without overflow or underflow (LAPACK `?lascl`).
 ///
 /// The factor is applied in safe steps when forming \f$\mathit{cto} / \mathit{cfrom}\f$ directly would
@@ -2675,7 +2843,21 @@ BATCHLAS_DISPATCH_ON_QUEUE(syevx_lobpcg)
 BATCHLAS_DISPATCH_ON_QUEUE(syevx_lobpcg_buffer_size)
 BATCHLAS_DISPATCH_ON_QUEUE(syevx_filtered)
 BATCHLAS_DISPATCH_ON_QUEUE(syevx_filtered_buffer_size)
-BATCHLAS_DISPATCH_ON_QUEUE(lanczos)
+// BATCHLAS_DISPATCH_ON_QUEUE(lanczos), written out to carry the attribute.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+template <typename... Args>
+    requires requires(Queue& probe_ctx, Args&&... probe_args) {
+        lanczos<detail::kProbeBackend>(probe_ctx, std::forward<Args>(probe_args)...);
+    }
+[[deprecated("use syevx() for part of the spectrum, or syev() for all of it; removed in 3.0")]]
+inline Event lanczos(Queue& ctx, Args&&... args) {
+    detail::require_pack_accessible(ctx, "lanczos", args...);
+    return detail::with_backend_gated<detail::needs_fp64_v<Args...>>(ctx, "lanczos", [&](auto Back) {
+        return lanczos<Back.value>(ctx, std::forward<Args>(args)...);
+    });
+}
+#pragma GCC diagnostic pop
 BATCHLAS_DISPATCH_ON_QUEUE(lanczos_buffer_size)
 BATCHLAS_DISPATCH_ON_QUEUE(tridiagonal_solver)
 BATCHLAS_DISPATCH_ON_QUEUE(tridiagonal_solver_buffer_size)

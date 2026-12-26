@@ -589,8 +589,8 @@ TYPED_TEST(TrsmCandidates, UnknownPinsThrow) {
     }
 }
 
-// The named can_run-false cases, each with its message: order 0, q 0, one past the CTA ceiling,
-// sg_left on Side::Right.
+// The named can_run-false cases, each with its message: one past the CTA ceiling, sg_left on
+// Side::Right. An empty B returns before selection, so every pin takes it.
 TYPED_TEST(TrsmCandidates, CanRunFalsePinsThrow) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
@@ -598,10 +598,7 @@ TYPED_TEST(TrsmCandidates, CanRunFalsePinsThrow) {
     struct Case { C c; Side side; int n, q; };
     std::vector<Case> cases{{ts::Cta{}, Side::Left, cap + 1, 4},     {ts::Cta{}, Side::Right, cap + 1, 4},
                             {ts::SgLeft{}, Side::Left, ops::trsm::kTrsmSgLeftMaxN + 1, 4},
-                            {ts::SgLeft{}, Side::Right, 8, 4},       {ts::SgLeft{}, Side::Right, 1, 1},
-                            {ts::Cta{}, Side::Left, 0, 4},           {ts::Blocked{}, Side::Left, 0, 4},
-                            {ts::SgLeft{}, Side::Left, 0, 4},        {ts::Cta{}, Side::Left, 8, 0},
-                            {ts::Blocked{}, Side::Right, 8, 0}};
+                            {ts::SgLeft{}, Side::Right, 8, 4},       {ts::SgLeft{}, Side::Right, 1, 1}};
     for (const auto& k : cases) {
         const int br = k.side == Side::Left ? k.n : k.q, bc = k.side == Side::Left ? k.q : k.n;
         UnifiedVector<T> a(std::max(1, k.n * k.n), T(1)), b(std::max(1, br * bc), T(1));
@@ -617,6 +614,18 @@ TYPED_TEST(TrsmCandidates, CanRunFalsePinsThrow) {
             EXPECT_NE(std::string(e.what()).find("cannot run this shape"), std::string::npos)
                 << name(k.c, s) << ": " << e.what();
         }
+    }
+    for (const Case& k : {Case{ts::Cta{}, Side::Left, 0, 4}, Case{ts::Blocked{}, Side::Left, 0, 4},
+                          Case{ts::SgLeft{}, Side::Left, 0, 4}, Case{ts::Cta{}, Side::Left, 8, 0},
+                          Case{ts::Blocked{}, Side::Right, 8, 0}}) {
+        const int br = k.side == Side::Left ? k.n : k.q, bc = k.side == Side::Left ? k.q : k.n;
+        UnifiedVector<T> buf(64, T(1));
+        const MVof<T> A(buf.data(), k.n, k.n, std::max(1, k.n), std::max(1, k.n * k.n), 1);
+        const MVof<T> Bm(buf.data(), br, bc, std::max(1, br), std::max(1, br * bc), 1);
+        const Pin pin("trsm", k.c);
+        EXPECT_NO_THROW(((void)trsm<B, T>(*this->ctx, A, Bm, T(1), k.side, Uplo::Lower, Transpose::NoTrans,
+                                          Diag::NonUnit), this->ctx->wait()))
+            << select::to_string(k.c) << " n " << k.n << " q " << k.q;
     }
 }
 

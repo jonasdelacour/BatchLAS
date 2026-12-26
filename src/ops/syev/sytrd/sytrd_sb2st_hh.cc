@@ -26,7 +26,6 @@
 #include <src/sycl/local_mem.hh>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
@@ -422,17 +421,6 @@ constexpr int32_t sb2st_back_subs_for(int32_t n) {
 
 }  // namespace
 
-// True for any spelling a user would plausibly write to mean "off", matched
-// case-insensitively. Local on purpose: env_falsy is not widened.
-// evidence: docs/perf/sytrd.md#sytrd-the-sb2st-wave-knob-spelling-history
-static bool sb2st_wave_disabled(const char* v) {
-    if (!v || !*v) return false;  // unset is not "off" -- the default is on
-    std::string s(v);
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s == "0" || s == "false" || s == "off" || s == "no" || s == "n" ||
-           s == "disable" || s == "disabled";
-}
-
 template <Backend B, typename T>
 Event unmqr_hb2st(Queue& ctx,
                   const MatrixView<T, MatrixFormat::Dense>& v_in,
@@ -455,12 +443,10 @@ Event unmqr_hb2st(Queue& ctx,
     // Preferred path: resident tile + wave-parallel reflectors. Set
     // BATCHLAS_SB2ST_BACK_WAVE=0 to fall through to the single-sub-group tiled
     // kernel below (kept for comparison and as the fallback when the tile does not
-    // fit). Parsed against a local case-folded disable set, NOT env_falsy/env_int_or,
-    // which read "=False"/"=Off"/"=no" as ON. Anything else, typos included,
-    // enables the wave path: fail-open on purpose.
+    // fit). A spelling env_flag() does not recognise keeps the wave path: fail-open on purpose.
     // evidence: docs/perf/sytrd.md#sytrd-the-sb2st-wave-knob-spelling-history
     const bool want_wave =
-        !sb2st_wave_disabled(batchlas::settings().selection.sb2st_back_wave.get());
+        env_flag(batchlas::settings().selection.sb2st_back_wave.get()).value_or(true);
     if (want_wave) {
         const size_t lmem = impl::local_mem_bytes(ctx->get_device());
         const size_t per_col = static_cast<size_t>(n) * sizeof(T);

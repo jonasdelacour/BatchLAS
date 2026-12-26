@@ -391,12 +391,15 @@ TYPED_TEST(SyevCandidates, SaturatingBatchIsBitIdenticalToItsRepresentative) {
         }
 }
 
-// §8.2 R3: can_run (the pin accepted by the sizing call) equals the driver accepting the shape,
-// including the degenerate n = 0 that the drivers check (batch 0 returns before selection).
+// §8.2 R3: can_run (the pin accepted by the sizing call) equals the driver accepting the shape.
+// n = 0 and batch 0 return before selection, so every pin takes them.
 TYPED_TEST(SyevCandidates, CanRunEqualsLaunch) {
     using T = typename TestFixture::T;
-    const std::pair<int, int> shapes[] = {{1, 2}, {31, 2}, {32, 2}, {33, 2}, {64, 2}, {0, 2}};
-    for (const C& c : sy::candidates<T>())
+    const std::pair<int, int> shapes[] = {{1, 2}, {31, 2}, {32, 2}, {33, 2}, {64, 2}};
+    for (const C& c : sy::candidates<T>()) {
+        const Spec empty{0, 2, JobType::EigenVectors, Uplo::Lower};
+        auto none = make_eig<T>(empty);
+        EXPECT_TRUE(this->pin_accepted(c, none)) << name(c, empty);
         for (const auto& [n, batch] : shapes)
             for (JobType j : {JobType::NoEigenVectors, JobType::EigenVectors})
                 for (Uplo u : {Uplo::Lower, Uplo::Upper}) {
@@ -406,6 +409,7 @@ TYPED_TEST(SyevCandidates, CanRunEqualsLaunch) {
                     std::string why;
                     EXPECT_EQ(this->pin_accepted(c, p), this->direct(c, q, &why)) << name(c, s) << ": " << why;
                 }
+    }
 }
 
 // §8.3 R5: under each pin, a workspace of exactly syev_buffer_size bytes inside a poisoned

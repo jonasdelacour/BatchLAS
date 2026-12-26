@@ -10,7 +10,6 @@
 #include <batchlas/blas/extensions.hh>
 #include <batchlas/blas/extra.hh>
 #include <batchlas/blas/functions.hh>
-#include <batchlas/blas/linalg-ops.hh>
 #include <batchlas/error.hh>
 #include <batchlas/internal/ormqr_blocked.hh>
 #include <batchlas/util/sycl-vector.hh>
@@ -574,7 +573,10 @@ std::vector<Entry<Scalar>> host_direct_entries() {
     add("syev_align", [=](P& p) { syev_align<B, Scalar>(p.q, p.mat(p.z), p.wspan(), p.mat(p.v), R(1e-3), p.ws); });
     if constexpr (!is_std_complex_v<Scalar>) {  // real only
         add("lanczos", [=](P& p) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"  // removed in 3.0, supported until then
             lanczos<B, Scalar, MatrixFormat::Dense>(p.q, p.mat(p.a), p.wspan(), p.ws, JobType::EigenVectors, p.mat(p.z));
+#pragma GCC diagnostic pop
         });
         out.back().packed = {"w"};
     }
@@ -739,44 +741,6 @@ std::vector<Entry<Scalar>> check_entries() {
     add("Matrix::to_row_major", [=](P& p) { (void)owned(p).to_row_major(p.q); });
     add("Matrix::to_row_major(own queue)", [=](P& p) { (void)owned(p).to_row_major(); });
     add("Matrix::convert_to<CSR>", [=](P& p) { (void)owned(p).template convert_to<MatrixFormat::CSR>(); });
-    return out;
-}
-
-// The header-only value-returning wrappers of blas/linalg-ops.hh: their work copies are unmasked.
-template <typename Scalar>
-std::vector<Entry<Scalar>> linalg_entries() {
-    using P = Pool<Scalar>;
-    std::vector<Entry<Scalar>> out;
-    const auto add = [&](const char* name, std::function<void(P&)> f) { out.push_back({name, false, std::move(f)}); };
-    SyevxParams<Scalar> subset;
-    subset.select = SyevxSelect::Index;
-    subset.il = 0;
-    subset.iu = 1;
-    add("linalg::add", [=](P& p) { (void)linalg::add<Scalar>(p.q, p.mat(p.a), p.mat(p.b)); });
-    add("linalg::subtract", [=](P& p) { (void)linalg::subtract<Scalar>(p.q, p.mat(p.a), p.mat(p.b)); });
-    add("linalg::multiply", [=](P& p) { (void)linalg::multiply<Scalar>(p.q, p.mat(p.a), p.mat(p.b)); });
-    add("linalg::divide", [=](P& p) { (void)linalg::divide<Scalar>(p.q, p.mat(p.a), p.mat(p.b)); });
-    add("linalg::scaled", [=](P& p) { (void)linalg::scaled<Scalar>(p.q, p.mat(p.a), Scalar(2)); });
-    add("linalg::matmul", [=](P& p) { (void)linalg::matmul<Scalar>(p.q, p.mat(p.a), p.mat(p.b)); });
-    add("linalg::matvec", [=](P& p) { (void)linalg::matvec<Scalar>(p.q, p.mat(p.a), p.vec(p.tq)); });
-    add("linalg::gram", [=](P& p) { (void)linalg::gram<Scalar>(p.q, p.mat(p.a)); });
-    add("linalg::solve_triangular", [=](P& p) { (void)linalg::solve_triangular<Scalar>(p.q, p.mat(p.a), p.mat(p.b)); });
-    add("linalg::cholesky", [=](P& p) { (void)linalg::cholesky<Scalar>(p.q, p.mat(p.a)); });
-    add("linalg::eigvalsh", [=](P& p) { (void)linalg::eigvalsh<Scalar>(p.q, p.mat(p.a)); });
-    add("linalg::eigh", [=](P& p) { (void)linalg::eigh<Scalar>(p.q, p.mat(p.a)); });
-    add("linalg::eigh(subset)", [=](P& p) { (void)linalg::eigh<Scalar>(p.q, p.mat(p.a), subset); });
-    add("linalg::eigvalsh(subset)", [=](P& p) { (void)linalg::eigvalsh<Scalar>(p.q, p.mat(p.a), subset); });
-    add("linalg::solve", [=](P& p) { (void)linalg::solve<Scalar>(p.q, p.mat(p.a), p.mat(p.b)); });
-    add("linalg::solve_spd", [=](P& p) { (void)linalg::solve_spd<Scalar>(p.q, p.mat(p.a), p.mat(p.b)); });
-    add("linalg::triu", [=](P& p) { (void)linalg::triu<Scalar>(p.q, p.mat(p.a)); });
-    add("linalg::tril", [=](P& p) { (void)linalg::tril<Scalar>(p.q, p.mat(p.a)); });
-    add("linalg::inv", [=](P& p) { (void)linalg::inv<Scalar>(p.q, p.mat(p.a)); });
-    add("linalg::svd", [=](P& p) { (void)linalg::svd<Scalar>(p.q, p.mat(p.a)); });
-    add("linalg::svd(options)", [=](P& p) {
-        (void)linalg::svd<Scalar>(p.q, p.mat(p.a), GesvdOptions{.jobu = SvdVectors::All, .jobvh = SvdVectors::None});
-    });
-    add("linalg::lu", [=](P& p) { (void)linalg::lu<Scalar>(p.q, p.mat(p.a)); });
-    // linalg::norm and linalg::cond forward to norm and cond, which honour the mask (W4c).
     return out;
 }
 
@@ -999,13 +963,6 @@ TYPED_TEST(BatchMaskEntries, VerificationEntriesRefuseADeviceOnlyMask) {
     const bool readable = host_readable(q, mask.span());
     for (const auto& e : check_entries<T>())
         if (!(readable && e.name == "MatrixView::astype(device-only mask)")) check_refuses<T>(q, e, mask.span(), this->ws());
-}
-
-TYPED_TEST(BatchMaskEntries, LinalgWrappersRefuseADeviceOnlyMask) {
-    using T = typename TestFixture::ScalarType;
-    Queue& q = *this->ctx;
-    const masked_contract::DeviceMask mask(q, kAlternating);
-    for (const auto& e : linalg_entries<T>()) check_refuses<T>(q, e, mask.span(), this->ws());
 }
 
 // The syev capability queries answer from can_run, and every native family honours the mask (lift

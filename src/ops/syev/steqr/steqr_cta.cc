@@ -224,21 +224,17 @@ Event steqr_cta(Queue& ctx, const VectorView<Real>& d_in, const VectorView<Real>
 
     // Opt-in fail-fast diagnostics against silent non-convergence (the check synchronises). The OPPOSITE of a
     // safety override: it ADDS a check, so gating it off under a locked-down build would entrench the silent
-    // non-convergence its default already has. First-character truthiness {1,t,T,y,Y} -- neither env_truthy
-    // nor env_falsy -- so the field is the raw value and the parser stays here.
-    if (const char* v = batchlas::settings().diagnostics.steqr_cta_check.get()) {
-        const bool enabled = (v[0] == '1') || (v[0] == 't') || (v[0] == 'T') || (v[0] == 'y') || (v[0] == 'Y');
-        if (enabled) {
-            ctx.wait();
-            for (int64_t i = 0; i < batch_size; ++i) {
-                if (status[i] != 0) {
-                    // batchlas::convergence_error derives from std::runtime_error
-                    // (batchlas/error.hh), so every existing catch site still
-                    // matches; what changes is that a consumer can now tell this
-                    // apart from a device failure or a bad argument.
-                    throw batchlas::convergence_error(
-                        "steqr_cta: failed to converge within sweep budget.");
-                }
+    // non-convergence its default already has.
+    if (env_truthy(batchlas::settings().diagnostics.steqr_cta_check.get())) {
+        ctx.wait();
+        for (int64_t i = 0; i < batch_size; ++i) {
+            if (status[i] != 0) {
+                // batchlas::convergence_error derives from std::runtime_error
+                // (batchlas/error.hh), so every existing catch site still
+                // matches; what changes is that a consumer can now tell this
+                // apart from a device failure or a bad argument.
+                throw batchlas::convergence_error(
+                    "steqr_cta: failed to converge within sweep budget.");
             }
         }
     }

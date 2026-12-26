@@ -519,16 +519,14 @@ TYPED_TEST(GetrsCandidates, UnknownPinsThrow) {
 }
 
 // The named can_run-false shapes (and LuTest.FusedGetrsHandsBackAtBothCeilings' table half):
-// empty order or rhs, one past the width, a non-square A, B's rows or batch disagreeing with A.
-// An empty batch returns before selection (WP3 batch policy), so no pin sees it.
+// one past the width, a non-square A, B's rows or batch disagreeing with A.
+// An empty batch, order or rhs returns before selection (WP3 batch policy), so every pin takes it.
 TYPED_TEST(GetrsCandidates, CanRunFalsePinsThrow) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     struct Case { C c; int an, ac, bn, bc, ab, bb; const char* what; };
     const int w = int(ops::getrs::kGetrsFusedMaxRhs);
-    const Case cases[] = {{gs::Cta{}, 0, 0, 0, 2, 1, 1, "order 0"},        {gs::Blocked{}, 0, 0, 0, 2, 1, 1, "order 0"},
-                          {gs::Cta{}, 8, 8, 8, 0, 1, 1, "nrhs 0"},         {gs::Blocked{}, 8, 8, 8, 0, 1, 1, "nrhs 0"},
-                          {gs::Cta{}, 8, 8, 8, w + 1, 1, 1, "nrhs past the width"},
+    const Case cases[] = {{gs::Cta{}, 8, 8, 8, w + 1, 1, 1, "nrhs past the width"},
                           {gs::Cta{}, 8, 10, 8, 2, 1, 1, "A not square"},  {gs::Blocked{}, 8, 10, 8, 2, 1, 1, "A not square"},
                           {gs::Cta{}, 8, 8, 9, 2, 1, 1, "B rows != n"},    {gs::Blocked{}, 8, 8, 9, 2, 1, 1, "B rows != n"},
                           {gs::Cta{}, 8, 8, 8, 2, 2, 1, "batch mismatch"}, {gs::Blocked{}, 8, 8, 8, 2, 2, 1, "batch mismatch"}};
@@ -545,6 +543,15 @@ TYPED_TEST(GetrsCandidates, CanRunFalsePinsThrow) {
                 << select::to_string(k.c) << " " << k.what << ": " << e.what();
         }
     }
+    UnifiedVector<T> buf(64, T(1));
+    for (const C& c : {C{gs::Cta{}}, C{gs::Blocked{}}})
+        for (auto [n, nrhs] : {std::pair{0, 2}, std::pair{8, 0}}) {
+            const MVof<T> A(buf.data(), n, n, std::max(1, n), std::max(1, n * n), 1);
+            const MVof<T> Bm(buf.data(), n, nrhs, std::max(1, n), std::max(1, n * nrhs), 1);
+            const Pin pin("getrs", c);
+            EXPECT_EQ((getrs_buffer_size<B, T>(*this->ctx, A, Bm, Transpose::NoTrans)), 0u)
+                << select::to_string(c) << " n " << n << " nrhs " << nrhs;
+        }
 }
 
 // Under Backend::NETLIB no native family runs even on a GPU queue, a gate kept from the old
