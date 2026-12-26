@@ -119,6 +119,8 @@ Event posv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const M
     if (B.cols() == 0) return potrf<Back, Scalar>(ctx, A.with_batch_mask(mask), uplo, workspace, info);
     // The coverage row's key: m = k = order, n = nrhs, and uplo (the only field separating rows).
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
+    auto fits = select::fits_in<ops::posv::PosvChoice>(
+        workspace.size(), [&](const auto& c) { return ops::posv::workspace<Back, Scalar>(ctx, c, A, B, uplo); });
     return select::run<Back, Scalar>(
         ops::posv::spec, ctx, ops::posv::key_of(A, B, uplo), ops::posv::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::posv::can_run<Scalar>(c, d, A, B); }, shape,
@@ -128,7 +130,8 @@ Event posv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const M
             return select::on_in_order_queue(ctx, [&](Queue& q) {
                 return ops::posv::launch<Back, Scalar>(q, c, A, B, uplo, workspace, info);
             });
-        });
+        },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -140,10 +143,10 @@ size_t posv_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
     ops::posv::throw_if_unservable<Scalar>(A, B, "posv_buffer_size");
     if (A.rows() == 0) return 0;
     if (B.cols() == 0) return potrf_buffer_size<Back, Scalar>(ctx, A.with_batch_mask(mask), uplo);
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::posv::spec, ctx, ops::posv::key_of(A, B, uplo), ops::posv::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::posv::can_run<Scalar>(k, d, A, B); });
-    return ops::posv::workspace<Back, Scalar>(ctx, c, A, B, uplo);
+        [&](const auto& k, const auto& d) { return ops::posv::can_run<Scalar>(k, d, A, B); },
+        [&](const auto& c) { return ops::posv::workspace<Back, Scalar>(ctx, c, A, B, uplo); });
 }
 
 // Keyed on the device family: posv has no vendor arm, so every build with the device has it.

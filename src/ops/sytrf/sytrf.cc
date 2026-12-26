@@ -105,10 +105,13 @@ Event sytrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo u
     if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
     const coverage::Shape shape{.m = A.rows(), .n = A.rows(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::sytrf::key_of<Scalar>(A);
+    auto fits = select::fits_in<ops::sytrf::SytrfChoice>(
+        work_space.size(), [&](const auto& c) { return ops::sytrf::workspace<B, Scalar>(ctx, c, A, uplo); });
     return select::run<B, Scalar>(
         ops::sytrf::spec, ctx, key, ops::sytrf::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::sytrf::can_run<B, Scalar>(c, d, A); }, shape, key,
-        [&](const auto& c) { return ops::sytrf::launch<B, Scalar>(ctx, c, A, uplo, pivots, work_space, info); });
+        [&](const auto& c) { return ops::sytrf::launch<B, Scalar>(ctx, c, A, uplo, pivots, work_space, info); },
+        fits);
 }
 
 template <Backend B, typename Scalar>
@@ -116,10 +119,10 @@ size_t sytrf_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     sytrf_validate_params<Scalar>(A, uplo);
     (void)detail::call_mask("sytrf", A);
     if (A.batch_size() == 0 || A.rows() == 0) return 0;
-    const auto c = select::pick<B, Scalar>(
+    return select::workspace_of<B, Scalar>(
         ops::sytrf::spec, ctx, ops::sytrf::key_of<Scalar>(A), ops::sytrf::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::sytrf::can_run<B, Scalar>(k, d, A); });
-    return ops::sytrf::workspace<B, Scalar>(ctx, c, A, uplo);
+        [&](const auto& k, const auto& d) { return ops::sytrf::can_run<B, Scalar>(k, d, A); },
+        [&](const auto& c) { return ops::sytrf::workspace<B, Scalar>(ctx, c, A, uplo); });
 }
 
 #define SYTRF_INSTANTIATE(B_, fp) \

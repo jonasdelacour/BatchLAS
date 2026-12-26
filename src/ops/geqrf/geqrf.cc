@@ -26,10 +26,12 @@
 namespace batchlas {
 namespace ops::geqrf {
 
+// No table reads `batch`; a race times one batch size.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A) {
     const std::int64_t m = A.rows(), n = A.cols();
-    return {{"form", m == n ? "sq" : (m > n ? "tall" : "wide")}, {"n", n}, {"aspect", aspect_of(m, n)}};
+    return {{"form", m == n ? "sq" : (m > n ? "tall" : "wide")}, {"n", n}, {"aspect", aspect_of(m, n)},
+            {"batch", A.batch_size()}};
 }
 
 template <Backend B, typename Scalar>
@@ -84,10 +86,13 @@ Event geqrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<S
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = std::min(A.rows(), A.cols()),
                                 .batch = A.batch_size()};
     const select::Key key = ops::geqrf::key_of<Scalar>(A);
+    auto fits = select::fits_in<ops::geqrf::GeqrfChoice>(
+        workspace.size(), [&](const auto& c) { return ops::geqrf::workspace<Back, Scalar>(ctx, c, A, tau); });
     return select::run<Back, Scalar>(
         ops::geqrf::spec, ctx, key, ops::geqrf::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::geqrf::can_run<Back, Scalar>(c, d, A); }, shape, key,
-        [&](const auto& c) { return ops::geqrf::launch<Back, Scalar>(ctx, c, A, tau, workspace); });
+        [&](const auto& c) { return ops::geqrf::launch<Back, Scalar>(ctx, c, A, tau, workspace); },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -95,10 +100,10 @@ size_t geqrf_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     geqrf_validate_params<Scalar>(A);
     (void)detail::call_mask("geqrf_buffer_size", A);
     if (A.batch_size() == 0 || A.rows() == 0 || A.cols() == 0) return 0;
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::geqrf::spec, ctx, ops::geqrf::key_of<Scalar>(A), ops::geqrf::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::geqrf::can_run<Back, Scalar>(k, d, A); });
-    return ops::geqrf::workspace<Back, Scalar>(ctx, c, A, tau);
+        [&](const auto& k, const auto& d) { return ops::geqrf::can_run<Back, Scalar>(k, d, A); },
+        [&](const auto& c) { return ops::geqrf::workspace<Back, Scalar>(ctx, c, A, tau); });
 }
 
 template <Backend Back, typename Scalar>

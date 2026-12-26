@@ -31,9 +31,10 @@ using select::overloaded;
 template <typename Scalar>
 using MV = MatrixView<Scalar, MatrixFormat::Dense>;
 
+// No table reads `side`; a race compares calls that do the same work.
 template <typename Scalar>
-select::Key key_of(const MV<Scalar>& C) {
-    return {{"m", C.rows()}, {"n", C.cols()}, {"batch", C.batch_size()}};
+select::Key key_of(const MV<Scalar>& C, Side side) {
+    return {{"side", side == Side::Left ? "L" : "R"}, {"m", C.rows()}, {"n", C.cols()}, {"batch", C.batch_size()}};
 }
 
 // Correctness only (R3). The expansion reads A at one order and stride, and the gemm it feeds
@@ -102,7 +103,7 @@ Event hemm(Queue& ctx, const MatrixView<T, MatrixFormat::Dense>& A, const Matrix
     if (A.batch_size() == 0 || C.rows() == 0 || C.cols() == 0) return ctx.create_event_after_external_work();
     const coverage::Shape shape{.m = C.rows(), .n = C.cols(), .k = A.rows(), .batch = C.batch_size(), .uplo = uplo,
                                 .side = side};
-    const select::Key key = ops::hemm::key_of<T>(C);
+    const select::Key key = ops::hemm::key_of<T>(C, side);
     return select::run<Back, T>(
         ops::hemm::spec, ctx, key, ops::hemm::candidates<T>(),
         [&](const auto& c, const auto& d) { return ops::hemm::can_run<Back, T>(c, d, ctx, A, B, C); }, shape, key,

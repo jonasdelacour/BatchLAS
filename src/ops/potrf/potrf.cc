@@ -121,10 +121,13 @@ Event potrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo u
     if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
     // uplo is part of the coverage key; never inferred.
     const coverage::Shape shape{.m = A.rows(), .n = A.rows(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
+    auto fits = select::fits_in<ops::potrf::PotrfChoice>(
+        workspace.size(), [&](const auto& c) { return ops::potrf::workspace<B, Scalar>(ctx, c, A, uplo); });
     return select::run<B, Scalar>(
         ops::potrf::spec, ctx, ops::potrf::key_of(A, uplo), ops::potrf::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::potrf::can_run<Scalar>(c, d, A, uplo); }, shape, {},
-        [&](const auto& c) { return ops::potrf::launch<B, Scalar>(ctx, c, A, uplo, workspace, info); });
+        [&](const auto& c) { return ops::potrf::launch<B, Scalar>(ctx, c, A, uplo, workspace, info); },
+        fits);
 }
 
 template <Backend B, typename Scalar>
@@ -132,10 +135,10 @@ size_t potrf_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     potrf_validate_params<Scalar>(A, uplo);
     (void)detail::call_mask("potrf_buffer_size", A);
     if (A.batch_size() == 0 || A.rows() == 0) return 0;
-    const auto c = select::pick<B, Scalar>(
+    return select::workspace_of<B, Scalar>(
         ops::potrf::spec, ctx, ops::potrf::key_of(A, uplo), ops::potrf::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::potrf::can_run<Scalar>(k, d, A, uplo); });
-    return ops::potrf::workspace<B, Scalar>(ctx, c, A, uplo);
+        [&](const auto& k, const auto& d) { return ops::potrf::can_run<Scalar>(k, d, A, uplo); },
+        [&](const auto& c) { return ops::potrf::workspace<B, Scalar>(ctx, c, A, uplo); });
 }
 
 #define POTRF_INSTANTIATE(B_, fp) \

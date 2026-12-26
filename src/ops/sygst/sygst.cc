@@ -87,12 +87,6 @@ Event launch(Queue& q, const SygstChoice& c, const MV<Scalar>& A, const MV<Scala
     }, c);
 }
 
-template <Backend B, class Scalar>
-SygstChoice pick(Queue& ctx, const MV<Scalar>& A, const MV<Scalar>& Bf, int itype, Uplo uplo) {
-    return select::pick<B, Scalar>(spec, ctx, key_of<Scalar>(A, itype, uplo), candidates<Scalar>(),
-                                   [&](const auto& k, const auto& d) { return can_run<B, Scalar>(k, d, A, Bf); });
-}
-
 }  // namespace ops::sygst
 
 template <Backend Back, typename Scalar>
@@ -104,17 +98,20 @@ Event sygst(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const 
     if (A.batch_size() == 0 || A.rows() == 0) return ctx.create_event_after_external_work();
     const coverage::Shape shape{.m = A.rows(), .n = A.rows(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::sygst::key_of<Scalar>(A, itype, uplo);
+    auto fits = select::fits_in<ops::sygst::SygstChoice>(
+        work_space.size(), [&](const auto& c) { return ops::sygst::workspace<Back, Scalar>(ctx, c, A, itype); });
     return select::run<Back, Scalar>(
         ops::sygst::spec, ctx, key, ops::sygst::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::sygst::can_run<Back, Scalar>(c, d, A, B); }, shape, key,
         [&](const auto& c) {
-            if (work_space.size() < ops::sygst::workspace<Back, Scalar>(ctx, c, A, itype))
+            if (!fits(c))
                 throw batchlas::workspace_error("sygst: workspace is shorter than sygst_buffer_size()");
             // Every child reads the previous one's output, so they need an in-order queue.
             return select::on_in_order_queue(ctx, [&](Queue& q) {
                 return ops::sygst::launch<Back, Scalar>(q, c, A, B, itype, uplo, work_space);
             });
-        });
+        },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -123,7 +120,10 @@ size_t sygst_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     sygst_validate_params<Scalar>("sygst_buffer_size", A, B, itype, uplo);
     (void)batchlas::detail::call_mask("sygst_buffer_size", A, B);
     if (A.batch_size() == 0 || A.rows() == 0) return 0;
-    return ops::sygst::workspace<Back, Scalar>(ctx, ops::sygst::pick<Back, Scalar>(ctx, A, B, itype, uplo), A, itype);
+    return select::workspace_of<Back, Scalar>(
+        ops::sygst::spec, ctx, ops::sygst::key_of<Scalar>(A, itype, uplo), ops::sygst::candidates<Scalar>(),
+        [&](const auto& k, const auto& d) { return ops::sygst::can_run<Back, Scalar>(k, d, A, B); },
+        [&](const auto& c) { return ops::sygst::workspace<Back, Scalar>(ctx, c, A, itype); });
 }
 
 #define SYGST_INSTANTIATE(B_, fp) BATCHLAS_INSTANTIATE_OP(B_, fp, sygst) BATCHLAS_INSTANTIATE_OP(B_, fp, sygst_buffer_size)

@@ -678,6 +678,54 @@ TYPED_TEST(TrmmCandidates, TriangularTileGridCeiling) {
     }
 }
 
+// cublasStrmm fails inside one window of column counts (known defect 25). The strict vendor pin is refused
+// there and runs, with the right last column, one step outside it on every side.
+TYPED_TEST(TrmmCandidates, CublasColumnWindowIsRefused) {
+    static constexpr Backend B = TestFixture::B;
+    if constexpr (!std::is_same_v<typename TestFixture::T, float> || B != Backend::CUDA) {
+        GTEST_SKIP() << "a cublasStrmm defect";
+    } else {
+        if (!select::has_library<B>(batchlas::ops::trmm::spec.vendor)) GTEST_SKIP() << "no cuBLAS";
+        auto& q = batchlas::sycl_queue(*this->ctx);
+        constexpr int lo = 1 << 21, hi = 1 << 22;
+        const std::size_t len = std::size_t(64) * hi;
+        if (q.get_device().template get_info<sycl::info::device::global_mem_size>() < 2 * len * sizeof(float) + (4ull << 30))
+            GTEST_SKIP() << "needs 2 GiB of device memory";
+        UnifiedVector<float> a(64 * 64, 1.0f);
+        float* b = sycl::malloc_device<float>(len, q);
+        float* c = sycl::malloc_device<float>(len, q);
+        ASSERT_TRUE(b != nullptr && c != nullptr);
+        q.fill(b, 0.25f, len).wait();
+        struct Case { Side side; int order, cols; bool runs; };
+        for (const auto& [side, order, cols, runs] :
+             {Case{Side::Left, 64, lo - 1, true}, Case{Side::Left, 64, lo, false}, Case{Side::Left, 64, hi - 1, false},
+              Case{Side::Left, 64, hi, true}, Case{Side::Left, 63, lo, true}, Case{Side::Right, 64, lo, true}}) {
+            const std::string what = std::string(side_s(side)) + " order=" + std::to_string(order) + " q=" +
+                                     std::to_string(cols);
+            const int m = side == Side::Left ? order : cols, n = side == Side::Left ? cols : order;
+            q.fill(c, poison<float>(), len).wait();
+            UnifiedVector<float*> ap(1, nullptr), bp(1, nullptr), cp(1, nullptr);
+            const MVof<float> A(a.data(), order, order, order, order * order, 1, ap.data());
+            const MVof<float> Bm(b, m, n, m, m * n, 1, bp.data()), Cm(c, m, n, m, m * n, 1, cp.data());
+            bool ran = true;
+            try {
+                const select::ScopedPin<C> pin("trmm", std::string_view("vendor"), select::StrictPin{});
+                (void)trmm<B, float>(*this->ctx, A, Bm, Cm, 1.0f, side, Uplo::Lower, Transpose::NoTrans, Diag::NonUnit);
+                this->ctx->wait();
+            } catch (const std::exception& e) {
+                ran = false;
+                EXPECT_EQ(std::string(e.what()).find("CUBLAS"), std::string::npos) << what << ": " << e.what();
+            }
+            EXPECT_EQ(ran, runs) << what;
+            float v = 0;  // C(m-1, n-1): a row of ones times 1/4 on the left, its last entry alone on the right
+            q.memcpy(&v, c + std::size_t(m) * n - 1, sizeof v).wait();
+            EXPECT_EQ(v, !ran ? poison<float>() : side == Side::Left ? 0.25f * float(order) : 0.25f) << what;
+        }
+        sycl::free(b, q);
+        sycl::free(c, q);
+    }
+}
+
 // R6: a spelling that names nothing compiled throws instead of meaning Auto: the removed
 // level-3 words (cublasdx included), the other ops' families, and malformed spellings.
 TYPED_TEST(TrmmCandidates, UnknownPinsThrow) {

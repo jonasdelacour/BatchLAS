@@ -658,10 +658,11 @@ TYPED_TEST(GeqrfCandidates, AutoReadsEveryKeyField) {
     }
 }
 
-// The trace prints the key the lookup used: form, n = cols, aspect = max/min.
+// The trace prints the key the lookup used: form, n = cols, aspect = max/min, and the batch.
 TYPED_TEST(GeqrfCandidates, TraceShowsTheLookupKey) {
     using T = typename TestFixture::T;
-    for (auto [m, n, want] : {std::tuple{70, 20, "form=tall n=20 aspect=3 ->"}, std::tuple{12, 12, "form=sq n=12 aspect=1 ->"}}) {
+    for (auto [m, n, want] : {std::tuple{70, 20, "form=tall n=20 aspect=3 batch=5 ->"},
+                              std::tuple{12, 12, "form=sq n=12 aspect=1 batch=5 ->"}}) {
         auto p = make_qr<T>(Spec{m, n, 5});
         const std::string line = traced_line([&] { this->run_pinned(C{gq::Blocked{}}, p); });
         EXPECT_NE(line.find(want), std::string::npos) << line;

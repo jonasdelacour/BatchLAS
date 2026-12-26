@@ -45,9 +45,11 @@ template <Backend B, typename Scalar>
 inline constexpr bool kVendorWired =
     select::has_library<B>(spec.vendor) && !(B == Backend::ROCM && !std::is_floating_point_v<Scalar>);
 
+// No table reads `side`; a race compares calls that do the same work.
 template <typename Scalar>
-select::Key key_of(const MV<Scalar>& C) {
-    return {{"form", form_of(C.rows(), C.cols())}, {"m", C.rows()}, {"n", C.cols()}, {"batch", C.batch_size()}};
+select::Key key_of(const MV<Scalar>& C, Side side) {
+    return {{"side", side == Side::Left ? "L" : "R"}, {"form", form_of(C.rows(), C.cols())}, {"m", C.rows()},
+            {"n", C.cols()}, {"batch", C.batch_size()}};
 }
 
 // Correctness only (R3). The expansion reads A at its storage order and stride, and the gemm it
@@ -138,7 +140,7 @@ Event symm(Queue& ctx, const MatrixView<T, MatrixFormat::Dense>& A, const Matrix
     // The coverage row's key: C's extents and A's order.
     const coverage::Shape shape{.m = C.rows(), .n = C.cols(), .k = A.rows(), .batch = C.batch_size(), .uplo = uplo,
                                 .side = side};
-    const select::Key key = ops::symm::key_of<T>(C);
+    const select::Key key = ops::symm::key_of<T>(C, side);
     return select::run<Back, T>(
         ops::symm::spec, ctx, key, ops::symm::candidates<T>(),
         [&](const auto& c, const auto& d) { return ops::symm::can_run<Back, T>(c, d, ctx, A, B, C); }, shape, key,

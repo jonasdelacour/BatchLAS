@@ -8,6 +8,7 @@ Design records: decisions and their rationale. Measured evidence is in @ref perf
 
 | Page | What you find there |
 | --- | --- |
+| @subpage design_rules_and_race "Rules and race" | Selecting kernels without tuned tables (off by default). |
 | @subpage design_flat_selection "Flat kernel selection" | Families, per-device tuned tables, `select::choose`, pins, rules R1-R8. API: @ref api_selection; inventory: @ref selection_tables. |
 | @subpage design_tiered_tuning "Tiered tuning" | The tuning engine behind the tables: tiers, racing, ledgers, workers. |
 | @subpage design_tuning_data "Tuning data layout" | The two files per (op, device): the ledger, the generated table, kernel hashes and the CI check. |

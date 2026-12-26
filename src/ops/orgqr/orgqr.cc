@@ -29,9 +29,10 @@ using select::overloaded;
 template <typename Scalar>
 using MV = MatrixView<Scalar, MatrixFormat::Dense>;
 
+// No table reads `batch`; a race times one batch size.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A) {
-    return {{"m", A.rows()}, {"n", A.cols()}};
+    return {{"m", A.rows()}, {"n", A.cols()}, {"batch", A.batch_size()}};
 }
 
 // Correctness only (R3): false means the driver would throw. Blocked's clauses are
@@ -107,12 +108,14 @@ Event orgqr(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<S
     // The coverage row's key: k = min(m, n) reflectors, (Left, NoTrans).
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = std::min(A.rows(), A.cols()),
                                 .batch = A.batch_size(), .transA = Transpose::NoTrans, .side = Side::Left};
-    select::Key trace_key = ops::orgqr::key_of<Scalar>(A);
-    trace_key.emplace_back("batch", A.batch_size());
+    const select::Key key = ops::orgqr::key_of<Scalar>(A);
+    auto fits = select::fits_in<ops::orgqr::OrgqrChoice>(
+        workspace.size(), [&](const auto& c) { return ops::orgqr::workspace<Back, Scalar>(ctx, c, A, tau); });
     return select::run<Back, Scalar>(
-        ops::orgqr::spec, ctx, ops::orgqr::key_of<Scalar>(A), ops::orgqr::candidates<Scalar>(),
-        [&](const auto& c, const auto& d) { return ops::orgqr::can_run<Back, Scalar>(c, d, A); }, shape, trace_key,
-        [&](const auto& c) { return ops::orgqr::launch<Back, Scalar>(ctx, c, A, tau, workspace); });
+        ops::orgqr::spec, ctx, key, ops::orgqr::candidates<Scalar>(),
+        [&](const auto& c, const auto& d) { return ops::orgqr::can_run<Back, Scalar>(c, d, A); }, shape, key,
+        [&](const auto& c) { return ops::orgqr::launch<Back, Scalar>(ctx, c, A, tau, workspace); },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -120,10 +123,10 @@ size_t orgqr_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     orgqr_validate_params<Scalar>(A);
     (void)detail::call_mask("orgqr_buffer_size", A);
     if (A.batch_size() == 0 || A.rows() == 0 || A.cols() == 0) return 0;
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::orgqr::spec, ctx, ops::orgqr::key_of<Scalar>(A), ops::orgqr::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::orgqr::can_run<Back, Scalar>(k, d, A); });
-    return ops::orgqr::workspace<Back, Scalar>(ctx, c, A, tau);
+        [&](const auto& k, const auto& d) { return ops::orgqr::can_run<Back, Scalar>(k, d, A); },
+        [&](const auto& c) { return ops::orgqr::workspace<Back, Scalar>(ctx, c, A, tau); });
 }
 
 #define ORGQR_INSTANTIATE(B_, fp) \
