@@ -42,6 +42,8 @@ ALIASES = {
     "tridiag": ["stebz", "stein", "steqr", "stedc"],
     "lascl": ["backend_dispatch_tests"],
     "pttrf": ["gtsv_tests"],
+    "gbtrf": ["band_tests"],
+    "pbtrf": ["band_tests"],
 }
 SHARED_PREFIXES = (
     "cmake/", "CMakeLists.txt", "CMakePresets.json", "src/select/", "src/sycl/", "src/util/",
