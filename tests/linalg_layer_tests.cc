@@ -1252,16 +1252,17 @@ TYPED_TEST(LinalgTyped, MatrixFunctionBothTrianglesAndInfo) {
     EXPECT_EQ(root.info[bad], 1);
 }
 
-// A batch mask reaches every wrapper: an active item is the unmasked call's bit for bit, an inactive
-// item reads 0 in every result, info included. The mask is device-only and sits on one operand or on
-// both. Where the build serves an op from a library that cannot skip items, the call is refused.
+// A batch mask reaches every wrapper: an active item is the all-active mask's bit for bit, an inactive
+// item reads 0 in every result, info included. The unmasked call is no reference: it may come from a
+// library that takes no mask and rounds differently. The mask is device-only and sits on one operand or
+// on both. Where the build serves an op from a library that cannot skip items, the call is refused.
 TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
     using T = TypeParam;
     using R = Real<T>;
     auto& q = this->q;
     const int n = 9, m = 12, nrhs = 2, batch = 6;
     const std::vector<std::uint8_t> on{0, 1, 0, 1, 1, 0};
-    const masked_contract::DeviceMask mask(q, on);
+    const masked_contract::DeviceMask mask(q, on), all(q, std::vector<std::uint8_t>(batch, 1));
     const auto G = padded<T>(q, make<T>(q, n, n, batch, Fill::pivoted, 101));
     const auto H = padded<T>(q, make<T>(q, n, n, batch, Fill::hermitian, 102));
     const auto S = padded<T>(q, make<T>(q, n, n, batch, Fill::spd, 103));
@@ -1272,7 +1273,7 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
         for (int i = 0; i < n; ++i) x(i, b) = elem<T>(Bm, i, 0, b);
 
     int ran = 0;
-    // `call(f)` runs the wrapper with f as the identity, then attaching the mask; `collect` appends
+    // `call(f)` runs the wrapper with f attaching the all-active mask, then the mask; `collect` appends
     // the result's bytes per item.
     using Bytes = std::vector<std::vector<std::byte>>;
     const auto matrix = [&](Bytes& out, const Matrix<T>& M) {
@@ -1290,10 +1291,10 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
     const auto check = [&](const char* what, auto call, auto collect) {
         SCOPED_TRACE(what);
         Bytes want(batch), got(batch);
-        auto plain = call([](const auto& v) { return v.with_batch_mask(Span<const std::uint8_t>{}); });
-        q.wait();
-        collect(want, plain);
         try {
+            auto full = call([&](const auto& v) { return v.with_batch_mask(all.span()); });
+            q.wait();
+            collect(want, full);
             auto masked = call([&](const auto& v) { return v.with_batch_mask(mask.span()); });
             q.wait();
             collect(got, masked);
@@ -1303,13 +1304,13 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
         ++ran;
         for (int b = 0; b < batch; ++b) {
             if (on[size_t(b)]) {
-                EXPECT_TRUE(got[size_t(b)] == want[size_t(b)]) << "active item " << b << " differs from the unmasked call";
+                EXPECT_TRUE(got[size_t(b)] == want[size_t(b)]) << "active item " << b << " differs under the all-active mask";
             } else {
                 EXPECT_TRUE(std::all_of(got[size_t(b)].begin(), got[size_t(b)].end(), [](std::byte v) { return v == std::byte{0}; }))
                     << "inactive item " << b << " is not zero";
             }
             EXPECT_FALSE(std::all_of(want[size_t(b)].begin(), want[size_t(b)].end(), [](std::byte v) { return v == std::byte{0}; }))
-                << "the unmasked item " << b << " is zero, so the check proves nothing";
+                << "the reference item " << b << " is zero, so the check proves nothing";
         }
     };
     const auto mat = [&](Bytes& o, const auto& r) { matrix(o, r); };
@@ -1361,14 +1362,50 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
     check("qr", [&](auto f) { return linalg::qr(q, f(Tall)); },
           [&](Bytes& o, const auto& r) { matrix(o, r.q); matrix(o, r.r); });
 
-    // The unmasked matvec may come from a library, whose rounding is its own: check the product instead.
-    const auto y = linalg::matvec(q, G.with_batch_mask(mask.span()), VectorView<T>(x));
-    q.wait();
+    // The bits above compare masked calls with each other; these compare them with the problem.
     const std::vector<int> active{1, 3, 4};
+    const auto Gm = G.with_batch_mask(mask.span());
+    const auto y = linalg::matvec(q, Gm, VectorView<T>(x));
+    q.wait();
     EXPECT_VERIFY(T, verify::Check::blas, n,
                   MV<T>::gemv_backward_error(q, G, Transpose::NoTrans, x, y, y, T(1), T(0), active)) << "matvec";
     for (int b : {0, 2, 5})
         for (int i = 0; i < n; ++i) EXPECT_EQ(y(i, b), T(0)) << "matvec, inactive item " << b;
+    const auto served = [](auto run) {
+        try {
+            run();
+        } catch (const batchlas::unsupported&) {
+        }
+    };
+    served([&] {
+        const auto C = linalg::matmul(q, Gm, Bm);
+        q.wait();
+        EXPECT_VERIFY(T, verify::Check::blas, n,
+                      MV<T>::gemm_backward_error(q, G, Transpose::NoTrans, Bm, Transpose::NoTrans, C, C, T(1), T(0),
+                                                 active)) << "matmul";
+    });
+    served([&] {
+        const auto s = linalg::solve(q, Gm, Bm, Transpose::ConjTrans);
+        EXPECT_VERIFY(T, verify::Check::solve, n,
+                      MV<T>::solve_residual(q, G, Transpose::ConjTrans, s.x, Bm, active)) << "solve^H";
+    });
+    served([&] {
+        const auto i = linalg::inv(q, Gm);
+        EXPECT_VERIFY(T, verify::Check::solve, n,
+                      MV<T>::solve_residual(q, G, i.inverse, MV<T>(nullptr, 0, 0, 1), active)) << "inv";
+    });
+    served([&] {
+        const auto c = linalg::cholesky(q, S.with_batch_mask(mask.span()));
+        q.wait();
+        EXPECT_VERIFY(T, verify::Check::factorization, n, MV<T>::potrf_residual(q, S, c.factor, Uplo::Lower, active))
+            << "cholesky";
+    });
+    served([&] {
+        const auto e = linalg::eigh(q, H, S.with_batch_mask(mask.span()));
+        EXPECT_VERIFY(T, verify::Check::eigen_residual, n,
+                      MV<T>::generalized_eigen_residual(q, H, S, e.vectors, VectorView<R>(e.values.data(), n, batch), 1,
+                                                        active)) << "eigh, generalized";
+    });
 
     EXPECT_GE(ran, 12) << "too few wrappers accepted a mask for this test to mean anything";
 

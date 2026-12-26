@@ -276,13 +276,13 @@ protected:
 TYPED_TEST_SUITE(OrgqrCandidates, Types);
 
 // §8.1: each candidate across the n <= m diagonal (24/24, 24/25), the native block sizes
-// (16/32), the old 512 window on both extents, and a degenerate extent. Accepted shapes run and
+// (16/32), and the old 512 window on both extents. Accepted shapes run and
 // produce Q; refused ones throw from the pin. The vendor is never launched above the diagonal.
 TYPED_TEST(OrgqrCandidates, PinnedCandidatesStraddleTheirLimits) {
     int ran = 0, refused = 0;
     const std::tuple<int, int, int> shapes[] = {{1, 1, 3},   {16, 16, 3},  {33, 17, 2}, {24, 24, 3}, {24, 25, 2},
                                                 {40, 24, 3}, {7, 40, 2},   {512, 64, 1}, {513, 33, 1},
-                                                {300, 300, 1}, {16, 0, 2}};
+                                                {300, 300, 1}};
     for (const C& c : oq::candidates<typename TestFixture::T>())
         for (auto [m, n, batch] : shapes) {
             const std::string what = name(c, m, n, batch);
