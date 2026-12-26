@@ -1,46 +1,25 @@
-# Static gates, plus one real build-and-test gate on a self-hosted CUDA box.
+# Static checks, a hosted build that runs the test suite on the CPU, and a CUDA gate on a
+# self-hosted workstation.
 #
-# WHAT THIS NOW COVERS - and it is more than it was:
-#   * A real configure, a real compile, a real link, on the only toolchain this
-#     project has ever been built with: a self-built intel/llvm DPC++ with
-#     --cuda, against CUDA 13.3, targeting sm_89. Compile errors, link errors
-#     and ABI breakage are caught here and nowhere else.
-#   * A real ctest run against two RTX 4090s, compared against a checked-in
-#     known-failures list, because `main` is not green and a plain exit-code
-#     gate could therefore never go green.
-#   * A real `cmake --install` followed by the --package half of
-#     check_exported_package.py. That is the check the previous version of this
-#     header said CI "cannot run"; it can now, because there is a build.
+# WHAT EACH PART PROVES
+#   * acpp-compile (hosted): AdaptiveCpp compiles every target with CUDA off, and the tests run
+#     on the runner's CPU, against tests/known-failures-acpp-cpu.txt.
+#   * gpu-gate (self-hosted, 2x RTX 4090, sm_89): scripts/gate.sh with the DPC++ the project ships
+#     on, CUDA 13.3; the full ctest against tests/known-failures.txt; the installed package. It
+#     runs only when the repository variable GPU_RUNNER is true; the gpu-coverage job names itself
+#     "CUDA NOT TESTED" when it did not.
+#   * acpp-cuda-consumer (hosted): compiles the library (vendor-free) for acpp's multipass
+#     cuda:sm_89 on CUDA 12.8 and builds examples/consumer as C++23 against the install. Runs nothing.
 #
-# WHAT IT STILL DOES NOT COVER - read this before trusting a green tick:
-#   * One machine. The primary gate is a single self-hosted workstation. If it
-#     is off, wedged, or busy with the human's own build, every PR queues behind
-#     it or reports nothing. There is no second runner and no cloud fallback.
-#   * One compiler, one CUDA, one architecture. No icpx, no upstream clang, no
-#     CUDA other than 13.3, no sm_ other than 89. A change that only breaks on
-#     another sm_ or another DPC++ passes.
-#   * No AMD and no Intel GPU. The ROCm code paths are compiled by
-#     nobody, here or on the workstation - they are text until somebody with the
-#     hardware builds them.
-#   * No macOS, no Windows, no 32-bit, no non-x86 host.
-#   * No hosted DPC++ compile job. See the HOSTED COMPILE JOB block at the end of
-#     this file for why, and for what would have to change. The hosted
-#     acpp-compile job compiles every target with AdaptiveCpp's generic target,
-#     CUDA off: it catches DPC++-only spellings, not CUDA-backend code. The
-#     hosted acpp-cuda-consumer job compiles the library (vendor-free) for
-#     acpp's multipass cuda:sm_89 on CUDA 12.8 and builds examples/consumer as
-#     C++23 against the install; it runs nothing.
-#   * A green ctest can still be vacuous. GTEST_SKIP inside the shared fixture
-#     exits 0, so a run in which every case skipped looks identical, at the
-#     ctest level, to a run with full coverage. That is why the GPU job exports
-#     GTEST_OUTPUT and hands the per-case XML to compare_failures.py, and why it
-#     sets neither BATCHLAS_TEST_BACKEND nor BATCHLAS_TEST_FLOAT_TYPE: one typo
-#     in either turns an all-green run into an all-vacuous one.
-#   * No performance gate. Nothing here measures a kernel. A change that is
-#     correct and 10x slower passes.
+# WHAT NOTHING HERE COVERS
+#   * Another GPU, CUDA or DPC++ than the workstation's; AMD, Intel and Apple GPUs; macOS, Windows.
+#   * DPC++ on a hosted runner. See the block at the end of this file.
+#   * A skipped case. GTEST_SKIP exits 0, so the test jobs read the per-case gtest XML through
+#     compare_failures.py and set neither BATCHLAS_TEST_BACKEND nor BATCHLAS_TEST_FLOAT_TYPE.
+#   * Performance. A change that is correct and 10x slower passes.
 #
-# The three static jobs below need no hardware and run on hosted runners in
-# seconds. They stay because they catch a class of defect that a build cannot:
+# The static jobs need no hardware and run on hosted runners in seconds. They
+# stay because they catch a class of defect that a build cannot:
 # list files that no longer parse, a package export pinned to one workstation's
 # filesystem, public headers that reach into src/, and types declared in the
 # consumer's global namespace - all of which compiled fine in-tree for 1116
@@ -63,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       run_nightly:
-        description: "Also run the nightly full-ctest + vendor-free job"
+        description: "Also build and test the vendor-free tree on the GPU runner, as the nightly does"
         type: boolean
         default: false
   schedule:
@@ -104,8 +83,7 @@ jobs:
         #
         # It cannot see a machine path that arrives through any other variable,
         # which is most of them. The stronger gate is --package against a real
-        # install prefix; that now runs, but only in the gpu-build-test job, so
-        # it is only as available as that one machine. This step is the half
+        # install prefix, which runs in the gpu-gate job. This step is the half
         # that still works when the workstation is down.
         run: python3 .github/ci/check_exported_package.py --source
 
@@ -351,10 +329,10 @@ jobs:
         run: python3 scripts/sweep_to_table.py --check
 
   # ---------------------------------------------------------------------------
-  # ADAPTIVECPP COMPILE GATE. Hosted, no GPU (docs/design/sycl-implementations.md P6).
+  # ADAPTIVECPP BUILD AND CPU TESTS. Hosted, no GPU (docs/design/sycl-implementations.md P6).
   # ---------------------------------------------------------------------------
   acpp-compile:
-    name: AdaptiveCpp 25.10 compile, generic target, CUDA off (hosted)
+    name: AdaptiveCpp 25.10 build and CPU tests, CUDA off (hosted)
     runs-on: ubuntu-24.04
     # Why this one exists when the DPC++ hosted job below does not: --acpp-targets=generic
     # emits target-independent IR and the kernels are JIT-compiled at first launch, so there
@@ -368,7 +346,8 @@ jobs:
     #
     # Measured locally with the same scripts: AdaptiveCpp build 58 s at -j4; BatchLAS
     # library + tests + benchmarks 269 TUs, 2,614 CPU-seconds cold, max RSS 1.5 GB per TU.
-    timeout-minutes: 90
+    # The tests: about 11 minutes on 4 cores, most of it JIT compilation.
+    timeout-minutes: 120
     env:
       ACPP_TAG: v25.10.0
       ACPP_SHA: 9f842c701a599107cc6d117d3539f971036363a1
@@ -411,7 +390,7 @@ jobs:
           key: acpp-ccache-${{ env.ACPP_TAG }}-llvm-${{ env.LLVM_PKG }}-${{ github.sha }}
           restore-keys: acpp-ccache-${{ env.ACPP_TAG }}-llvm-${{ env.LLVM_PKG }}-
 
-      - name: Configure and compile every target with acpp (no test run)
+      - name: Configure and compile every target with acpp
         # acpp_compile.sh asserts the generic flow, the acpp module and the host backend from
         # the configure output, builds `all` (library, tests, benchmarks) and then checks that
         # every registered test executable exists.
@@ -422,14 +401,23 @@ jobs:
           .github/ci/acpp_compile.sh "$ACPP_PREFIX" build/acpp-ci -DBATCHLAS_CCACHE_MAXSIZE=1G
           ccache -s
 
-      - name: Upload the configure log
+      - name: Run the tests on the CPU (ctest -LE slow)
+        # Judged against tests/known-failures-acpp-cpu.txt. The kernels run on AdaptiveCpp's
+        # OpenMP device, so this checks the algorithms and the NETLIB routes, not CUDA.
+        run: .github/ci/acpp_test.sh build/acpp-ci "$RUNNER_TEMP/acpp-tests"
+
+      - name: Upload the logs and test reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: acpp-compile-configure
+          name: acpp-cpu-reports
           if-no-files-found: warn
           retention-days: 14
-          path: build/acpp-ci/acpp-configure.log
+          path: |
+            build/acpp-ci/acpp-configure.log
+            build/acpp-ci/Testing/Temporary/LastTest.log
+            ${{ runner.temp }}/acpp-tests/ctest-junit.xml
+            ${{ runner.temp }}/acpp-tests/gtest-xml/
 
   # ---------------------------------------------------------------------------
   # ADAPTIVECPP MULTIPASS CUDA CONSUMER. Hosted, no GPU: compile and link only.
@@ -614,96 +602,40 @@ jobs:
             build/header-only/*.log
 
   # ---------------------------------------------------------------------------
-  # THE PRIMARY GATE. Everything above this line is text scanning, plus the
-  # acpp-compile job's compile-only build.
+  # CUDA. Everything above this line runs without a GPU.
   # ---------------------------------------------------------------------------
-  gpu-build-test:
-    name: GPU build, ctest and install (self-hosted, sm_89)
+  gpu-gate:
+    name: CUDA build and full ctest (self-hosted, sm_89)
     runs-on: [self-hosted, linux, x64, cuda]
 
-    # A self-hosted runner on a workstation executes whatever a pull request
-    # says to, as this user, with this user's HOME, this user's ccache and both
-    # GPUs. Fork PRs therefore do not get the runner. (pull_request_target is
-    # not the fix - it is the same execution with more secrets in scope.)
+    # The runner executes the job as its owner, so it takes this repository's own branches only.
+    # This condition is a courtesy (a fork's job is skipped, not failed), NOT the protection: a
+    # fork's pull request runs the fork's copy of this file. What keeps forks out is on the owner's
+    # side, the approval setting and .github/ci/runner_job_started.sh
+    # (docs/ci.md#who-may-use-the-runner).
     #
-    # OPT-IN via the repository variable GPU_RUNNER=true (Settings > Secrets and
-    # variables > Actions > Variables). With no runner registered, an ungated job
-    # sits queued for 24 h and is then CANCELLED, which leaves every PR and every
-    # push to main marked "unstable". Unset, the job is SKIPPED -- neutral, not a
-    # failure. Set the variable in the same breath as registering the runner.
+    # GPU_RUNNER=true (a repository variable) says a runner is registered. Without one, an ungated
+    # job queues for 24 h and is then cancelled.
     if: >-
       vars.GPU_RUNNER == 'true' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository)
 
-    # ONE HARNESS ON THE BOX AT A TIME - non-negotiable, and the group covers
-    # the build as well as the test run, not just other ctest runs.
-    #
-    # Two reasons, both measured on this machine, not assumed:
-    #   1. A plain full ctest was killed twice by the OOM killer, both times
-    #      while a build or another ctest was running concurrently. Swap is 0 on
-    #      this box, so memory pressure is a kill, not a slowdown. Run alone,
-    #      every suite fits comfortably in 125 GB - including steqr_tests, which
-    #      finishes in 12 s. The constraint is concurrency, not any one test.
-    #   2. The two RTX 4090s share a UVM driver. docs/perf/README.md's
-    #      measurement rules require one harness on the box at a time; two
-    #      concurrent runs do not merely queue, they perturb each other.
-    #
-    # cancel-in-progress is false on purpose: cancelling a half-finished build
-    # to start another one throws away the expensive half (the single-threaded
-    # device link) and leaves a partial build tree behind. Queue instead.
-    #
-    # What this CANNOT arbitrate: the human's own interactive build or ctest on
-    # the same workstation. GitHub's concurrency only orders GitHub's jobs. Both
-    # OOM kills involved exactly that overlap, and no workflow file can fix it.
+    # Per ref, not one group for the box: the single runner already takes one job at a time, and a
+    # group keeps only its newest waiting job, so a shared one would cancel another PR's run. Per
+    # ref, that rule drops only superseded pushes. A running gate is left to finish.
     concurrency:
-      group: batchlas-gpu-runner
+      group: gpu-gate-${{ github.ref }}
       cancel-in-progress: false
 
-    # A cold `cmake --build --preset dev-tests` is tens of minutes, and -j does
-    # not shorten the expensive part: the SYCL device link is single-threaded
-    # and runs once per shared object (14-15 of them, ~250 MB), and it is not
-    # cacheable - ccache accelerates the compile half only, and a measured
-    # all-cache-hits rebuild was still ~213 s of pure link. Add a
-    # fresh-build-dir OpenBLAS health probe at configure time and ~95 s of
-    # ctest. 180 minutes is deliberately loose; a job that dies at the
-    # 60-minute mark on a cold cache teaches nothing.
-    timeout-minutes: 180
+    # Mostly room to wait: gate.sh queues on /tmp/batchlas-build.lock behind a gate or a timing
+    # campaign already on the box (docs/ci.md#sharing-the-box).
+    timeout-minutes: 720
 
     env:
-      # A runner installed as a systemd service inherits /etc/environment and
-      # nothing else - no ~/.bashrc, which is the ONLY place this toolchain is
-      # on PATH. Every variable below is load-bearing:
-      #
-      #   PATH             - cmake/BatchLASCompilerBootstrap.cmake finds the
-      #                      compiler by first finding sycl-ls, so the compiler
-      #                      being installed is not enough; sycl-ls must resolve.
-      #   LD_LIBRARY_PATH  - measured: without /opt/dpcpp-cuda/lib, sycl-ls
-      #                      itself exits 127 on libsycl.so.9. Nothing is on the
-      #                      loader path (no RUNPATH, no ld.so.conf.d entry).
-      #                      BatchLASDetectSYCL turns that 127 into a
-      #                      message(STATUS)/message(WARNING) and returns, so
-      #                      the DEFAULT outcome of a naively-installed runner
-      #                      is a CPU-only, no-NVPTX build that compiles, links,
-      #                      installs and passes ctest having never touched a
-      #                      GPU. This variable is what prevents that.
-      #   CUDA_PATH        - BatchLASDetectSYCL reads it as the fallback for
-      #                      --cuda-path when find_package(CUDAToolkit) misses.
-      #
-      # NOT copied from ~/.bashrc, on purpose: the HPC SDK compiler lib dir. The
-      # rc file puts it on LD_LIBRARY_PATH and then mirrors the whole thing into
-      # LIBRARY_PATH, which drags that SDK's libgomp into every link. LIBRARY_PATH
-      # is deliberately left unset here.
-      #
-      # Deliberately ABSENT, and this is a gate rather than an oversight:
-      # BATCHLAS_TEST_BACKEND and BATCHLAS_TEST_FLOAT_TYPE. The shared fixture
-      # treats an unrecognised value as "skip every backend", so a single typo
-      # in either yields a fully green, fully vacuous run - the exact mechanism
-      # behind a suite once believed flaky that was merely being skipped. Do not
-      # add them here to "focus" a run. OPENBLAS_CORETYPE is absent for a
-      # different reason: ctest sets it per test as an ENVIRONMENT property, and
-      # nothing else this job runs touches BLAS. A future step that launches a
-      # test or benchmark binary directly must source <build>/batchlas-env.sh.
+      # The runner service gets /etc/environment and no ~/.bashrc. PATH must resolve sycl-ls, and
+      # sycl-ls needs LD_LIBRARY_PATH (docs/ci.md#the-environment-trap). LIBRARY_PATH,
+      # BATCHLAS_TEST_BACKEND and BATCHLAS_TEST_FLOAT_TYPE must stay unset.
       PATH: /opt/dpcpp-cuda/bin:/usr/local/cuda-13.3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       LD_LIBRARY_PATH: /opt/dpcpp-cuda/lib:/usr/local/cuda-13.3/lib64:/opt/intel/oneapi-tbb-2022.3.0/lib/intel64/gcc4.8:/usr/lib/x86_64-linux-gnu
       CUDA_PATH: /usr/local/cuda-13.3
@@ -711,263 +643,89 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Record the toolchain this run actually used
-        # Printed before anything is built so a failure report carries the
-        # environment. sycl-ls here is also the first place a broken
-        # LD_LIBRARY_PATH shows up as an error rather than as a silent CPU
-        # build. The compiler is an assertions build, so an ICE below is signal.
+      - name: Fetch the tuning ledgers
+        # run_local_checks.sh re-derives the tuned tables from them.
+        run: |
+          git lfs install --local
+          git lfs pull --include "benchmarks/results/tuning/ledger/*"
+
+      - name: The toolchain and the GPUs are usable
         run: |
           set -euo pipefail
           clang++ --version
           cmake --version
           sycl-ls
-          nvidia-smi -L
+          scripts/agent/gpu_health.sh
 
-      - name: Configure (dev-tests preset, CUDA required)
-        # -DBATCHLAS_ENABLE_CUDA=ON overrides the preset's inherited AUTO. AUTO
-        # degrades to a CPU-only build with a warning when no [cuda:gpu] device
-        # is visible; ON turns that same condition into a FATAL_ERROR. On a job
-        # whose entire purpose is "this was tested on a GPU", degrading silently
-        # is the worst available behaviour.
-        #
-        # No -DBATCHLAS_OPENBLAS_CORETYPE. Pinning it would skip most of the
-        # configure-time dgemm probe, but it also converts "this runner needs a
-        # different coretype" into a hard configure failure, and the probe costs
-        # seconds against a build measured in tens of minutes.
+      - name: Gate
+        # The same script as the pre-push and release gates: it holds the box's build lock, picks
+        # an idle GPU, selects opencl:cpu over native_cpu, requires CUDA at configure, and judges
+        # the full ctest against the ledger. The nightly run adds the vendor-free tree.
+        # The trees live outside the checkout, which actions/checkout wipes, so builds stay
+        # incremental.
+        env:
+          GATE_ARGS: ${{ (github.event_name == 'schedule' || inputs.run_nightly) && ' ' || '--only full' }}
         run: |
           set -euo pipefail
-          cmake --preset dev-tests -DBATCHLAS_ENABLE_CUDA=ON 2>&1 | tee "$RUNNER_TEMP/configure.log"
+          trees="$HOME/.cache/batchlas-ci"
+          mkdir -p "$trees"
+          {
+            echo "BATCHLAS_GATE_DIR=$trees/build-gate"
+            echo "BATCHLAS_GATE_VF_DIR=$trees/build-gate-vf"
+          } >> "$GITHUB_ENV"
+          export BATCHLAS_GATE_DIR="$trees/build-gate" BATCHLAS_GATE_VF_DIR="$trees/build-gate-vf"
+          # shellcheck disable=SC2086
+          scripts/gate.sh $GATE_ARGS
 
-      - name: Assert the configure really selected the CUDA target
-        # Belt and braces on the step above. A build that emitted no NVPTX is
-        # the single most likely way this job goes green while testing nothing,
-        # and this log line is the documented tell.
+      - name: The gate built for the GPU
         run: |
-          set -euo pipefail
-          grep -q 'Using SYCL targets:.*nvidia_gpu_sm_89' "$RUNNER_TEMP/configure.log" \
-            || { echo "::error::configure did not select nvidia_gpu_sm_89 - this build would not have run on a GPU"; exit 1; }
-
-      - name: Build
-        # No --target: the dev-tests BUILD preset deliberately names none, so
-        # this builds the default `all` target - the 14-15 component shared
-        # objects plus all 61 test executables. No test target is
-        # EXCLUDE_FROM_ALL, so `all` is sufficient and no extra target name is
-        # needed.
-        #
-        # If a test binary is nonetheless missing at ctest time, this step
-        # half-failed: ctest reports it "Not Run", which reads like a test
-        # failure but is a build failure - and ctest's own JUnit output records
-        # it as a *skip*, indistinguishable by status from a legitimate
-        # SKIP_RETURN_CODE=77. compare_failures.py is written to tell those
-        # apart; nothing else in this file can.
-        run: cmake --build --preset dev-tests
-
-      - name: ctest (-LE slow)
-        # GTEST_OUTPUT's trailing slash is required - it selects directory mode,
-        # in which every gtest binary drops its own XML named after the
-        # executable. That per-case XML is the point: the four baseline failures
-        # live in only 2 of the registered ctest tests, so keying the known-failures list at
-        # binary level would blind the gate to ~40 other cases in those two
-        # suites. It is also the only layer that can see an entirely-skipped,
-        # entirely-vacuous run; ctest cannot.
-        #
-        # The per-test ENVIRONMENT properties tests/CMakeLists.txt sets are
-        # additive to this process environment, so they do not wipe GTEST_OUTPUT.
-        #
-        # No -j: the dev-tests test preset already sets execution.jobs=1, which
-        # is also what keeps the route-pinned reruns' XML filenames deterministic.
-        # `|| true` because ctest exits non-zero on the known baseline failures;
-        # the next step owns the verdict.
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/gtest-xml"
-          GTEST_OUTPUT="xml:$RUNNER_TEMP/gtest-xml/" \
-            ctest --preset dev-tests -LE slow \
-                  --output-junit "$RUNNER_TEMP/ctest-junit.xml" || true
-
-      - name: Compare against the known-failures list
-        # The gate fails in BOTH directions - on an unexpected failure, and on a
-        # listed test that started passing. The second direction is not
-        # decoration: a listed test already came back to life once on this tree,
-        # and a one-directional list would have quietly hidden the fix.
-        #
-        # No --require here: consumer_package_tests is slow-labelled, so
-        # `-LE slow` never ran it. Requiring it would fail every pull request.
-        # The nightly job runs the full suite and requires it there.
-        #
-        # --expected-tests-from catches a truncated run: the junit must hold what
-        # `ctest -N -LE slow` registers in the same tree. Being tree-derived, it
-        # cannot see a configure that registered fewer tests; --min-tests is the
-        # checked-in floor for that (99 -LE slow on threadripper02's full-target
-        # tree, minus slack for the config-dependent script tests). Raise it when
-        # tests are added; it fails only on a decrease. A never-built binary is
-        # neither: it is registered, and compare_failures classifies its notrun
-        # testcase as FAILED.
-        # --known defaults to tests/known-failures.txt, which is the ledger.
-        run: |
-          python3 .github/ci/compare_failures.py \
-            --junit "$RUNNER_TEMP/ctest-junit.xml" \
-            --gtest-dir "$RUNNER_TEMP/gtest-xml" \
-            --expected-tests-from build-dev-tests --label-exclude slow \
-            --min-tests 95
+          grep 'Using SYCL targets:.*nvidia_gpu_sm_89' "$BATCHLAS_GATE_DIR/gate/configure.log" \
+            || { echo "::error::configure did not select nvidia_gpu_sm_89"; exit 1; }
 
       - name: Install to a temp prefix and check the generated export
-        # This is the half of check_exported_package.py the exported-package job
-        # above cannot reach. --source only sees literals in the list files;
-        # --package reads the BatchLASConfig/BatchLASTargets cmake actually
-        # generated, which is where a machine path arrives through a variable
-        # nobody thought to scan. Generating them needs a real build, which is
-        # why this step lives here and not on a hosted runner.
-        #
-        # run_local_checks.sh re-runs the static checks too. That is redundant
-        # with the three jobs above and kept deliberately: it is the single
-        # command a human runs before pushing, and CI running that same command
-        # is what keeps it from rotting.
+        # The half of check_exported_package.py the hosted exported-package job cannot reach: a
+        # machine path that arrives through a variable shows only in a generated package.
         run: |
           set -euo pipefail
-          cmake --install build-dev-tests --prefix "$RUNNER_TEMP/inst"
+          cmake --install "$BATCHLAS_GATE_DIR" --prefix "$RUNNER_TEMP/inst"
           .github/ci/run_local_checks.sh "$RUNNER_TEMP/inst"
 
-      - name: Upload test reports
-        # On failure only - the artifacts are interesting only when something
-        # went wrong, and the runner is a workstation whose disk is not free.
-        # LastTest.log carries the actual assertion text; the JUnit and the
-        # gtest XML carry the per-case status compare_failures.py judged.
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gpu-test-reports
-          if-no-files-found: warn
-          retention-days: 14
-          path: |
-            ${{ runner.temp }}/ctest-junit.xml
-            ${{ runner.temp }}/gtest-xml/
-            ${{ runner.temp }}/configure.log
-            build-dev-tests/Testing/Temporary/LastTest.log
-
-  # ---------------------------------------------------------------------------
-  # NIGHTLY. Everything too slow to put in front of a pull request.
-  # ---------------------------------------------------------------------------
-  gpu-nightly-full:
-    name: Nightly full ctest and vendor-free build (self-hosted, sm_89)
-    runs-on: [self-hosted, linux, x64, cuda]
-    # Same GPU_RUNNER opt-in as gpu-build-test, for the same reason.
-    if: >-
-      vars.GPU_RUNNER == 'true' &&
-      (github.event_name == 'schedule' ||
-       (github.event_name == 'workflow_dispatch' && inputs.run_nightly))
-
-    # THE SAME concurrency group as gpu-build-test, on purpose. The reason is
-    # the machine, not the workflow: one harness on the box at a time. A nightly
-    # run that overlapped a PR's build would reproduce exactly the concurrency
-    # that got a full ctest OOM-killed twice.
-    concurrency:
-      group: batchlas-gpu-runner
-      cancel-in-progress: false
-
-    # Two full configures and two full builds - the vendor-free one shares no
-    # ccache entries with the default one, because the vendor macros differ - a
-    # full ctest including the four slow suites, and consumer_package_tests' own
-    # install-configure-build-run cycle (TIMEOUT 1200 in its own right).
-    timeout-minutes: 360
-
-    env:
-      # Same reasoning as gpu-build-test's env block; see there.
-      PATH: /opt/dpcpp-cuda/bin:/usr/local/cuda-13.3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-      LD_LIBRARY_PATH: /opt/dpcpp-cuda/lib:/usr/local/cuda-13.3/lib64:/opt/intel/oneapi-tbb-2022.3.0/lib/intel64/gcc4.8:/usr/lib/x86_64-linux-gnu
-      CUDA_PATH: /usr/local/cuda-13.3
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure and build (dev-tests preset, CUDA required)
+      - name: Show the verdict on the run page
+        if: always()
         run: |
-          set -euo pipefail
-          cmake --preset dev-tests -DBATCHLAS_ENABLE_CUDA=ON 2>&1 | tee "$RUNNER_TEMP/configure.log"
-          grep -q 'Using SYCL targets:.*nvidia_gpu_sm_89' "$RUNNER_TEMP/configure.log" \
-            || { echo "::error::configure did not select nvidia_gpu_sm_89"; exit 1; }
-          cmake --build --preset dev-tests
+          {
+            echo '```'
+            cat "$BATCHLAS_GATE_DIR/gate-summary.txt" || echo "the gate wrote no summary"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Full ctest, slow suites included
-        # No -LE slow. This is the only run that exercises the slow-labelled
-        # tests (stedc_tests, steqr_tests, consumer_package_tests, ...).
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/gtest-xml"
-          GTEST_OUTPUT="xml:$RUNNER_TEMP/gtest-xml/" \
-            ctest --preset dev-tests \
-                  --output-junit "$RUNNER_TEMP/ctest-junit.xml" || true
-
-      - name: Compare against the known-failures list
-        # --require consumer_package_tests is most of the reason the full run
-        # exists. That test carries SKIP_RETURN_CODE 77 and has eight distinct
-        # exit-77 paths, one of which is reached only AFTER a successful
-        # install, configure, build and launch - when the built example finds no
-        # usable device. ctest exits 0 on a skip, so on a runner whose GPU is
-        # busy that path silently converts a real device failure into a green
-        # tick and a false "packaging tested" claim. Correct behaviour for a
-        # laptop, wrong for CI: --require makes anything other than a real pass
-        # a failure.
-        #
-        # No --label-exclude here: this run includes the slow-labelled tests.
-        run: |
-          python3 .github/ci/compare_failures.py \
-            --junit "$RUNNER_TEMP/ctest-junit.xml" \
-            --gtest-dir "$RUNNER_TEMP/gtest-xml" \
-            --expected-tests-from build-dev-tests --min-tests 100 \
-            --require consumer_package_tests
-
-      - name: Vendor-free configure, build and ctest
-        # The configuration docs/design/vendor-independence.md#vendor-free-status calls vendor-free:
-        # a CUDA device with every CUDA math library off. It configures,
-        # compiles, links, loads and runs; it is NOT green, and it is not
-        # expected to be. Many HOST-backend rows fail by design because the
-        # native kernel or the host route does not exist yet - that is WP9's
-        # enumerated backlog, not a regression.
-        #
-        # continue-on-error is therefore load-bearing: this step reports, it
-        # does not gate. IT HAS NO KNOWN-FAILURES LIST OF ITS OWN AND NONE IS
-        # INVENTED HERE. The last numbers in vendor-independence.md are a pass
-        # COUNT from an older tree, not a per-case list, and a list guessed from
-        # a count would mask real breakage. Until somebody records one from an
-        # actual run on this tree, the value of this step is the log and the
-        # artifact. The signal that still survives continue-on-error is the
-        # coarse one that matters most for this configuration: whether it still
-        # configures, compiles and links at all.
-        #
-        # Separate binary dir: no preset describes this configuration, and it
-        # must not clobber build-dev-tests.
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          cmake -S . -B build/vendor-free \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DBATCHLAS_BUILD_TESTS=ON \
-            -DBATCHLAS_BUILD_BENCHMARKS=OFF \
-            -DBATCHLAS_BUILD_PYTHON=OFF \
-            -DBATCHLAS_ENABLE_VENDOR_BLAS=OFF \
-            -DBATCHLAS_ENABLE_CUDA=ON
-          cmake --build build/vendor-free
-          ctest --test-dir build/vendor-free -j 1 -LE slow \
-                --output-junit "$RUNNER_TEMP/ctest-junit-vendor-free.xml" || true
-
-      - name: Upload nightly reports
-        # Unconditional here, unlike the PR job: the vendor-free step is
-        # continue-on-error, so this job can end green while still holding the
-        # one report somebody actually wants to read.
+      - name: Upload the gate reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gpu-nightly-reports
+          name: gpu-gate-reports
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 14
           path: |
-            ${{ runner.temp }}/ctest-junit.xml
-            ${{ runner.temp }}/ctest-junit-vendor-free.xml
-            ${{ runner.temp }}/gtest-xml/
-            ${{ runner.temp }}/configure.log
-            build-dev-tests/Testing/Temporary/LastTest.log
-            build/vendor-free/Testing/Temporary/LastTest.log
+            ${{ env.BATCHLAS_GATE_DIR }}/gate-summary.txt
+            ${{ env.BATCHLAS_GATE_DIR }}/gate/
+            ${{ env.BATCHLAS_GATE_VF_DIR }}/gate/
+
+  gpu-coverage:
+    # A skipped gpu-gate leaves the run green. This job's name says so in the PR's check list.
+    name: ${{ vars.GPU_RUNNER == 'true' && 'CUDA is tested by the self-hosted runner' || 'CUDA NOT TESTED (no GPU runner)' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Say whether this run tested CUDA
+        env:
+          TESTED: ${{ vars.GPU_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          if [ "$TESTED" = true ]; then
+            echo "The gpu-gate job builds and tests CUDA."
+          else
+            echo "::warning title=CUDA not tested::No GPU job ran, so a green result says nothing about CUDA (docs/ci.md)."
+            echo "**CUDA was not tested.** No GPU job ran (docs/ci.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
 # ---------------------------------------------------------------------------
 # THE HOSTED DPC++ COMPILE JOB THAT IS NOT HERE
@@ -976,7 +734,7 @@ jobs:
 # rather than an oversight. It was specified, investigated and rejected on
 # measurement. (acpp-compile above is the AdaptiveCpp counterpart; none of the
 # reasons below apply to it: no device link, and a 14 MB toolchain built in
-# about a minute. It does not claim CUDA-backend coverage either.)
+# about a minute. It runs the tests too, but claims no CUDA-backend coverage.)
 #
 # The premise was that BATCHLAS_CPU_TARGET=none would give a cheap host-only
 # compile on a 2-core hosted runner - every host TU compiled and every .so
@@ -1007,8 +765,8 @@ jobs:
 # budget is better spent on more static checks in .github/ci/, which run in
 # seconds and need no toolchain.
 #
-# WHAT WOULD CHANGE THE ANSWER: a second self-hosted machine (which also fixes
-# the single-point-of-failure named at the top of this file); or a prebuilt
+# WHAT WOULD CHANGE THE ANSWER: a second self-hosted machine (which also
+# ends the dependence on one box); or a prebuilt
 # container image with the toolchain and a warm ccache baked in, so the hosted
 # job pays only the compile; or an upstream host-only mode in the build system
 # that genuinely suppresses the device pass while still producing objects.
