@@ -31,8 +31,11 @@ caller's own data. Every arm is a correct kernel, so nothing is copied and no re
 the cost is that some early calls run a slower kernel.
 
 - Each arm runs once untimed (JIT, module load), then twice timed, or five times where the fastest
-  arm takes under 0.2 ms. An arm 1.5x behind the leader
-  after a timed run leaves. The fastest wins; within 3% the earlier arm does.
+  arm takes under 0.2 ms. An arm 1.5x behind the leader after two timed runs leaves, or 8x behind
+  after one. The fastest wins; within 3% the earlier arm does.
+- **One timed run is not enough** to drop an arm at 1.5x: on the M5 Max a call after 50 ms of idle
+  takes 4x as long as one right after another call, and an arm with races inside is first timed many
+  calls after the others.
 - **A timed call blocks** until its work is done. Once a shape is settled its calls are asynchronous
   again.
 - **Nested ops.** syev calls trsm and gemm, which race too. A parent's time is discarded while a
@@ -163,6 +166,9 @@ The other 26 ops on the same M5 Max (commit 85d71491, 20 random shapes per op, d
 - potri at n = 71 to 94 ran to the benchmark's cap. Its plain and transposed trmm calls shared one race,
   which could settle while a gemm race inside the losing arm was still open. They race apart since, and
   the benchmark no longer waits for a race that no call runs; the timings above predate both.
+  With the fix potri settled within 64 calls (four runs of 40 shapes).
+- The posv shape was potrf's race dropping its fastest kernel after one timed run on a GPU still slow
+  from idling, in 2 of 6 processes. Two timed runs are needed since, which is not timed yet.
 
 ## Rules and race: the gate {#rules-and-race-the-gate}
 

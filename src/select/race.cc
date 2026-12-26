@@ -350,7 +350,7 @@ void Ticket::stop() {
     const int runs = best > 0.0 && best < kShort ? kShortRuns : kTimedRuns;
     bool done = true;
     for (Arm& o : e->arms) {
-        if (o.runs > 1 && o.best_s > kGrossLoser * best) o.dropped = true;
+        if (o.runs > 1 && o.best_s > (o.runs > 2 ? kGrossLoser : kHopeless) * best) o.dropped = true;
         done = done && (o.dropped || o.runs > runs);
     }
     if (!done) return;

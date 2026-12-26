@@ -65,7 +65,8 @@ BATCHLAS_API std::shared_ptr<const std::vector<std::string>> shipped_order(const
 inline constexpr int kTimedRuns = 2;        ///< per arm, after one untimed run
 inline constexpr int kShortRuns = 5;        ///< the same where the leader takes under kShort seconds
 inline constexpr double kShort = 2e-4;
-inline constexpr double kGrossLoser = 1.5;  ///< an arm this far behind the leader leaves
+inline constexpr double kGrossLoser = 1.5;  ///< an arm this far behind the leader after two timed runs leaves
+inline constexpr double kHopeless = 8.0;    ///< the same after one: an idle GPU alone costs a run 4x
 inline constexpr double kTie = 1.03;        ///< ties keep the arms' order
 inline constexpr double kReach = 3.0;       ///< weighted log2 distance to a settled neighbour
 

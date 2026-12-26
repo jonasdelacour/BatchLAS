@@ -195,11 +195,18 @@ TEST(RaceRules, LaterMatchesFollowTheFirst) {
 
 TEST_F(RaceTest, StartsWithTheRuleAndSettlesOnTheFastest) {
     // n = 100: the rules say blocked, cta_fused, vendor, cta; vendor is the fastest here.
-    const std::map<std::string, double> cost{{"blocked", 1.2}, {"cta_fused", 3.0}, {"vendor", 1.0}, {"cta", 6.0}};
+    const std::map<std::string, double> cost{{"blocked", 1.2}, {"cta_fused", 3.0}, {"vendor", 1.0}, {"cta", 12.0}};
     EXPECT_EQ(call(syev_key(100, 64), cost), "blocked");
     EXPECT_EQ(settle(syev_key(100, 64), cost), "vendor");
-    // Two arms run three times; the two beyond kGrossLoser stop after their first timed run.
-    EXPECT_EQ(timed_, 3 + 3 + 2 + 2);
+    EXPECT_EQ(timed_, 3 + 3 + 3 + 2) << "only the arm beyond kHopeless stops after its first timed run";
+}
+
+// An idle GPU runs a kernel several times slower: one such run must not cost the fastest arm its place.
+TEST_F(RaceTest, OneSlowRunDoesNotDropTheFastestArm) {
+    const auto key = syev_key(100, 64);
+    const std::map<std::string, double> idle{{"blocked", 3.0}, {"vendor", 1.0}}, busy{{"blocked", .5}, {"vendor", 1.0}};
+    for (int i = 0; i < 4; ++i) call(key, idle);
+    EXPECT_EQ(settle(key, busy), "blocked");
 }
 
 TEST_F(RaceTest, OnlyRunnableArmsAndAtMostFourRace) {
@@ -278,7 +285,7 @@ TEST_F(RaceTest, ANestedRaceSpoilsItsParentsTimeOnly) {
         parent.stop();
     }
     EXPECT_EQ(settle(syev_key(100, 64), {{"blocked", 2.0}, {"vendor", .5}}), "vendor");
-    EXPECT_EQ(timed_, 3) << "blocked once and vendor twice: every spoiled time was discarded";
+    EXPECT_EQ(timed_, 4) << "both arms twice: every spoiled time was discarded";
 }
 
 // posv's workspace holds potrf's, so sizing posv's arms inside enter() asks for potrf's.
