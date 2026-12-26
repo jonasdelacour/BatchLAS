@@ -453,11 +453,13 @@ void measure(const Problem& p, std::string_view dtype, std::vector<Score>& score
     int race_calls = 0;
     {
         ScopedEnvVar mode("BATCHLAS_SELECT", "race");
-        const std::size_t open = select::race::open_races();
+        // Not open_races(): a race inside an arm that lost stays open, and no later call runs it.
+        std::size_t before = 0;
         do {
+            before = select::race::raced_calls();
             race_s += p.call();
             ++race_calls;
-        } while (select::race::open_races() > open && race_calls < kMaxRaceCalls);
+        } while (select::race::raced_calls() > before && race_calls < kMaxRaceCalls);
     }
     for (const std::string& m : kModes)
         rows.push_back({m, false});

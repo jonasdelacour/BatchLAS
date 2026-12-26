@@ -114,6 +114,7 @@ private:
     bool on_;
 };
 
+BATCHLAS_API std::size_t raced_calls();  ///< so far in this process; a call that adds none has settled
 BATCHLAS_API std::size_t open_races();  ///< with a finished run in this process and no winner yet
 
 BATCHLAS_API void reset();  ///< forgets every race; the cache file is read again on next use

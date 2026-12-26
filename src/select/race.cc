@@ -42,6 +42,7 @@ using EntryPtr = std::shared_ptr<Entry>;
 struct State {
     std::recursive_mutex mu;  // `runnable` sizes an arm, which asks for the arms of the ops inside it
     bool loaded = false;
+    std::size_t raced = 0;
     std::map<std::string, EntryPtr> entries;
     std::unordered_map<std::string, EntryPtr> fast;        // entries again, by the unparsed key
     std::map<std::string, std::vector<EntryPtr>> settled;  // by group, for the neighbours
@@ -278,6 +279,7 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
         return t;
     }
     t.tag = "race";
+    ++s.raced;
     t.spelling = pick->spelling;
     if (timed) {
         t.entry_ = e;
@@ -367,6 +369,12 @@ Ticket::~Ticket() {
 Quiet::Quiet(bool on) : on_(on) { t_quiet += on; }
 Quiet::~Quiet() { t_quiet -= on_; }
 bool Quiet::on() { return t_quiet > 0; }
+
+std::size_t raced_calls() {
+    State& s = state();
+    std::lock_guard<std::recursive_mutex> lock(s.mu);
+    return s.raced;
+}
 
 std::size_t open_races() {
     State& s = state();

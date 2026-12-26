@@ -28,9 +28,11 @@ using select::overloaded;
 template <typename Scalar>
 using MV = MatrixView<Scalar, MatrixFormat::Dense>;
 
+// No table reads `trans`; a race compares calls that do the same work.
 template <typename Scalar>
-select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& B) {
-    return {{"n", A.rows()}, {"nrhs", B.cols()}, {"batch", A.batch_size()}};
+select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& B, Transpose transA) {
+    return {{"trans", transA == Transpose::NoTrans ? "N" : "T"}, {"n", A.rows()}, {"nrhs", B.cols()},
+            {"batch", A.batch_size()}};
 }
 
 // Correctness only (R3): false means the driver would throw or answer wrongly. Both natives
@@ -114,7 +116,7 @@ Event getrs(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const 
     // The coverage row's key: m = k = order, n = nrhs, and transA (the field separating rows).
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size(),
                                 .transA = transA};
-    const select::Key key = ops::getrs::key_of<Scalar>(A, B);
+    const select::Key key = ops::getrs::key_of<Scalar>(A, B, transA);
     auto fits = select::fits_in<ops::getrs::GetrsChoice>(
         workspace.size(), [&](const auto& c) { return ops::getrs::workspace<Back, Scalar>(ctx, c, A, B, transA); });
     return select::run<Back, Scalar>(
@@ -131,7 +133,7 @@ size_t getrs_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     (void)detail::call_mask("getrs_buffer_size", A, B);
     if (A.batch_size() == 0) return 0;
     return select::workspace_of<Back, Scalar>(
-        ops::getrs::spec, ctx, ops::getrs::key_of<Scalar>(A, B), ops::getrs::candidates<Scalar>(),
+        ops::getrs::spec, ctx, ops::getrs::key_of<Scalar>(A, B, transA), ops::getrs::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::getrs::can_run<Back, Scalar>(k, d, A, B); },
         [&](const auto& c) { return ops::getrs::workspace<Back, Scalar>(ctx, c, A, B, transA); });
 }

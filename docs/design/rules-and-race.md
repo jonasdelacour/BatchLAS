@@ -37,7 +37,8 @@ the cost is that some early calls run a slower kernel.
   again.
 - **Nested ops.** syev calls trsm and gemm, which race too. A parent's time is discarded while a
   child inside it is still racing, so children settle first.
-- **Shape.** The batch size is part of the shape for every op, also where the tables ignore it. The
+- **Shape.** The batch size is part of the shape for every op, also where the tables ignore it, and so
+  are the side and the transpose, since they change which nested calls an arm makes. The
   number of nonzeros is not: spmm calls that differ only in sparsity share one race.
 - **Threads.** One thread times at a time. The others run the leader so far, untimed.
 - **Workspace.** `<op>_buffer_size` returns the most any arm of the shape needs
@@ -157,9 +158,11 @@ The other 26 ops on the same M5 Max (commit 85d71491, 20 random shapes per op, d
   m=9 n=1, posv n=94 r=2 and potrf n=15 r=1, all float.
 - `race` beats `tables` by more than 3 points in 15 ops, most in symm (33.0% to 2.4%), hemm (30.9% to
   1.4%) and trmm (28.0% to 1.5%), and is never more than 3 points worse. 11 ops average over 3%.
-- An op built from other ops races slowly, because its children settle first. potri at n = 71 to 94 had
-  not settled after 200 calls, and one sygvd shape lost 12 s over 66 calls that take 4 ms once settled,
-  part of it probably Metal compiling kernels.
+- An op built from other ops races slowly, because its children settle first: one sygvd shape lost 12 s
+  over 66 calls that take 4 ms once settled, part of it probably Metal compiling kernels.
+- potri at n = 71 to 94 ran to the benchmark's cap. Its plain and transposed trmm calls shared one race,
+  which could settle while a gemm race inside the losing arm was still open. They race apart since, and
+  the benchmark no longer waits for a race that no call runs; the timings above predate both.
 
 ## Rules and race: the gate {#rules-and-race-the-gate}
 

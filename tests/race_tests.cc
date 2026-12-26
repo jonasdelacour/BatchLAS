@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <batchlas/blas/functions.hh>
 #include <batchlas/error.hh>
 #include <batchlas/util/env.hh>
 
@@ -45,6 +46,7 @@
 #include <complex>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -395,6 +397,46 @@ TEST_F(RaceRunTest, AnArmThatDoesNotFitTheWorkspaceNeverRuns) {
     space_ = 100;
     EXPECT_EQ(run(101), "blocked");
     EXPECT_EQ(run(101), "vendor") << "with room, the second call runs the second arm";
+}
+
+// potri runs a plain and a transposed trmm of one size: sharing a race, they compared unlike work.
+TEST_F(RaceRunTest, CallsThatDoDifferentWorkRaceApart) {
+    using namespace batchlas;
+    using C32 = std::complex<float>;
+    using Mat = Matrix<C32, MatrixFormat::Dense>;
+    constexpr int n = 4, batch = 3;
+    Mat A = Mat::Identity(n, batch), X = Mat::Identity(n, batch), Y = Mat::Identity(n, batch);
+    UnifiedVector<std::int64_t> piv(n * batch);
+    for (std::size_t i = 0; i < piv.size(); ++i) piv[i] = std::int64_t(i % n) + 1;
+    const auto a = A.view(), x = X.view(), y = Y.view();
+    const C32 one(1), zero(0);
+    const std::map<std::string, std::function<void(bool)>> ops{
+        {"trmm", [&](bool f) { trmm<B>(q_, a, x, y, one, Side::Left, Uplo::Lower,
+                                       f ? Transpose::ConjTrans : Transpose::NoTrans, Diag::NonUnit); }},
+        {"getrs", [&](bool f) {
+             getrs(q_, a, x, piv.to_span(), {.trans = f ? Transpose::ConjTrans : Transpose::NoTrans});
+         }},
+        {"syr2k", [&](bool f) { syr2k<B>(q_, a, x, y, one, zero, Uplo::Lower,
+                                         f ? Transpose::Trans : Transpose::NoTrans); }},
+        {"her2k", [&](bool f) { her2k<B>(q_, a, x, y, one, 0.0f, Uplo::Lower,
+                                         f ? Transpose::ConjTrans : Transpose::NoTrans); }},
+        {"symm", [&](bool f) { symm<B>(q_, a, x, y, one, zero, f ? Side::Right : Side::Left, Uplo::Lower); }},
+        {"hemm", [&](bool f) { hemm<B>(q_, a, x, y, one, zero, f ? Side::Right : Side::Left, Uplo::Lower); }},
+    };
+    const ScopedEnvVar trace("BATCHLAS_SELECT_TRACE", "1");
+    for (const auto& [op, call] : ops) {
+        std::array<std::string, 2> key;
+        for (int i : {0, 1}) {
+            ::testing::internal::CaptureStderr();
+            call(i == 1);
+            q_.wait();
+            const std::string err = ::testing::internal::GetCapturedStderr();
+            const auto at = err.find(op);
+            ASSERT_NE(at, std::string::npos) << op << ": " << err;
+            key[std::size_t(i)] = err.substr(at, err.find("->", at) - at);
+        }
+        EXPECT_NE(key[0], key[1]) << op;
+    }
 }
 
 TEST_F(RaceRunTest, NothingRacesInsideAPinnedCall) {
