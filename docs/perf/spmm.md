@@ -11,7 +11,7 @@ DRAM roof), in-order SYCL queue.
 
 | spelling | implementation | `can_run` (correctness only) |
 |---|---|---|
-| `direct` | `ops::spmm::spmm_native_csr` | CSR; the body for this `transA` compiled; `one_spmm()` shape checks; no heterogeneous B or C; batch \f$\ge 1\f$ |
+| `direct` | `ops::spmm::spmm_native_csr` | CSR; the body for this `transA` compiled; no heterogeneous B or C |
 | `vendor` | `backend::spmm_vendor` (cuSPARSE, rocSPARSE, netlib) | a sparse vendor library, no heterogeneous B or C, not netlib with any transpose, not CUDA complex `transB = ConjTrans` with one row of B ([known-defects #17](../design/known-defects.md#defect-17-cusparse-spmm-shapes-refused-in-can_run-and-the-alignment-waiver)) |
 
 Both refuse a masked batch. Selection takes the first runnable entry of the nearest row of
@@ -40,8 +40,9 @@ changes it. `SpmmTranscribedTable.RowsHoldTheTranscribedPreference` (`tests/spmm
 
 ## supports(), and what is deliberately not in it
 
-The `direct` terms in `src/ops/spmm/spmm.cc` are correctness gates. `one_spmm()` checks matching extents and batch,
-positive `ld`s and an offset stride of at least `m + 1`. An empty batch returns before selection. Per-item `nnz`
+The `direct` terms in `src/ops/spmm/spmm.cc` are correctness gates. An empty batch returns before selection. Then
+`validate()` throws `invalid_argument` on every route unless extents and batch sizes match and the offset stride is at
+least `m + 1`. Per-item `nnz`
 variation is handled through the row offsets, so a CSR view is never heterogeneous.
 
 - **No `is_gpu` gate.** No body uses local memory, group or sub-group collectives; the vendor-free build runs

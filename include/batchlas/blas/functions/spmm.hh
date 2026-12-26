@@ -67,11 +67,11 @@ using spmm_vendor_buffer_size = spmm_buffer_size<Scalar, F>;
 ///                           contents undefined on return
 /// @return event of the last enqueued kernel; `C` is valid once it completes
 /// @pre All operands have the same batch size and conforming shapes per item.
+/// @throws batchlas::invalid_argument when the extents or batch sizes do not conform, or `A`'s
+///         offset stride is below its row count plus one. An empty batch (of `A`) is a no-op.
 /// @throws batchlas::NoRouteError in a build without the vendor
 ///         sparse library for `B` when the native kernel does not support the call
-///         (a heterogeneous batch, or negative extents).
-/// @note No argument validation is done up front: a shape the native kernel
-///       refuses goes to the vendor library, which reports it.
+///         (a heterogeneous batch).
 /// @note On `Backend::ROCM` a real `Scalar` with `ConjTrans` is suspected to give wrong
 ///       results (known defect 4, @ref md_docs_2design_2known-defects); use `Trans`.
 /// @see spmm_buffer_size, @ref md_docs_2perf_2spmm
@@ -104,7 +104,7 @@ BATCHLAS_API Event spmm(Queue& ctx,
 /// @param[in] transA  the spmm call's `transA`
 /// @param[in] transB  the spmm call's `transB`
 /// @return required workspace size in bytes (may be 0)
-/// @throws batchlas::NoRouteError under the same conditions as spmm
+/// @throws batchlas::invalid_argument, batchlas::NoRouteError under the same conditions as spmm
 /// @ingroup api_sparse_lowlevel
 template <Backend B, typename Scalar, MatrixFormat MFormat>
 BATCHLAS_API size_t spmm_buffer_size(Queue& ctx,

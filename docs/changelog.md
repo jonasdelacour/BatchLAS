@@ -59,6 +59,10 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   `internal_error`, which means a defect in BatchLAS.
 - `gemv` throws `invalid_argument` when `x` or `y` does not match `A` in length or batch size. Such a
   call went to the vendor library before, which wrote past a `y` that was too short.
+- `spmm` and `spmm_buffer_size` throw `invalid_argument` when the extents or batch sizes of `A`, `B` and `C`
+  do not match. Such a call went unchecked to the vendor library before.
+- `ortho_buffer_size` against an external basis includes the alignment padding, so a workspace of exactly
+  that size is enough. `ortho` could throw `workspace_error` with one before.
 - `ortho_buffer_size`, `lanczos_buffer_size`, `ritz_values_buffer_size`, `inv_buffer_size` and the
   routines themselves no longer overflow 32-bit element counts at large batch sizes (1024 x 256 `ortho`
   against an external basis at batch 32768, `lanczos` with n = 2048 at batch 512).
