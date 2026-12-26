@@ -1,6 +1,6 @@
 # Rules and race: selection without tuned tables {#design_rules_and_race}
 
-> **Status:** pilot · gemm, trsm and syev, off by default. Timed on an RTX 4090 only.
+> **Status:** pilot · gemm, trsm and syev, off by default. Timed on an RTX 4090 and an M5 Max.
 
 The tuned tables (@ref design_tuning_data) hold only on the device that produced them, and a new
 device needs a tuning run. This pilot replaces them with a short rule list per op, compiled into the
@@ -93,7 +93,23 @@ A race is not free. "Lost" is the time it wasted, in calls of the fastest kernel
 | trsm | 20 / 55 | 9 / 199 |
 | syev | 42 / 96 | 26 / 87 |
 
-So a new shape has to be called tens of times (syev: a few hundred) before `race` beats `tables`.
+The worst case on any seed was 305 lost calls (trsm, order 501). A new shape has to be called tens of times (syev: a few hundred) before `race` beats `tables`.
+
+On an M5 Max with 32 GPU cores (Metal, commit 6af9f6a9, seeds 3 and 4), whose table the rules were partly
+fitted to, so not an unseen device:
+
+| Op | `tables` | `rules` | `race`, settled | `race` over 1.5x | Lost calls, median / worst |
+| --- | --- | --- | --- | --- | --- |
+| gemm | 23.1% | 37.6% | 1.6% | 0 of 160 | 18 / 114 |
+| trsm | 7.1% | 14.3% | 3.5% | 2 of 160 | 11 / 1488 |
+| syev | 6.4% | 6.1% | 2.7% | 2 of 160 | 61 / 474 |
+
+Over all three ops `race` is 2.6% behind and `tables` 12.0%. The timings are noisy: trsm moved from 3.9%
+to 2.4% when seed 3 was repeated. The large losses include Metal compiling each kernel on first use.
+
+Known gaps: `rules` alone is worse than `tables` for gemm and trsm here, so shapes called once or twice
+lose. The race misses `splitk:m=16:n=16:k=16:s=2` for some complex gemm shapes on Metal, by 10 to 27%.
+Blackwell (sm_120) has only the replay above.
 
 ## Rules and race: the gate {#rules-and-race-the-gate}
 
