@@ -87,7 +87,7 @@ void expect_rules_name_candidates(std::string_view op, const std::array<Choice, 
     for (const race::Rule& r : set->rules) {
         EXPECT_NO_THROW(race::holds(r.when, sel::dtype_name<Scalar>(), key)) << op << ": " << r.when;
         const race::Rule always{"", r.order};
-        for (const std::string& s : race::ranked({op, "", std::span(&always, 1)}, "float", key)) {
+        for (const std::string& s : race::ranked({op, "", 8, std::span(&always, 1)}, "float", key)) {
             const auto c = sel::parse<Choice>(s);
             ASSERT_TRUE(c) << op << ": " << s;
             EXPECT_TRUE(sel::detail::is_candidate(*c, candidates)) << op << ": " << s;
@@ -123,7 +123,7 @@ TEST(RaceRules, ConditionsAreBoundedOnTheRightSide) {
 
 TEST(RaceRules, LaterMatchesFollowTheFirst) {
     const race::Rule rules[]{{"n<=8", "a b"}, {"n<=16", "b c"}, {"", "d a"}};
-    const race::RuleSet set{"x", "n:1", rules};
+    const race::RuleSet set{"x", "n:1", 4, rules};
     EXPECT_EQ(race::ranked(set, "float", {{"n", 8}}), (std::vector<std::string>{"a", "b", "c", "d"}));
     EXPECT_EQ(race::ranked(set, "float", {{"n", 9}}), (std::vector<std::string>{"b", "c", "d", "a"}));
     EXPECT_EQ(race::ranked(set, "float", {{"n", 17}}), (std::vector<std::string>{"d", "a"}));

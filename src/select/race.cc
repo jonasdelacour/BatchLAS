@@ -18,6 +18,7 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 namespace batchlas::select::race {
@@ -42,6 +43,7 @@ struct State {
     std::mutex mu;
     bool loaded = false;
     std::map<std::string, EntryPtr> entries;
+    std::unordered_map<std::string, EntryPtr> fast;        // entries again, by the unparsed key
     std::map<std::string, std::vector<EntryPtr>> settled;  // by group, for the neighbours
     std::thread::id owner;                                 // one thread times at a time
     int depth = 0;                                         // its nested timed calls
@@ -149,8 +151,18 @@ void settle(State& s, const EntryPtr& e) {
     s.settled[e->group].push_back(e);
 }
 
-EntryPtr find_or_open(State& s, const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
-                      const std::function<bool(const std::string&)>& runnable) {
+constexpr std::size_t kMemoCap = 1 << 16;  // distinct shapes before a memo resets
+
+std::string memo_key(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key) {
+    std::string out;
+    out.reserve(128);
+    for (const std::string_view part : {set.op, dtype, device}) (out += part) += '\t';
+    for (const KeyField& f : key) (out += f.value) += '\t';
+    return out;
+}
+
+EntryPtr open(State& s, const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
+              const std::function<bool(const std::string&)>& runnable) {
     load(s);
     EntryPtr e = make_entry(set, device, dtype, key);
     if (const auto it = s.entries.find(e->key); it != s.entries.end()) return it->second;
@@ -161,7 +173,7 @@ EntryPtr find_or_open(State& s, const RuleSet& set, std::string_view device, std
     std::sort(near.begin(), near.end());
     auto add = [&](const std::string& c) {
         const bool have = std::any_of(e->arms.begin(), e->arms.end(), [&](const Arm& a) { return a.spelling == c; });
-        if (!have && e->arms.size() < kArms && runnable(c)) e->arms.push_back({c});
+        if (!have && e->arms.size() < set.arms && runnable(c)) e->arms.push_back({c});
     };
     // Two neighbours at most: the rest of the arms stay with the rules, so a race can correct a bad streak.
     for (const auto& [d, c] : near)
@@ -170,6 +182,16 @@ EntryPtr find_or_open(State& s, const RuleSet& set, std::string_view device, std
     if (e->arms.empty()) return nullptr;
     s.entries.emplace(e->key, e);
     if (e->arms.size() == 1) settle(s, e);  // nothing to time, nothing to save
+    return e;
+}
+
+EntryPtr find_or_open(State& s, const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
+                      const std::function<bool(const std::string&)>& runnable) {
+    std::string memo = memo_key(set, device, dtype, key);
+    if (const auto it = s.fast.find(memo); it != s.fast.end()) return it->second;
+    EntryPtr e = open(s, set, device, dtype, key, runnable);
+    if (s.fast.size() >= kMemoCap) s.fast.clear();
+    if (e) s.fast.emplace(std::move(memo), e);
     return e;
 }
 
@@ -213,6 +235,18 @@ std::vector<std::string> ranked(const RuleSet& set, std::string_view dtype, cons
             for (std::string& w : words(r.order))
                 if (std::find(out.begin(), out.end(), w) == out.end()) out.push_back(std::move(w));
     return out;
+}
+
+std::shared_ptr<const std::vector<std::string>> shipped_order(const RuleSet& set, std::string_view dtype,
+                                                              const Key& key) {
+    static std::mutex mu;
+    static std::unordered_map<std::string, std::shared_ptr<const std::vector<std::string>>> memo;
+    const std::string id = memo_key(set, "", dtype, key);
+    std::lock_guard<std::mutex> lock(mu);
+    if (memo.size() >= kMemoCap) memo.clear();
+    auto& order = memo[id];
+    if (!order) order = std::make_shared<const std::vector<std::string>>(ranked(set, dtype, key));
+    return order;
 }
 
 Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
@@ -265,6 +299,16 @@ Ticket::Ticket(Ticket&& o) noexcept
     : spelling(std::move(o.spelling)), tag(o.tag), entry_(std::move(o.entry_)), arm_(o.arm_),
       depth_(std::exchange(o.depth_, 0)), t0_(o.t0_) {}
 
+Ticket& Ticket::operator=(Ticket&& o) noexcept {
+    spelling = std::move(o.spelling);
+    tag = o.tag;
+    entry_ = std::move(o.entry_);
+    arm_ = o.arm_;
+    depth_ = std::exchange(o.depth_, 0);
+    t0_ = o.t0_;
+    return *this;
+}
+
 void Ticket::start() {
     State& s = state();
     std::lock_guard<std::mutex> lock(s.mu);
@@ -295,10 +339,11 @@ void Ticket::stop() {
     double best = 0.0;
     for (const Arm& o : e->arms)
         if (o.runs > 1 && (best == 0.0 || o.best_s < best)) best = o.best_s;
+    const int runs = best > 0.0 && best < kShort ? kShortRuns : kTimedRuns;
     bool done = true;
     for (Arm& o : e->arms) {
         if (o.runs > 1 && o.best_s > kGrossLoser * best) o.dropped = true;
-        done = done && (o.dropped || o.runs > kTimedRuns);
+        done = done && (o.dropped || o.runs > runs);
     }
     if (!done) return;
     settle(s, e);
@@ -328,6 +373,7 @@ void reset() {
     State& s = state();
     std::lock_guard<std::mutex> lock(s.mu);
     s.entries.clear();
+    s.fast.clear();
     s.settled.clear();
     s.loaded = false;
 }

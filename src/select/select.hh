@@ -34,6 +34,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -477,19 +478,36 @@ struct AlwaysFits {
     bool operator()(const Choice&) const { return true; }
 };
 
-/// can_run over spellings: false for one that is not a compiled candidate.
-template <typename Choice, std::size_t N, typename CanRun>
+/// The compiled candidate spelled @p s, else nullptr. Remembered: a settled race asks on every call.
+/// An op's candidates depend on the scalar alone.
+template <typename Scalar, typename Choice, std::size_t N>
+const Choice* candidate(const std::array<Choice, N>& candidates, const std::string& s) {
+    thread_local std::unordered_map<std::string, std::optional<Choice>> known;
+    auto at = known.find(s);
+    if (at == known.end()) {
+        auto c = parse<Choice>(s);
+        if (c && !is_candidate(*c, candidates)) c.reset();
+        at = known.emplace(s, c).first;
+    }
+    return at->second ? &*at->second : nullptr;
+}
+
+template <typename Scalar, typename Choice, std::size_t N, typename CanRun>
 auto runnable_spelling(const std::array<Choice, N>& candidates, CanRun& can_run) {
     return [&](const std::string& s) {
-        const auto c = parse<Choice>(s);
-        return c && is_candidate(*c, candidates) && can_run(*c);
+        const Choice* c = candidate<Scalar>(candidates, s);
+        return c && can_run(*c);
     };
 }
 
 /// A race is per physical device and per set of compiled libraries, not per table key.
-inline std::string race_device(const Queue& q, const Device& d) {
-    std::string name = d.key + "/" + q.device().get_name() + (d.has_vendor ? "" : "/no-vendor");
-    std::replace(name.begin(), name.end(), '\t', ' ');
+inline const std::string& race_device(const Queue& q, const Device& d) {
+    thread_local std::unordered_map<const Device*, std::string> names;  // get_name() is a driver query
+    std::string& name = names[&d];
+    if (name.empty()) {
+        name = d.key + "/" + q.device().get_name() + (d.has_vendor ? "" : "/no-vendor");
+        std::replace(name.begin(), name.end(), '\t', ' ');
+    }
     return name;
 }
 
@@ -509,11 +527,12 @@ Choice choose(std::string_view op, std::string_view dtype, const Device& d, cons
                                          detail::pin_strict(op)))
             return *c;
     if (const race::RuleSet* set = detail::active_rules(op)) {
-        const auto ok = detail::runnable_spelling(candidates, can_run);
-        for (const std::string& s : race::ranked(*set, dtype, key)) {
-            if (!ok(s)) continue;
+        const auto order = race::shipped_order(*set, dtype, key);
+        for (const std::string& s : *order) {
+            const auto c = parse<Choice>(s);
+            if (!c || !detail::is_candidate(*c, candidates) || !can_run(*c)) continue;
             if (detail::trace_enabled()) detail::note_decision(op, s, "", "rules");
-            return *parse<Choice>(s);
+            return *c;
         }
     }
     return *detail::walk(op, dtype, d, key, candidates, can_run, rules, false);
@@ -609,16 +628,15 @@ Choice pick(const OpSpec& op, const Queue& q, const Key& key, const std::array<C
 
 namespace detail {
 
-/// This call's arm under BATCHLAS_SELECT=race; an empty ticket in every other mode.
+/// This call's arm under BATCHLAS_SELECT=race; an empty ticket for an op without rules.
 template <typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Fits>
 race::Ticket enter_race(const OpSpec& op, const Queue& q, const Device& d, const Key& key,
                         const std::array<Choice, N>& candidates, CanRun& can_run, Fits& fits) {
-    if (race::mode() != race::Mode::race || race::Quiet::on()) return {};
-    const race::RuleSet* rules = active_rules(op.name());
+    const race::RuleSet* rules = race::Quiet::on() ? nullptr : race::rules_of(op.name());
     if (!rules) return {};
     auto ok = [&](const Choice& c) { return can_run(c, d) && fits(c); };
     race::Ticket t = race::enter(*rules, race_device(q, d), dtype_name<Scalar>(), key,
-                                 runnable_spelling(candidates, ok));
+                                 runnable_spelling<Scalar>(candidates, ok));
     if (trace_enabled() && !t.spelling.empty()) note_decision(op.name(), t.spelling, "", std::string(t.tag));
     return t;
 }
@@ -635,16 +653,18 @@ decltype(auto) run(const OpSpec& op, Queue& q, const Key& key, const std::array<
                    CanRun&& can_run, coverage::Shape shape, const Key& trace_fields, Launch&& launch, Fits fits = {}) {
     ::batchlas::detail::require_device_fp64<Scalar>(q, std::string(op.name()).c_str());  // <NETLIB> on Metal
     const Device& d = device_of<B>(q, op.vendor);
-    race::Ticket ticket = detail::enter_race<Scalar>(op, q, d, key, candidates, can_run, fits);
+    // A pin promises repeatable results, so nothing races below a pinned call.
+    const bool racing = race::mode() == race::Mode::race, pinned = racing && detail::pinned(op.name());
+    const race::Quiet quiet(pinned);
+    race::Ticket ticket;
+    if (racing && !pinned) ticket = detail::enter_race<Scalar>(op, q, d, key, candidates, can_run, fits);
     const Choice c = ticket.spelling.empty() ? pick<B, Scalar>(op, d, key, candidates, can_run)
-                                             : *parse<Choice>(ticket.spelling);
+                                             : *detail::candidate<Scalar>(candidates, ticket.spelling);
     shape.scalar = scalar_kind_of<Scalar>;
     shape.backend = B;
     NativeFacts facts;
     if (coverage::dynamic_enabled()) facts = native_facts(candidates, [&](const Choice& k) { return can_run(k, d); });
     TraceScope trace(op.name(), c, shape, facts, trace_fields);
-    // A pin promises repeatable results, so nothing races below a pinned call.
-    const race::Quiet quiet(race::mode() == race::Mode::race && detail::pinned(op.name()));
     if (!ticket.timed()) return launch(c);
     q.wait();
     ticket.start();
@@ -667,7 +687,7 @@ std::size_t workspace_of(const OpSpec& op, const Queue& q, const Key& key, const
             std::size_t most = need(pick<B, Scalar>(op, d, key, candidates, can_run));
             const std::size_t cap = std::max(most, static_cast<std::size_t>(std::max<std::int64_t>(0, d.scratch_budget)));
             const auto arms = race::arms(*rules, detail::race_device(q, d), dtype_name<Scalar>(), key,
-                                         detail::runnable_spelling(candidates, ok));
+                                         detail::runnable_spelling<Scalar>(candidates, ok));
             for (const std::string& a : arms)
                 if (const std::size_t bytes = need(*parse<Choice>(a)); bytes <= cap) most = std::max(most, bytes);
             return most;

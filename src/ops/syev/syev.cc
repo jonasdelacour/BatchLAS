@@ -148,20 +148,24 @@ Event syev(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::syev::key_of<Scalar>(A, jobtype);
+    std::optional<std::pair<ops::syev::SyevChoice, std::size_t>> sized;  // a race asks before the launch does
+    const auto fits = [&](const ops::syev::SyevChoice& c) {
+        if (!sized || !(sized->first == c))
+            sized.emplace(c, ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo));
+        return workspace.size() >= sized->second;
+    };
     return select::run<Back, Scalar>(
         ops::syev::spec, ctx, key, ops::syev::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::syev::can_run<Back, Scalar>(c, d, A); }, shape, key,
         [&](const auto& c) {
-            if (workspace.size() < ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo))
+            if (!fits(c))
                 throw batchlas::workspace_error("syev: insufficient workspace for chosen provider");
             // Blocked and TwoStage require an in-order queue.
             return select::on_in_order_queue(ctx, [&](Queue& q) {
                 return ops::syev::launch<Back, Scalar>(q, c, A, eigenvalues, jobtype, uplo, workspace, info);
             });
         },
-        [&](const auto& c) {
-            return workspace.size() >= ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo);
-        });
+        fits);
 }
 
 template <Backend Back, typename Scalar>

@@ -45,6 +45,7 @@ struct Rule {
 struct RuleSet {
     std::string_view op;
     std::string_view weights;     ///< the log keys as "<field>:<weight>", as in a table's `# keys:`
+    std::size_t arms;             ///< kernels per race
     std::span<const Rule> rules;  ///< first match first
 };
 
@@ -57,8 +58,13 @@ BATCHLAS_API bool holds(std::string_view when, std::string_view dtype, const Key
 /// Every spelling of the matching rules, first match first, without repeats.
 BATCHLAS_API std::vector<std::string> ranked(const RuleSet& set, std::string_view dtype, const Key& key);
 
-inline constexpr std::size_t kArms = 4;
+/// ranked() of a rules_of() set, memoized by op, dtype and key: rules mode asks on every call.
+BATCHLAS_API std::shared_ptr<const std::vector<std::string>> shipped_order(const RuleSet& set, std::string_view dtype,
+                                                                           const Key& key);
+
 inline constexpr int kTimedRuns = 2;        ///< per arm, after one untimed run
+inline constexpr int kShortRuns = 5;        ///< the same where the leader takes under kShort seconds
+inline constexpr double kShort = 2e-4;
 inline constexpr double kGrossLoser = 1.5;  ///< an arm this far behind the leader leaves
 inline constexpr double kTie = 1.03;        ///< ties keep the arms' order
 inline constexpr double kReach = 3.0;       ///< weighted log2 distance to a settled neighbour
@@ -69,7 +75,7 @@ class BATCHLAS_API Ticket {
 public:
     Ticket() = default;
     Ticket(Ticket&&) noexcept;
-    Ticket& operator=(Ticket&&) = delete;
+    Ticket& operator=(Ticket&&) noexcept;  ///< onto a ticket that was never started
     ~Ticket();
     bool timed() const { return entry_ != nullptr; }
     void start();
@@ -88,7 +94,7 @@ private:
 };
 
 /// The arm for one call. A key's first call fixes its arms: the winners of up to two settled
-/// neighbours, then ranked(), restricted to @p runnable, at most kArms.
+/// neighbours, then ranked(), restricted to @p runnable, at most `arms`.
 BATCHLAS_API Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
                           const std::function<bool(const std::string&)>& runnable);
 
