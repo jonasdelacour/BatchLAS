@@ -1212,7 +1212,7 @@ TYPED_TEST(ShortCalls, EmptyProblemsAreNoOps) {
     run("getrs", false, [&](auto) { (void)getrs(q, A, B, piv.to_span()); });
     run("getri", false, [&](auto) { (void)getri(q, A, F, piv.to_span()); });
     run("gesv", true, [&](auto i) { (void)gesv(q, A, B, piv.to_span(), {.info = i}); });
-    run("inv", false, [&](auto) { (void)inv(q, A, F); });
+    run("inv", true, [&](auto i) { (void)inv(q, A, F, i); });
     run("sytrf", true, [&](auto i) { (void)sytrf(q, A, piv.to_span(), {.info = i}); });
     run("sytrs", false, [&](auto) { (void)sytrs(q, A, B, piv.to_span()); });
     run("sysv", true, [&](auto i) { (void)sysv(q, A, B, piv.to_span(), {.info = i}); });

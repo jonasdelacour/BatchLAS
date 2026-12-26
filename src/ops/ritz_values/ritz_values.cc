@@ -45,7 +45,7 @@ Event ritz_values(Queue& ctx,
     assert(ritz_vals.batch_size() == batch_size && "ritz_vals must have same batch size as A");
 
     // Allocate workspace for A*V computation
-    auto AV_mem = pool.allocate<Scalar>(ctx, n * k * batch_size);
+    auto AV_mem = pool.allocate<Scalar>(ctx, static_cast<std::size_t>(batch_size) * n * k);
     auto AV = MatrixView<Scalar, MatrixFormat::Dense>(AV_mem.data(), n, k, n, n * k, batch_size, pool.allocate<Scalar*>(ctx, batch_size).data())
                   .with_batch_mask(mask);
 
@@ -105,7 +105,7 @@ size_t ritz_values_buffer_size(Queue& ctx,
     // The run path's allocation sequence, measured: the spmm bytes go through allocate<std::byte>,
     // which rounds, so a hand sum of raw sizes is short.
     return workspace_bytes([&](BumpAllocator& pool) {
-        auto av = pool.allocate<Scalar>(ctx, n * k * batch_size);
+        auto av = pool.allocate<Scalar>(ctx, static_cast<std::size_t>(batch_size) * n * k);
         (void)pool.allocate<Scalar*>(ctx, batch_size);
         if constexpr (MFormat != MatrixFormat::Dense) {
             auto AV = MatrixView<Scalar, MatrixFormat::Dense>(av.data(), n, k, n, n * k, batch_size, nullptr).with_batch_mask(mask);

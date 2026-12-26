@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include <gtest/gtest.h>
+#include <complex>
+#include <cstdint>
 #include <batchlas/blas/linalg.hh>
 #include <batchlas/util/sycl-device-queue.hh>
 #include <batchlas/util/sycl-vector.hh>
@@ -26,3 +28,47 @@ TEST(InverseTest, InverseIdentityCheck) {
                   MV::solve_residual(ctx, A0, Ainverse, MV(nullptr, 0, 0, 1), A0.all_items()));
 }
 #endif // BATCHLAS_HAS_GPU_BACKEND
+
+template <typename T>
+class InverseInfo : public ::testing::Test {};
+using InfoScalars = ::testing::Types<float, std::complex<float>>;
+TYPED_TEST_SUITE(InverseInfo, InfoScalars);
+
+// Item 1 has a zero third column, so U_33 is exactly zero; items 0 and 2 are 2 I.
+TYPED_TEST(InverseInfo, SingularItemIsReportedAndOthersInvert) {
+    using T = TypeParam;
+    Queue ctx(Device::default_device());
+    const int n = 6, batch = 3;
+    Matrix<T, MatrixFormat::Dense> A(n, n, batch), Ainv(n, n, batch);
+    for (int b = 0; b < batch; ++b)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) A(i, j, b) = i == j && !(b == 1 && j == 2) ? T(2) : T(0);
+    UnifiedVector<std::byte> ws(inv_buffer_size(ctx, A));
+    UnifiedVector<int32_t> info(batch, -77);
+    inv(ctx, A, Ainv, ws.to_span(), info.to_span()).wait();
+    EXPECT_EQ(info[0], 0);
+    EXPECT_EQ(info[1], 3);
+    EXPECT_EQ(info[2], 0);
+    for (int b : {0, 2})
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) EXPECT_EQ(Ainv(i, j, b), i == j ? T(0.5) : T(0)) << b << " " << i << " " << j;
+    EXPECT_THROW((void)inv(ctx, A, Ainv, ws.to_span(), info.to_span().subspan(0, 2)), batchlas::invalid_argument);
+
+    // The short call reports the same statuses.
+    UnifiedVector<int32_t> leased(batch, -77);
+    inv(ctx, A, Ainv, leased.to_span()).wait();
+    for (int b = 0; b < batch; ++b) EXPECT_EQ(leased[b], info[b]) << b;
+}
+
+// Sizes only, on null views: n * batch passes 2^31 pivots. Every term is linear in the batch, so an
+// overflow shows against a multiple of the size at a small one. `fixed` covers the padding that does not
+// grow with the batch (93 KB on Metal, counted 64 times); an overflow is short by gigabytes.
+TEST(InverseTest, BufferSizeAtLargeBatch) {
+    Queue ctx(Device::default_device());
+    const int n = 64;
+    constexpr std::size_t fixed = 8 << 20;
+    auto bytes = [&](int batch) {
+        return inv_buffer_size(ctx, MatrixView<float, MatrixFormat::Dense>(nullptr, n, n, n, n * n, batch));
+    };
+    EXPECT_GE(bytes(1 << 26) + fixed, 64 * bytes(1 << 20));
+}

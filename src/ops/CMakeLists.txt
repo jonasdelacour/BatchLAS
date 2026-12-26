@@ -140,6 +140,9 @@ set(EXTENSIONS_FACTORIZATION_SOURCES
     potri/kernels/potri_native.cc
     potri/kernels/potri_cta.cc
     lascl/lascl.cc
+    # gtsv, pttrf, pttrs: one kernel each, self-contained.
+    gtsv/gtsv.cc
+    pttrf/pttrf.cc
     # Bunch-Kaufman LDL^T (sytrf, sytrs, sysv's fused tier): its own device code, no shared symbol
     # outside this pair.
     sytrf/kernels/sytrf_kernels.cc

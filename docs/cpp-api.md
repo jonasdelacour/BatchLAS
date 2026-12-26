@@ -301,7 +301,7 @@ The structs are in @ref api_options. Defaults: `alpha = 1`, `beta = 0`, `side = 
   `potrf`, `getrs`, `syev`, `ormqr`, `gesvd` and `ortho` also take your own workspace after the
   options; the others take it in their positional spelling.
 - **No options:** `getrf`, `getri`, `geqrf`, `orgqr` and `inv` lease their workspace
-  (`getrf(ctx, A, pivots)`).
+  (`getrf(ctx, A, pivots)`); `gtsv`, `pttrf` and `pttrs` need none.
 - **Positional with a workspace span:** the building blocks of the eigen and SVD solvers (`steqr`,
   `stedc`, `bdsqr`, ...); lease the span yourself ([Workspaces](#workspaces-come-from-the-queues-arena)).
 - **Explicit `f<Backend, T>(...)` only:** entry points whose template arguments cannot be deduced,
@@ -402,10 +402,10 @@ try {
 
 ### Per-item status
 
-`potrf`, `getrf`, `getri`, `gesv`, `posv`, `potri`, `sytrf`, `sysv`, `sygvd` and the eigen/SVD
-routines take an optional `Span<int32_t> info`, one entry per batch item, LAPACK convention (`0`
-good). It is the `info` field of the option struct, and a trailing parameter of `getrf`, `getri` and
-the positional spellings. Empty (the default)
+`potrf`, `getrf`, `getri`, `inv`, `gesv`, `posv`, `potri`, `sytrf`, `sysv`, `gtsv`, `pttrf`, `sygvd`
+and the eigen/SVD routines take an optional `Span<int32_t> info`, one entry per batch item, LAPACK
+convention (`0` good). It is the `info` field of the option struct, and a trailing parameter of the
+calls without one and of the positional spellings. Empty (the default)
 costs nothing; a non-empty span shorter than the batch throws. `info` flags only an exactly
 singular (or not positive-definite) item: a near-singular one reports `0`, so check the residual
 when inputs are not known to be well-conditioned.
