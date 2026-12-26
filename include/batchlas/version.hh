@@ -14,6 +14,6 @@
 /// @brief Minor version. A change adds API without breaking any.
 #define BATCHLAS_VERSION_MINOR 0
 /// @brief Patch version. A change fixes behaviour without changing the API.
-#define BATCHLAS_VERSION_PATCH 0
+#define BATCHLAS_VERSION_PATCH 1
 /// @brief `"MAJOR.MINOR.PATCH"`, the same string as the CMake package and `batchlas.__version__`.
-#define BATCHLAS_VERSION_STRING "2.0.0"
+#define BATCHLAS_VERSION_STRING "2.0.1"
