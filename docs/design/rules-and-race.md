@@ -1,6 +1,6 @@
 # Rules and race: selection without tuned tables {#design_rules_and_race}
 
-> **Status:** off by default · every op with a tuned table. gemm, trsm and syev are timed on an RTX 4090 and an M5 Max; the other 26 ops are not timed yet.
+> **Status:** off by default · every op with a tuned table. gemm, trsm and syev are timed on an RTX 4090 and an M5 Max; the other 26 ops on the M5 Max only.
 
 The tuned tables (@ref design_tuning_data) hold only on the device that produced them, and a new
 device needs a tuning run. This alternative uses a short rule list per op, compiled into the
@@ -149,6 +149,17 @@ with more than 5000 timed rows are scored on shapes the fit did not use, smaller
 | trmm | 7.4% | 6.2% |  |
 
 The lists were picked among a few fits by these same scores, so expect a new device to do worse.
+
+The other 26 ops on the same M5 Max (commit 85d71491, 20 random shapes per op, dtype and seed, seeds 3 and
+4, 1920 shapes in all): `tables` is 10.3% behind the fastest kernel, `rules` 10.4% and `race` 2.7%.
+
+- 24 shapes (1.3%) are over 1.5x with `race`. In a rerun of 22 of them only three were again: gesvd
+  m=9 n=1, posv n=94 r=2 and potrf n=15 r=1, all float.
+- `race` beats `tables` by more than 3 points in 15 ops, most in symm (33.0% to 2.4%), hemm (30.9% to
+  1.4%) and trmm (28.0% to 1.5%), and is never more than 3 points worse. 11 ops average over 3%.
+- An op built from other ops races slowly, because its children settle first. potri at n = 71 to 94 had
+  not settled after 200 calls, and one sygvd shape lost 12 s over 66 calls that take 4 ms once settled,
+  part of it probably Metal compiling kernels.
 
 ## Rules and race: the gate {#rules-and-race-the-gate}
 

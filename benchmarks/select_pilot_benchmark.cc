@@ -72,7 +72,7 @@ constexpr Backend kBackend = Backend::NETLIB;
 #endif
 
 constexpr int kRounds = 8;
-constexpr int kMaxRaceCalls = 200;
+constexpr int kMaxRaceCalls = 1000;
 double g_max_bytes = 512.0 * 1024 * 1024;  // of operands per shape
 constexpr double kDropArm = 4.0;  // an arm this far behind after a round is not timed again
 
