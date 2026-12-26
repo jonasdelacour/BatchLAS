@@ -154,21 +154,22 @@ with more than 5000 timed rows are scored on shapes the fit did not use, smaller
 
 The lists were picked among a few fits by these same scores, so expect a new device to do worse.
 
-The other 26 ops on the same M5 Max (commit 85d71491, 20 random shapes per op, dtype and seed, seeds 3 and
-4, 1920 shapes in all): `tables` is 10.3% behind the fastest kernel, `rules` 10.4% and `race` 2.7%.
+The other 26 ops on the same M5 Max (commit b6b08c8a, 20 random shapes per op, dtype and seed, seeds 3 and
+4, 1920 shapes in all): `tables` is 10.6% behind the fastest kernel, `rules` 10.5% and `race` 1.8%.
 
-- 24 shapes (1.3%) are over 1.5x with `race`. In a rerun of 22 of them only three were again: gesvd
-  m=9 n=1, posv n=94 r=2 and potrf n=15 r=1, all float.
-- `race` beats `tables` by more than 3 points in 15 ops, most in symm (33.0% to 2.4%), hemm (30.9% to
-  1.4%) and trmm (28.0% to 1.5%), and is never more than 3 points worse. 11 ops average over 3%.
-- An op built from other ops races slowly, because its children settle first: one sygvd shape lost 12 s
-  over 66 calls that take 4 ms once settled, part of it probably Metal compiling kernels.
-- potri at n = 71 to 94 ran to the benchmark's cap. Its plain and transposed trmm calls shared one race,
-  which could settle while a gemm race inside the losing arm was still open. They race apart since, and
-  the benchmark no longer waits for a race that no call runs; the timings above predate both.
-  With the fix potri settled within 64 calls (four runs of 40 shapes).
-- The posv shape was potrf's race dropping its fastest kernel after one timed run on a GPU still slow
-  from idling, in 2 of 6 processes. Two timed runs are needed since, which is not timed yet.
+- 8 shapes (0.4%) are over 1.5x with `race` and 73 over 1.1x. A rerun put none of the 8 over 1.5x again, but
+  two others, both potrf.
+- 2 ops average over 3%: getrs (4.0%) and potrf (3.9%).
+- A race takes 19 calls in the median and 165 at worst. The loss is 27 settled calls in the median and
+  11309 at worst, in a run that began with few compiled kernels, so much of it is Metal compiling.
+- An op built from other ops races slowly, because its children settle first.
+
+Two defects made an earlier run (commit 85d71491) worse, at 2.7% and 24 shapes over 1.5x:
+
+- The plain and the transposed trmm inside potri shared one race. It could settle while a gemm race inside
+  the losing arm was still open, for good.
+- An arm was dropped after a single timed run. potrf's fastest kernel, timed once on a GPU still slow from
+  idling, lost its place in 2 of 6 processes.
 
 ## Rules and race: the gate {#rules-and-race-the-gate}
 
