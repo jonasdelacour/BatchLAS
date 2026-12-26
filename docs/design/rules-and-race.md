@@ -1,6 +1,6 @@
 # Rules and race: selection without tuned tables {#design_rules_and_race}
 
-> **Status:** pilot · gemm, trsm and syev, off by default. Not yet timed on a GPU.
+> **Status:** pilot · gemm, trsm and syev, off by default. Timed on an RTX 4090 only.
 
 The tuned tables (@ref design_tuning_data) hold only on the device that produced them, and a new
 device needs a tuning run. This pilot replaces them with a short rule list per op, compiled into the
@@ -73,18 +73,27 @@ sample of the sm_120 shapes, and scored on others (average slowdown against the 
 The replay uses medians, so it has no timing noise. These rows are for four arms. With eight arms
 gemm settles 1.6% off on sm_120 and 0.1% on the M5 Max, scored on shapes that include fitted ones.
 
-On an RTX 4090, which no fit used, the first version (four arms, commit 4d038c4e) averaged over 40
-random shapes and two seeds, float then cfloat:
+On an RTX 4090, which no fit used (commit 46c131cc, 80 random shapes each in float and cfloat, seeds 3
+and 4, not looked at before):
 
-| Op | `tables` | `rules` | `race`, settled |
-| --- | --- | --- | --- |
-| gemm | 38-50%, 15-18% | 34-36%, 25-26% | 16-17%, 10-11% |
-| trsm | 26-35%, 14-15% | 24-34%, 23-25% | 10-13%, 7-11% |
-| syev | 10-13%, 16-17% | 13-14%, 13% | 4-5%, 3% |
+| Op | `tables` | `rules` | `race`, settled | `race` over 1.1x |
+| --- | --- | --- | --- | --- |
+| gemm | 36.3% | 20.0% | 3.7% | 19 of 160 |
+| trsm | 21.9% | 15.3% | 0.8% | 1 of 160 |
+| syev | 12.7% | 5.3% | 1.0% | 5 of 160 |
 
-Most of the loss in `race` was on calls under 0.1 ms, where choosing a kernel cost microseconds. A
-microbenchmark on a CPU queue now puts a whole selection at 0.4 us in `race`, 0.6 us in `rules` and
-1.3 us in `tables`; the GPU timings have not been repeated since.
+Over all three ops `race` is 1.8% behind and `tables` 23.3%, and no `race` shape is over 1.5x. Repeating
+a seed moved the `race` averages by up to 1.2 points.
+
+A race is not free. "Lost" is the time it wasted, in calls of the fastest kernel:
+
+| Op | Calls per race, median / worst | Lost calls, median / worst |
+| --- | --- | --- |
+| gemm | 22 / 44 | 12 / 57 |
+| trsm | 20 / 55 | 9 / 199 |
+| syev | 42 / 96 | 26 / 87 |
+
+So a new shape has to be called tens of times (syev: a few hundred) before `race` beats `tables`.
 
 ## Rules and race: the gate {#rules-and-race-the-gate}
 
