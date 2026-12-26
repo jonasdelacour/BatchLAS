@@ -256,16 +256,29 @@ protected:
             {.m = n, .n = n, .k = n, .batch = 64}, {}, [&](const Choice& c) {
                 ran = sel::to_string(c);
                 work(ran == "vendor" ? .5 : 2.0);
+                if (inner_ > 0) nested(inner_);
                 return q_.create_event_after_external_work();
-            });
+            },
+            [&](const Choice& c) { return need(c, 100) <= space_; });
         return ran;
     }
-    std::size_t size(int n) {
+    // A gemm inside the launch above; every candidate counts as runnable.
+    void nested(int n) {
+        const sel::Key key{{"ta", "N"}, {"tb", "N"}, {"layout", "packed"}, {"m", n}, {"n", n}, {"k", n}, {"batch", 64}};
+        (void)sel::run<B, float>(
+            batchlas::ops::gemm::spec, q_, key, batchlas::ops::gemm::candidates<float>(),
+            [](const auto&, const sel::Device&) { return true; }, {.m = n, .n = n, .k = n, .batch = 64}, {},
+            [&](const auto&) { return q_.create_event_after_external_work(); });
+    }
+    static std::size_t need(const Choice& c, std::size_t vendor) { return sel::to_string(c) == "vendor" ? vendor : 7; }
+    std::size_t size(int n, std::size_t vendor = 100) {
         return sel::workspace_of<B, float>(
             batchlas::ops::syev::spec, q_, syev_key(n, 64), batchlas::ops::syev::candidates<float>(), can_run,
-            [](const Choice& c) -> std::size_t { return sel::to_string(c) == "vendor" ? 100 : 7; });
+            [&](const Choice& c) { return need(c, vendor); });
     }
     batchlas::Queue q_{"cpu"};
+    std::size_t space_ = 100;
+    int inner_ = 0;
 };
 
 TEST_F(RaceRunTest, RunSettlesAndAPinWins) {
@@ -283,6 +296,34 @@ TEST_F(RaceRunTest, ASizeTakenAtAnyMomentCoversEveryArm) {
     ScopedEnvVar rules("BATCHLAS_SELECT", "rules");
     EXPECT_EQ(size(100), 7u);
     EXPECT_EQ(run(100), "blocked");
+}
+
+TEST_F(RaceRunTest, AnArmAboveTheScratchBudgetIsNotSizedFor) {
+    const auto budget = static_cast<std::size_t>(sel::describe(q_.device(), B, false).scratch_budget);
+    ASSERT_GT(budget, 100u);
+    EXPECT_EQ(size(100, budget), budget);
+    EXPECT_EQ(size(101, budget + 1), 7u);
+}
+
+TEST_F(RaceRunTest, AnArmThatDoesNotFitTheWorkspaceNeverRuns) {
+    space_ = 7;
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(run(100), "blocked");
+    space_ = 100;
+    EXPECT_EQ(run(101), "blocked");
+    EXPECT_EQ(run(101), "vendor") << "with room, the second call runs the second arm";
+}
+
+TEST_F(RaceRunTest, NothingRacesInsideAPinnedCall) {
+    inner_ = 50;
+    {
+        sel::ScopedPin<batchlas::ops::trsm::TrsmChoice> other("trsm", std::string_view("blocked"));
+        run(100);
+        EXPECT_EQ(race::open_races(), 2u) << "a pin on another op changes nothing here";
+    }
+    race::reset();
+    ScopedEnvVar pin("BATCHLAS_SYEV_ROUTE", "blocked");
+    for (int i = 0; i < 4; ++i) run(100);
+    EXPECT_EQ(race::open_races(), 0u);
 }
 
 }  // namespace

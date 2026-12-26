@@ -33,7 +33,9 @@ the cost is that some early calls run a slower kernel.
   child inside it is still racing, so children settle first.
 - **Threads.** One thread times at a time. The others run the leader so far, untimed.
 - **Workspace.** `<op>_buffer_size` returns the most any arm of the shape needs
-  (`select::workspace_of`), so a buffer sized before, during or after a race serves every call.
+  (`select::workspace_of`), so a buffer sized before, during or after a race serves every call. An
+  arm that needs more than both the rules' pick and the device's scratch budget is not counted, and
+  an arm that does not fit the caller's workspace does not run.
 
 A shape called once runs the leading rule, or a settled neighbour's winner, at no extra cost.
 
@@ -48,8 +50,11 @@ After changing a kernel without changing the version, delete the file.
 ## Rules and race: reproducibility {#rules-and-race-reproducibility}
 
 Kernels round differently, so results can change in the last bits while a shape is racing, and
-between two machines whose races ended differently. For bitwise-repeatable runs use `tables` or
-`rules`, pin the route, or start every run from one finished cache file.
+between two machines whose races ended differently. Within one syev call, equal matrices can differ
+too: a large batch is solved in chunks, and the gemm and trsm calls of each chunk may still be racing.
+
+For bitwise-repeatable runs use `tables` or `rules`, pin the route, or start every run from one
+finished cache file. Nothing races inside a pinned call.
 
 ## Rules and race: evidence so far {#rules-and-race-evidence}
 

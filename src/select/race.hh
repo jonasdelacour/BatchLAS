@@ -96,6 +96,18 @@ BATCHLAS_API Ticket enter(const RuleSet& set, std::string_view device, std::stri
 BATCHLAS_API std::vector<std::string> arms(const RuleSet& set, std::string_view device, std::string_view dtype,
                                            const Key& key, const std::function<bool(const std::string&)>& runnable);
 
+/// While one made with @p on is alive, no op called on this thread races: each takes its rules.
+class BATCHLAS_API Quiet {
+public:
+    explicit Quiet(bool on);
+    ~Quiet();
+    Quiet(const Quiet&) = delete;
+    static bool on();
+
+private:
+    bool on_;
+};
+
 BATCHLAS_API std::size_t open_races();  ///< begun in this process and not settled
 
 BATCHLAS_API void reset();  ///< forgets every race; the cache file is read again on next use

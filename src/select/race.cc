@@ -54,6 +54,7 @@ State& state() {
 
 // One flag per timed call open on this thread: a nested call still racing spoils its parents' time.
 thread_local std::vector<char> t_spoiled;
+thread_local int t_quiet = 0;
 
 std::vector<std::string> words(std::string_view s) {
     std::istringstream in{std::string(s)};
@@ -311,6 +312,10 @@ Ticket::~Ticket() {
     t_spoiled.pop_back();
     --s.depth;
 }
+
+Quiet::Quiet(bool on) : on_(on) { t_quiet += on; }
+Quiet::~Quiet() { t_quiet -= on_; }
+bool Quiet::on() { return t_quiet > 0; }
 
 std::size_t open_races() {
     State& s = state();

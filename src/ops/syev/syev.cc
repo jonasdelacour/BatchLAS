@@ -158,6 +158,9 @@ Event syev(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
             return select::on_in_order_queue(ctx, [&](Queue& q) {
                 return ops::syev::launch<Back, Scalar>(q, c, A, eigenvalues, jobtype, uplo, workspace, info);
             });
+        },
+        [&](const auto& c) {
+            return workspace.size() >= ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo);
         });
 }
 
