@@ -180,7 +180,7 @@ Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mas
         });
         return q.get_event();
     }
-    const int rows = tile_rows(q, sizeof(Real) + 2 * sizeof(D));
+    const int rows = tile_rows(q, body.s.n, sizeof(Real) + 2 * sizeof(D));
     const std::size_t cells = static_cast<std::size_t>(rows) * kTileLanes;
     q->submit([&](sycl::handler& h) {
         sycl::local_accessor<Real, 1> ds(sycl::range<1>(cells), h);

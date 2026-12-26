@@ -174,7 +174,7 @@ void launch_packed(Queue& q, const System<Dev<Scalar>>& s, int batch, const std:
     using D = Dev<Scalar>;
     const bool masked = mask != nullptr;
     const std::size_t windows = s.nrhs > 1 ? 5 : 4;
-    const int rows = tile_rows(q, windows * sizeof(D));
+    const int rows = tile_rows(q, s.n, windows * sizeof(D));
     const std::size_t cells = static_cast<std::size_t>(rows) * kTileLanes;
     q->submit([&](sycl::handler& h) {
         sycl::local_accessor<D, 1> slm(sycl::range<1>(windows * cells), h);

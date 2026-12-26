@@ -52,12 +52,12 @@ Operand<Dev<Scalar>> operand(const MatrixView<Scalar, MatrixFormat::Dense>& v) {
     return {reinterpret_cast<Dev<Scalar>*>(v.data_ptr()), 1, v.stride(), v.ld()};
 }
 
-/// Rows per pass of a tile: the largest power of two whose tiles take at most half of local memory.
-/// Correct for any multiple of the chunk up to kMaxTileRows.
-inline int tile_rows(const Queue& q, std::size_t bytes_per_row) {
+/// Rows per pass of a tile: the largest power of two whose tiles take at most half of local memory,
+/// and no more than hold n rows. Correct for any multiple of the chunk up to kMaxTileRows.
+inline int tile_rows(const Queue& q, int n, std::size_t bytes_per_row) {
     const std::size_t budget = q.device().get_property(DeviceProperty::LOCAL_MEM_SIZE) / 2;
     int rows = kMaxTileRows;
-    while (rows > 8 && static_cast<std::size_t>(rows) * bytes_per_row * kTileLanes > budget) rows /= 2;
+    while (rows > 8 && (rows / 2 >= n || static_cast<std::size_t>(rows) * bytes_per_row * kTileLanes > budget)) rows /= 2;
     return rows;
 }
 
@@ -75,7 +75,6 @@ struct Items {
 
     Items(const sycl::nd_item<1>& it, int batch, const std::uint8_t* mask, bool masked)
         : first(static_cast<std::ptrdiff_t>(it.get_group(0)) * kTileLanes), batch(batch), mask(mask), masked(masked) {}
-    std::ptrdiff_t clamped(int m) const { return first + m < batch ? first + m : batch - 1; }
     bool live(int m) const { return first + m < batch && (!masked || mask[first + m] != 0); }
 };
 
@@ -111,7 +110,7 @@ struct Registers {
     }
     template <typename... C>
     BATCHLAS_DEVICE_INLINE void store(const C&... c) const {
-        (unrolled(Rows{}, [&](int r) __attribute__((always_inline)) { if (r < c.rows) c.a(c.row0 + r, item, c.c) = c.w[r]; }), ...);
+        (store_one(c), ...);
     }
     template <typename F>
     BATCHLAS_DEVICE_INLINE void down(int cnt, F&& f) const {
@@ -127,7 +126,19 @@ private:
     template <typename W, typename D>
     BATCHLAS_DEVICE_INLINE void load_one(const Copy<W, D>& c) const {
         if (c.rows <= 0) return;
-        unrolled(Rows{}, [&](int r) __attribute__((always_inline)) { c.w[r] = c.a(c.row0 + sycl::min(r, c.rows - 1), item, c.c); });
+        const D* p = &c.a(c.row0, item, c.c);
+        unrolled(Rows{}, [&](int r) __attribute__((always_inline)) {
+            c.w[r] = *p;
+            p += r + 1 < c.rows ? c.a.inc : 0;
+        });
+    }
+    template <typename W, typename D>
+    BATCHLAS_DEVICE_INLINE void store_one(const Copy<W, D>& c) const {
+        D* p = &c.a(c.row0, item, c.c);
+        unrolled(Rows{}, [&](int r) __attribute__((always_inline)) {
+            if (r < c.rows) *p = c.w[r];
+            p += c.a.inc;
+        });
     }
 };
 
@@ -137,8 +148,7 @@ template <typename D>
 struct Tile {
     D* p;
     int lane, skew;
-    D& at(int r, int m) const { return p[r * kTileLanes + ((m + r * skew) & (kTileLanes - 1))]; }
-    D& operator[](int r) const { return at(r, lane); }
+    D& operator[](int r) const { return p[r * kTileLanes + ((lane + r * skew) & (kTileLanes - 1))]; }
 };
 
 /// The policy over Tile windows. A cell is always copied by the same lane, so a store may be followed
@@ -157,11 +167,11 @@ struct TileGroup {
 
     template <typename... C>
     BATCHLAS_DEVICE_INLINE void load(const C&... c) const {
-        for (int k = 0; k < rows; k += U) load_chunk(k, c...);
+        load_all(cursor(c)...);
     }
     template <typename... C>
     BATCHLAS_DEVICE_INLINE void store(const C&... c) const {
-        for (int k = 0; k < rows; k += U) store_chunk(k, c...);
+        store_all(cursor(c)...);
     }
     template <typename F>
     BATCHLAS_DEVICE_INLINE void down(int cnt, F&& f) const {
@@ -175,35 +185,59 @@ struct TileGroup {
 private:
     using Steps = std::make_integer_sequence<int, U>;
 
-    /// f(j, r, m): the cell of the calling lane's copy step k + j. Down the rows of an operand with
-    /// inc 1, neighbouring lanes on neighbouring rows; across the items of any other (stride 1).
-    template <typename W, typename D, typename F>
-    BATCHLAS_DEVICE_INLINE void cells(const Copy<W, D>& c, int k, F&& f) const {
-        const bool packed = c.a.inc == 1;
-        const int r0 = packed ? lane() & (rows - 1) : 0, dr = packed ? 0 : 1;
-        const int m0 = packed ? lane() / rows : lane(), dm = packed ? kTileLanes / rows : 0;
-        unrolled(Steps{}, [&](int j) __attribute__((always_inline)) {
-            f(j, r0 + (k + j) * dr, m0 + (k + j) * dm);
-        });
+    /// The cells one lane copies, one per step k: p walks global memory, the window slot is
+    /// k * dw + (a + k * da) % 32, and the cell exists while x + k * dx < end. A lone warp waits out
+    /// every dependent instruction, so all other index arithmetic is done here, once per copy.
+    template <typename D>
+    struct Cursor {
+        D *p, *w;
+        std::ptrdiff_t step;
+        int dw, a, da, x, dx, end;
+        bool packed;
+        D& slot(int k) const { return w[k * dw + ((a + k * da) & (kTileLanes - 1))]; }
+        bool exists(int k) const { return x + k * dx < end; }
+    };
+
+    /// Down the rows of an operand with inc 1, neighbouring lanes on neighbouring rows; across the
+    /// items of any other (stride 1), each lane down its own item.
+    template <typename D>
+    BATCHLAS_DEVICE_INLINE Cursor<D> cursor(const Copy<Tile<D>, D>& c) const {
+        const int l = lane(), skew = kTileLanes / rows;
+        const int here = static_cast<int>(sycl::min(items.batch - items.first, std::ptrdiff_t(kTileLanes)));
+        if (c.a.inc != 1)
+            return {&c.a(c.row0, items.first + l, c.c), c.w.p, c.a.inc, kTileLanes, l, skew, 0, 1, l < here ? c.rows : 0, false};
+        const int r = l & (rows - 1), m = l / rows;
+        return {&c.a(c.row0 + r, items.first + m, c.c), c.w.p + r * kTileLanes, skew * c.a.stride, 0, m + r * skew, skew,
+                m, skew, r < c.rows ? here : 0, true};
+    }
+
+    template <typename... D>
+    BATCHLAS_DEVICE_INLINE void load_all(Cursor<D>... c) const {
+        for (int k = 0; k < rows; k += U) load_chunk(k, c...);
+    }
+    template <typename... D>
+    BATCHLAS_DEVICE_INLINE void store_all(Cursor<D>... c) const {
+        for (int k = 0; k < rows; k += U) (store_chunk(k, c), ...);
     }
     void load_chunk(int) const {}
-    // Every operand's reads are issued before the first local store waits for one of them. Rows and
-    // items past the last repeat it, so no branch separates them.
-    template <typename W, typename D, typename... C>
-    BATCHLAS_DEVICE_INLINE void load_chunk(int k, const Copy<W, D>& c, const C&... more) const {
-        D v[U];
-        const bool some = c.rows > 0;
-        if (some) cells(c, k, [&](int j, int r, int m) __attribute__((always_inline)) {
-            v[j] = c.a(c.row0 + sycl::min(r, c.rows - 1), items.clamped(m), c.c);
+    // Every operand's reads are issued before the first local store waits for one of them.
+    template <typename D, typename... More>
+    BATCHLAS_DEVICE_INLINE void load_chunk(int k, Cursor<D>& c, More&... more) const {
+        D v[U]{};
+        unrolled(Steps{}, [&](int j) __attribute__((always_inline)) {
+            if (c.exists(k + j)) v[j] = *c.p;
+            c.p += c.step;
         });
         load_chunk(k, more...);
-        if (some) cells(c, k, [&](int j, int r, int m) __attribute__((always_inline)) { c.w.at(r, m) = v[j]; });
+        unrolled(Steps{}, [&](int j) __attribute__((always_inline)) { c.slot(k + j) = v[j]; });
     }
-    template <typename... C>
-    BATCHLAS_DEVICE_INLINE void store_chunk(int k, const C&... c) const {
-        (cells(c, k, [&](int, int r, int m) __attribute__((always_inline)) {
-             if (r < c.rows && items.live(m)) c.a(c.row0 + r, items.first + m, c.c) = c.w.at(r, m);
-         }), ...);
+    template <typename D>
+    BATCHLAS_DEVICE_INLINE void store_chunk(int k, Cursor<D>& c) const {
+        unrolled(Steps{}, [&](int j) __attribute__((always_inline)) {
+            const int m = c.packed ? c.x + (k + j) * c.dx : lane();
+            if (c.exists(k + j) && (!items.masked || items.mask[items.first + m])) *c.p = c.slot(k + j);
+            c.p += c.step;
+        });
     }
 };
 

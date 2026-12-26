@@ -58,7 +58,9 @@ right-hand side `gtsv` costs 4 reads and 4 writes per row on the way down, 4 rea
 way up.
 
 - **Rows per tile pass** is the only size chosen at run time: the largest of 32, 16, 8 whose tiles take
-  at most half of the device's local memory. It is a rule, not a table.
+  at most half of the device's local memory, but no more than \f$n\f$ needs. It is a rule, not a table.
+- **Copies compute no addresses per cell.** One work-group per compute unit has no other work to hide
+  instruction latency, so each lane finds its first cell and its strides once per copy, then only adds.
 - **Limit.** One item occupies one lane, so a batch of a few hundred leaves most of a large GPU idle
   however long the systems are. Small batches of long systems need a method that splits the system
   (partitioning with pivoting inside each part); that is not implemented.
