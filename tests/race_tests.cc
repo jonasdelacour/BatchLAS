@@ -222,6 +222,15 @@ TEST_F(RaceTest, AnArmThatStopsRunningLeavesTheRace) {
     EXPECT_EQ(race::open_races(), 0u);
 }
 
+// One key, two kinds of call that share no arm: the race must close, not stay open for good.
+TEST_F(RaceTest, ARaceWithNoArmLeftCloses) {
+    const auto key = syev_key(100, 64);
+    call(key, {{"blocked", 2.0}, {"vendor", .5}});
+    ASSERT_EQ(race::open_races(), 1u);
+    EXPECT_EQ(call(key, {{"jacobi", .5}}), "") << "the caller falls back to the rules";
+    EXPECT_EQ(race::open_races(), 0u);
+}
+
 TEST_F(RaceTest, ANearSettledShapeLeadsAndAFarOneDoesNot) {
     const std::map<std::string, double> cost{{"blocked", 2.0}, {"cta_fused", 2.0}, {"vendor", .5}, {"cta", 2.0}};
     ASSERT_EQ(settle(syev_key(100, 64), cost), "vendor");

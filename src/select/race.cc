@@ -148,6 +148,7 @@ void settle(State& s, const EntryPtr& e) {
     for (const Arm& a : e->arms)
         if (e->winner.empty() && (e->arms.size() == 1 || (a.runs > 1 && a.best_s <= kTie * best)))
             e->winner = a.spelling;
+    if (e->winner.empty()) e->winner = e->arms.front().spelling;  // no arm was ever timed
     s.settled[e->group].push_back(e);
 }
 
@@ -272,7 +273,10 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
                                            : a.runs > 1 && (pick->runs <= 1 || a.best_s < pick->best_s));
         if (!pick || better) pick = &a;
     }
-    if (!pick) return t;
+    if (!pick) {  // calls of one key can differ in what runs: with no arm left for all of them, close the race
+        settle(s, e);
+        return t;
+    }
     t.tag = "race";
     t.spelling = pick->spelling;
     if (timed) {
