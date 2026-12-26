@@ -168,39 +168,39 @@ struct SolveBody {
     }
 };
 
-/// Runs body(io, wd, we, wb, item, live) for every item: on registers when all operands are
-/// interleaved, else through a tile.
-template <typename Packed, typename Interleaved, bool Long, typename Real, typename D, typename F>
-Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mask_span, const F& body) {
-    const std::uint8_t* mask = detail::mask_ptr(mask_span);
+/// Runs body(io, wd, we, wb, item, live) for every item, on registers: all operands interleaved.
+template <typename Kernel, bool Long, typename Real, typename D, typename F>
+void launch_interleaved(Queue& q, int batch, const std::uint8_t* mask, const F& body) {
+    constexpr int R = kWindowRows<D, Long>;
     const bool masked = mask != nullptr;
-    if (interleaved) {
-        q->submit([&](sycl::handler& h) {
-            batchlas::impl::parallel_for<Interleaved>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
-                const Items items(it, batch, mask, masked);
-                const int m = static_cast<int>(it.get_local_id(0));
-                if (!items.live(m)) return;
-                constexpr int R = kWindowRows<D, Long>;
-                const Registers<R, Long> io{items.first + m};
-                Real d[R]{};
-                D e[R]{}, b[R]{};
-                body(io, &d[0], &e[0], &b[0], io.item, true);
-            });
+    q->submit([&](sycl::handler& h) {
+        batchlas::impl::parallel_for<Kernel>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
+            const Items items(it, batch, mask, masked);
+            const int m = static_cast<int>(it.get_local_id(0));
+            if (!items.live(m)) return;
+            const Registers<R, Long> io{items.first + m};
+            Real d[R]{};
+            D e[R]{}, b[R]{};
+            body(io, &d[0], &e[0], &b[0], io.item, true);
         });
-        return q.get_event();
-    }
+    });
+}
+
+/// The same through a tile. Not a template of the backend: two backends would define Kernel twice.
+template <typename Kernel, typename Real, typename D, typename F>
+void launch_packed(Queue& q, int batch, const std::uint8_t* mask, const F& body) {
+    const bool masked = mask != nullptr;
     const int rows = tile_rows(q, body.s.n, sizeof(Real) + 2 * sizeof(D));
     const std::size_t cells = static_cast<std::size_t>(rows) * kTileLanes;
     q->submit([&](sycl::handler& h) {
         sycl::local_accessor<Real, 1> ds(sycl::range<1>(cells), h);
         sycl::local_accessor<D, 1> xs(sycl::range<1>(2 * cells), h);
-        batchlas::impl::parallel_for<Packed>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
+        batchlas::impl::parallel_for<Kernel>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
             const TileGroup<kChunk<D>> io{it, Items(it, batch, mask, masked), rows};
             body(io, io.tile(&ds[0]), io.tile(&xs[0]), io.tile(&xs[0] + cells), io.items.first + io.lane(),
                  io.items.live(io.lane()));
         });
     });
-    return q.get_event();
 }
 
 template <Backend Back, typename Scalar, typename Rhs>
@@ -219,9 +219,14 @@ Event run_solve(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorView
     using Real = float_t<Scalar>;
     const System<Real, D> s{operand(d), operand(e), operand(b), d.size(), nrhs, uplo == Uplo::Upper, nullptr, false};
     const bool interleaved = nrhs == 1 && s.d.inc != 1 && s.e.inc != 1 && s.b.inc != 1;
+    const SolveBody<Real, D> body{s};
+    const std::uint8_t* const live = detail::mask_ptr(mask);
     constexpr bool Long = kLongWindow<Back>;
-    return launch<PttrsPacked<Scalar>, PttrsInterleaved<Scalar, Long>, Long, Real, D>(
-        q, interleaved, d.batch_size(), mask, SolveBody<Real, D>{s});
+    if (interleaved)
+        launch_interleaved<PttrsInterleaved<Scalar, Long>, Long, Real, D>(q, d.batch_size(), live, body);
+    else
+        launch_packed<PttrsPacked<Scalar>, Real, D>(q, d.batch_size(), live, body);
+    return q.get_event();
 }
 
 template <Backend Back, typename Scalar>
@@ -239,9 +244,14 @@ Event run_factor(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorVie
     using D = Dev<Scalar>;
     using Real = float_t<Scalar>;
     const System<Real, D> s{operand(d), operand(e), {}, n, 0, false, info.data(), !info.empty()};
+    const FactorBody<Real, D> body{s};
+    const std::uint8_t* const live = detail::mask_ptr(mask);
     constexpr bool Long = kLongWindow<Back>;
-    return launch<PttrfPacked<Scalar>, PttrfInterleaved<Scalar, Long>, Long, Real, D>(
-        q, s.d.inc != 1 && s.e.inc != 1, batch, mask, FactorBody<Real, D>{s});
+    if (s.d.inc != 1 && s.e.inc != 1)
+        launch_interleaved<PttrfInterleaved<Scalar, Long>, Long, Real, D>(q, batch, live, body);
+    else
+        launch_packed<PttrfPacked<Scalar>, Real, D>(q, batch, live, body);
+    return q.get_event();
 }
 
 }  // namespace ops::pttrf
