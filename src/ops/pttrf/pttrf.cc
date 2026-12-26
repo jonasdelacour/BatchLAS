@@ -171,7 +171,6 @@ struct SolveBody {
 /// interleaved, else through a tile.
 template <typename Packed, typename Interleaved, typename Real, typename D, typename F>
 Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mask_span, const F& body) {
-    constexpr int U = kChunk<D>;
     const std::uint8_t* mask = detail::mask_ptr(mask_span);
     const bool masked = mask != nullptr;
     if (interleaved) {
@@ -180,9 +179,10 @@ Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mas
                 const Items items(it, batch, mask, masked);
                 const int m = static_cast<int>(it.get_local_id(0));
                 if (!items.live(m)) return;
-                const Registers<U> io{items.first + m};
-                Real d[U]{};
-                D e[U]{}, b[U]{};
+                constexpr int R = kWindowRows<D>;
+                const Registers<R> io{items.first + m};
+                Real d[R]{};
+                D e[R]{}, b[R]{};
                 body(io, &d[0], &e[0], &b[0], io.item, true);
             });
         });
@@ -194,7 +194,7 @@ Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mas
         sycl::local_accessor<Real, 1> ds(sycl::range<1>(cells), h);
         sycl::local_accessor<D, 1> xs(sycl::range<1>(2 * cells), h);
         batchlas::impl::parallel_for<Packed>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
-            const TileGroup<U> io{it, Items(it, batch, mask, masked), rows};
+            const TileGroup<kChunk<D>> io{it, Items(it, batch, mask, masked), rows};
             body(io, io.tile(&ds[0]), io.tile(&xs[0]), io.tile(&xs[0] + cells), io.items.first + io.lane(),
                  io.items.live(io.lane()));
         });

@@ -28,9 +28,13 @@ namespace batchlas::batch_tile {
 inline constexpr int kTileLanes = 32;    // items per work-group: one lane each
 inline constexpr int kMaxTileRows = 32;  // one interchange bit per row in a uint32
 
-/// Rows per register window, and per batch of overlapped loads in a tile copy.
+/// Cells per run of overlapped loads in a tile copy.
 template <typename D>
 inline constexpr int kChunk = sizeof(D) <= 8 ? 8 : 4;
+
+/// Rows per register window. Complex windows are shorter: gtsv's four have to fit in registers.
+template <typename D>
+inline constexpr int kWindowRows = sycl_device::dev_is_complex_v<D> ? kChunk<D> : 16;
 
 template <typename Scalar>
 using Dev = typename sycl_device::DevMap<Scalar>::type;

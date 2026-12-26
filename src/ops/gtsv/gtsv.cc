@@ -175,7 +175,7 @@ void launch_interleaved(Queue& q, const System<Dev<Scalar>>& s, int batch, const
             const Items items(it, batch, mask, masked);
             const int m = static_cast<int>(it.get_local_id(0));
             if (!items.live(m)) return;
-            const Registers<kChunk<D>> io{items.first + m};
+            const Registers<kWindowRows<D>> io{items.first + m};
             D l[io.rows]{}, d[io.rows]{}, u[io.rows]{}, b[io.rows]{};
             const Windows<D*> w{l, d, u, b, nullptr};
             const auto last = eliminate(io, s, w, io.item, true);

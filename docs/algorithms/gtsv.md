@@ -43,8 +43,8 @@ once per row. Each recurrence is therefore written against a window of consecuti
 are all issued before the first is used, and runs on one of two policies:
 
 - **Registers**, when every operand is interleaved (`inc` not 1) and there is one right-hand side.
-  Neighbouring lanes already read neighbouring addresses, so each lane loads its own next 8 rows
-  (4 for 16-byte scalars) into registers. No local memory and no barrier.
+  Neighbouring lanes already read neighbouring addresses, so each lane loads its own next 16 rows
+  (complex: 8 or 4) into registers. No local memory and no barrier.
 - **Tile**, otherwise. A lane reading its own packed item would touch one element per cache line, 32
   lines per instruction. Instead a work-group owns 32 items and copies their next rows into a tile of
   local memory together, neighbouring lanes reading neighbouring addresses; each lane then eliminates
