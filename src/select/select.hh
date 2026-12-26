@@ -457,7 +457,7 @@ private:
     std::string op_;
 };
 
-// ---- the rules-and-race pilot (docs/design/rules-and-race.md) ------------------------------
+// ---- rules and race (docs/design/rules-and-race.md) ------------------------------
 
 namespace detail {
 
@@ -643,6 +643,16 @@ race::Ticket enter_race(const OpSpec& op, const Queue& q, const Device& d, const
 
 }  // namespace detail
 
+/// The `fits` of an op with a caller workspace: does need(choice) fit in @p have bytes? The last
+/// answer is kept, since a race asks before the launch does.
+template <typename Choice, typename Need>
+auto fits_in(std::size_t have, Need need) {
+    return [have, need, last = std::optional<std::pair<Choice, bool>>{}](const Choice& c) mutable {
+        if (!last || !(last->first == c)) last.emplace(c, have >= need(c));
+        return last->second;
+    };
+}
+
 /// A public entry point after validation: pick, open the trace/coverage scope (the shape's
 /// scalar and backend are filled here; `trace_fields` as for TraceScope), then launch(choice)
 /// inside it, so children nest under this line. @p fits: the caller's workspace holds a choice; only
@@ -650,7 +660,7 @@ race::Ticket enter_race(const OpSpec& op, const Queue& q, const Device& d, const
 template <Backend B, typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Launch,
           typename Fits = detail::AlwaysFits>
 decltype(auto) run(const OpSpec& op, Queue& q, const Key& key, const std::array<Choice, N>& candidates,
-                   CanRun&& can_run, coverage::Shape shape, const Key& trace_fields, Launch&& launch, Fits fits = {}) {
+                   CanRun&& can_run, coverage::Shape shape, const Key& trace_fields, Launch&& launch, Fits&& fits = Fits{}) {
     ::batchlas::detail::require_device_fp64<Scalar>(q, std::string(op.name()).c_str());  // <NETLIB> on Metal
     const Device& d = device_of<B>(q, op.vendor);
     // A pin promises repeatable results, so nothing races below a pinned call.

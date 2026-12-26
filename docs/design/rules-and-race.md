@@ -1,13 +1,13 @@
 # Rules and race: selection without tuned tables {#design_rules_and_race}
 
-> **Status:** pilot · gemm, trsm and syev, off by default. Timed on an RTX 4090 and an M5 Max.
+> **Status:** off by default · every op with a tuned table. gemm, trsm and syev are timed on an RTX 4090 and an M5 Max; the other 26 ops are not timed yet.
 
 The tuned tables (@ref design_tuning_data) hold only on the device that produced them, and a new
-device needs a tuning run. This pilot replaces them with a short rule list per op, compiled into the
+device needs a tuning run. This alternative uses a short rule list per op, compiled into the
 library, and lets the caller's device settle the close calls while the program runs.
 
-`BATCHLAS_SELECT` picks the mode: `tables` (default), `rules` or `race`. Every other op, a pinned
-route and `can_run` behave the same in all three.
+`BATCHLAS_SELECT` picks the mode: `tables` (default), `rules` or `race`. A pinned route and
+`can_run` behave the same in all three.
 
 ## Rules and race: the rules {#rules-and-race-the-rules}
 
@@ -15,15 +15,17 @@ route and `can_run` behave the same in all three.
 list of kernels; the first rule that matches leads, and later matches fill in behind it. The first
 kernel that `can_run` accepts is the choice in `rules` mode.
 
-The lists were fitted to the timed rows of the sm_120 and apple_m5_max tables, each device with
-equal weight. Two gemm kernels were added after the first RTX 4090 timings, where they won shapes the
+The gemm, trsm and syev lists were fitted to the timed rows of the sm_120 and apple_m5_max tables,
+each device with equal weight. The other ops add the sm_89 rows where those are timed. her2k and
+sygvd have no timed row on any device, so their lists repeat the ranking in the tables and are the
+least certain. Two gemm kernels were added after the first RTX 4090 timings, where they won shapes the
 lists did not reach. The lists are not a tuning product: no build step, hash or generator follows them.
 
 ## Rules and race: the race {#rules-and-race-the-race}
 
 In `race` mode the first call of a shape fixes its arms, at most eight kernels for gemm
-and four for trsm and syev: the winners of up to
-two settled shapes near it, then the rules' order. Successive calls run different arms on the
+and four for every other op: the winners of up to two settled shapes near it, then the rules' order.
+Four covers every kernel of most ops, so there the rules only decide which one runs first. Successive calls run different arms on the
 caller's own data. Every arm is a correct kernel, so nothing is copied and no result is thrown away;
 the cost is that some early calls run a slower kernel.
 
@@ -34,6 +36,8 @@ the cost is that some early calls run a slower kernel.
   again.
 - **Nested ops.** syev calls trsm and gemm, which race too. A parent's time is discarded while a
   child inside it is still racing, so children settle first.
+- **Shape.** The batch size is part of the shape for every op, also where the tables ignore it. The
+  number of nonzeros is not: spmm calls that differ only in sparsity share one race.
 - **Threads.** One thread times at a time. The others run the leader so far, untimed.
 - **Workspace.** `<op>_buffer_size` returns the most any arm of the shape needs
   (`select::workspace_of`), so a buffer sized before, during or after a race serves every call. An
@@ -111,8 +115,40 @@ Known gaps: `rules` alone is worse than `tables` for gemm and trsm here, so shap
 lose. The race misses `splitk:m=16:n=16:k=16:s=2` for some complex gemm shapes on Metal, by 10 to 27%.
 Blackwell (sm_120) has only the replay above.
 
+The other ops have a replay of the first call only (`rules`), against the fastest recorded kernel. Tables
+with more than 5000 timed rows are scored on shapes the fit did not use, smaller ones on fitted shapes:
+
+| Op | sm_120 | M5 Max | sm_89 |
+| --- | --- | --- | --- |
+| gemv | 5.0% | 0.4% |  |
+| geqrf | 10.0% | 0.4% | 1.3% |
+| gesv | 3.0% | 4.7% |  |
+| gesvd | 6.9% | 9.6% |  |
+| getrf | 7.7% | 3.1% |  |
+| getri | 3.0% |  |  |
+| getrs | 7.0% | 0.8% |  |
+| hemm |  |  | 2.6% |
+| herk |  | 1.6% |  |
+| orgqr | 0.7% |  |  |
+| ormqr | 0.0% |  |  |
+| posv | 3.6% | 2.2% |  |
+| potrf | 7.6% | 2.0% | 2.0% |
+| potri |  | 2.7% | 0.0% |
+| potrs |  | 2.8% | 2.8% |
+| spmm | 3.0% |  |  |
+| sygst |  | 3.4% | 3.8% |
+| symm | 10.8% | 10.8% | 0.5% |
+| syr2k | 6.0% |  |  |
+| syrk | 3.8% | 0.6% |  |
+| sysv |  | 0.1% | 4.2% |
+| sytrf |  | 0.1% |  |
+| sytrs |  | 4.9% | 9.8% |
+| trmm | 7.4% | 6.2% |  |
+
+The lists were picked among a few fits by these same scores, so expect a new device to do worse.
+
 ## Rules and race: the gate {#rules-and-race-the-gate}
 
-`select_pilot_benchmark` times every candidate and the three modes on random shapes. The pilot
+`select_pilot_benchmark` times every candidate and the three modes on random shapes. A mode change
 passes on a machine when `race` averages within 3% of the fastest kernel, no more than 2% of shapes
 are over 1.5x, and a second seed gives the same result.

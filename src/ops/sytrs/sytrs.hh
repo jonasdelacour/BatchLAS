@@ -91,18 +91,21 @@ Event run(Queue& ctx, const MV<Scalar>& A, const MV<Scalar>& Bm, Uplo uplo, Span
           const int32_t* skip) {
     const coverage::Shape shape{.m = A.rows(), .n = Bm.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = key_of<Scalar>(A, Bm);
+    auto fits = select::fits_in<SytrsChoice>(
+        ws.size(), [&](const auto& c) { return workspace<B, Scalar>(ctx, c, A, Bm); });
     return select::run<B, Scalar>(
         spec, ctx, key, candidates<Scalar>(), [&](const auto& c,
                                                   const auto& d) { return can_run<B, Scalar>(c, d, A, Bm); },
-        shape, key, [&](const auto& c) { return launch<B, Scalar>(ctx, c, A, Bm, uplo, pivots, ws, skip); });
+        shape, key, [&](const auto& c) { return launch<B, Scalar>(ctx, c, A, Bm, uplo, pivots, ws, skip); },
+        fits);
 }
 
 template <Backend B, class Scalar>
 std::size_t buffer_size(Queue& ctx, const MV<Scalar>& A, const MV<Scalar>& Bm) {
-    const auto c = select::pick<B, Scalar>(spec, ctx, key_of<Scalar>(A, Bm), candidates<Scalar>(),
+    return select::workspace_of<B, Scalar>(spec, ctx, key_of<Scalar>(A, Bm), candidates<Scalar>(),
                                            [&](const auto& k,
-                                               const auto& d) { return can_run<B, Scalar>(k, d, A, Bm); });
-    return workspace<B, Scalar>(ctx, c, A, Bm);
+                                               const auto& d) { return can_run<B, Scalar>(k, d, A, Bm); },
+        [&](const auto& c) { return workspace<B, Scalar>(ctx, c, A, Bm); });
 }
 
 }  // namespace batchlas::ops::sytrs

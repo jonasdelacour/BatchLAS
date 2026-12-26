@@ -16,7 +16,7 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ### Added {#changelog-unreleased-added}
 
-- An off-by-default way to choose kernels without tuned tables for gemm, trsm and syev:
+- An off-by-default way to choose kernels without tuned tables, for every op that has them:
   `BATCHLAS_SELECT=rules` uses a short built-in rule list, and `BATCHLAS_SELECT=race` also times the
   likeliest kernels during a program's own calls and remembers the winner
   (@ref design_rules_and_race).

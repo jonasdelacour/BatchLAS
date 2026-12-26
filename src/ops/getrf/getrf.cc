@@ -130,10 +130,13 @@ Event getrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<i
     // The coverage row's key: m, n are A's extents, k = m.
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = A.rows(), .batch = A.batch_size()};
     const select::Key key = ops::getrf::key_of<Scalar>(A);
+    auto fits = select::fits_in<ops::getrf::GetrfChoice>(
+        workspace.size(), [&](const auto& c) { return ops::getrf::workspace<B, Scalar>(ctx, c, A); });
     return select::run<B, Scalar>(
         ops::getrf::spec, ctx, key, ops::getrf::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::getrf::can_run<B, Scalar>(c, d, A); }, shape, key,
-        [&](const auto& c) { return ops::getrf::launch<B, Scalar>(ctx, c, A, pivots, workspace, info); });
+        [&](const auto& c) { return ops::getrf::launch<B, Scalar>(ctx, c, A, pivots, workspace, info); },
+        fits);
 }
 
 template <Backend B, typename Scalar>
@@ -141,10 +144,10 @@ size_t getrf_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     getrf_validate_params<Scalar>(A);
     (void)detail::call_mask("getrf_buffer_size", A);
     if (A.batch_size() == 0) return 0;
-    const auto c = select::pick<B, Scalar>(
+    return select::workspace_of<B, Scalar>(
         ops::getrf::spec, ctx, ops::getrf::key_of<Scalar>(A), ops::getrf::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::getrf::can_run<B, Scalar>(k, d, A); });
-    return ops::getrf::workspace<B, Scalar>(ctx, c, A);
+        [&](const auto& k, const auto& d) { return ops::getrf::can_run<B, Scalar>(k, d, A); },
+        [&](const auto& c) { return ops::getrf::workspace<B, Scalar>(ctx, c, A); });
 }
 
 #define GETRF_INSTANTIATE(B_, fp) \

@@ -2,7 +2,7 @@
 #pragma once
 
 /// @file
-/// @brief Pilot of table-free selection: a short rule list per op, optionally settled by a race on
+/// @brief Table-free selection: a short rule list per op, optionally settled by a race on
 /// the caller's device. evidence: docs/design/rules-and-race.md @ingroup api_selection
 
 #include <batchlas/export.hh>
@@ -49,7 +49,7 @@ struct RuleSet {
     std::span<const Rule> rules;  ///< first match first
 };
 
-/// nullptr where the pilot does not cover @p op.
+/// nullptr for an op without rules (iluk).
 BATCHLAS_API const RuleSet* rules_of(std::string_view op);
 
 /// Does @p when hold? @throws batchlas::internal_error if it does not parse or names no field.
@@ -114,7 +114,8 @@ private:
     bool on_;
 };
 
-BATCHLAS_API std::size_t open_races();  ///< begun in this process and not settled
+/// Races of @p op (empty: of any op) with a finished run in this process and no winner yet.
+BATCHLAS_API std::size_t open_races(std::string_view op = {});
 
 BATCHLAS_API void reset();  ///< forgets every race; the cache file is read again on next use
 

@@ -40,7 +40,7 @@ struct Entry {
 using EntryPtr = std::shared_ptr<Entry>;
 
 struct State {
-    std::mutex mu;
+    std::recursive_mutex mu;  // `runnable` sizes an arm, which asks for the arms of the ops inside it
     bool loaded = false;
     std::map<std::string, EntryPtr> entries;
     std::unordered_map<std::string, EntryPtr> fast;        // entries again, by the unparsed key
@@ -252,11 +252,12 @@ std::shared_ptr<const std::vector<std::string>> shipped_order(const RuleSet& set
 Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
              const std::function<bool(const std::string&)>& runnable) {
     State& s = state();
-    std::lock_guard<std::mutex> lock(s.mu);
+    std::unique_lock<std::recursive_mutex> lock(s.mu);
     Ticket t;
     const EntryPtr e = find_or_open(s, set, device, dtype, key, runnable);
     if (!e) return t;
     if (!e->winner.empty()) {
+        lock.unlock();  // a settled entry never changes
         t.tag = "raced";
         if (runnable(e->winner)) t.spelling = e->winner;
         return t;
@@ -284,13 +285,14 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
 std::vector<std::string> arms(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
                               const std::function<bool(const std::string&)>& runnable) {
     State& s = state();
-    std::lock_guard<std::mutex> lock(s.mu);
+    std::unique_lock<std::recursive_mutex> lock(s.mu);
     const EntryPtr e = find_or_open(s, set, device, dtype, key, runnable);
     std::vector<std::string> out;
     if (!e) return out;
     // Raced in this process: every arm, so a size taken before and after the end of the race agree.
     if (e->arms.empty()) out.push_back(e->winner);
     for (const Arm& a : e->arms) out.push_back(a.spelling);
+    lock.unlock();
     std::erase_if(out, [&](const std::string& c) { return !runnable(c); });
     return out;
 }
@@ -311,7 +313,7 @@ Ticket& Ticket::operator=(Ticket&& o) noexcept {
 
 void Ticket::start() {
     State& s = state();
-    std::lock_guard<std::mutex> lock(s.mu);
+    std::lock_guard<std::recursive_mutex> lock(s.mu);
     // Another thread may have started timing since enter(): run untimed then.
     if (!entry_ || (s.depth > 0 && s.owner != std::this_thread::get_id())) {
         entry_.reset();
@@ -329,7 +331,7 @@ void Ticket::stop() {
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count();
     if (depth_ == 0) return;
     State& s = state();
-    std::lock_guard<std::mutex> lock(s.mu);
+    std::lock_guard<std::recursive_mutex> lock(s.mu);
     const bool spoiled = t_spoiled[depth_ - 1] != 0;
     const auto e = std::static_pointer_cast<Entry>(entry_);
     if (!e->winner.empty()) return;
@@ -353,7 +355,7 @@ void Ticket::stop() {
 Ticket::~Ticket() {
     if (depth_ == 0) return;
     State& s = state();
-    std::lock_guard<std::mutex> lock(s.mu);
+    std::lock_guard<std::recursive_mutex> lock(s.mu);
     t_spoiled.pop_back();
     --s.depth;
 }
@@ -362,16 +364,20 @@ Quiet::Quiet(bool on) : on_(on) { t_quiet += on; }
 Quiet::~Quiet() { t_quiet -= on_; }
 bool Quiet::on() { return t_quiet > 0; }
 
-std::size_t open_races() {
+std::size_t open_races(std::string_view op) {
     State& s = state();
-    std::lock_guard<std::mutex> lock(s.mu);
-    return static_cast<std::size_t>(
-        std::count_if(s.entries.begin(), s.entries.end(), [](const auto& e) { return e.second->winner.empty(); }));
+    std::lock_guard<std::recursive_mutex> lock(s.mu);
+    const std::string mine = "\t" + std::string(op) + "\t";
+    return static_cast<std::size_t>(std::count_if(s.entries.begin(), s.entries.end(), [&](const auto& e) {
+        const Entry& x = *e.second;
+        const bool begun = std::any_of(x.arms.begin(), x.arms.end(), [](const Arm& a) { return a.runs > 0; });
+        return x.winner.empty() && begun && (op.empty() || x.group.find(mine) != std::string::npos);
+    }));
 }
 
 void reset() {
     State& s = state();
-    std::lock_guard<std::mutex> lock(s.mu);
+    std::lock_guard<std::recursive_mutex> lock(s.mu);
     s.entries.clear();
     s.fast.clear();
     s.settled.clear();

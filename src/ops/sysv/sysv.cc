@@ -108,6 +108,8 @@ Event sysv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const M
         throw batchlas::internal_error("sysv: a heterogeneous batch, which no sysv kernel serves.");
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::sysv::key_of<Scalar>(A, B);
+    auto fits = select::fits_in<ops::sysv::SysvChoice>(
+        work_space.size(), [&](const auto& c) { return ops::sysv::workspace<Back, Scalar>(ctx, c, A, B, uplo); });
     return select::run<Back, Scalar>(
         ops::sysv::spec, ctx, key, ops::sysv::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::sysv::can_run<Scalar>(c, d, A, B); }, shape, key,
@@ -116,7 +118,8 @@ Event sysv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const M
             return select::on_in_order_queue(ctx, [&](Queue& q) {
                 return ops::sysv::launch<Back, Scalar>(q, c, A, B, uplo, pivots, work_space, info);
             });
-        });
+        },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -127,10 +130,10 @@ size_t sysv_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
     if (A.batch_size() == 0 || A.rows() == 0) return 0;
     if (A.is_heterogeneous() || B.is_heterogeneous())
         throw batchlas::internal_error("sysv_buffer_size: a heterogeneous batch, which no sysv kernel serves.");
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::sysv::spec, ctx, ops::sysv::key_of<Scalar>(A, B), ops::sysv::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::sysv::can_run<Scalar>(k, d, A, B); });
-    return ops::sysv::workspace<Back, Scalar>(ctx, c, A, B, uplo);
+        [&](const auto& k, const auto& d) { return ops::sysv::can_run<Scalar>(k, d, A, B); },
+        [&](const auto& c) { return ops::sysv::workspace<Back, Scalar>(ctx, c, A, B, uplo); });
 }
 
 #define SYSV_INSTANTIATE(B_, fp) BATCHLAS_INSTANTIATE_OP(B_, fp, sysv) BATCHLAS_INSTANTIATE_OP(B_, fp, sysv_buffer_size)

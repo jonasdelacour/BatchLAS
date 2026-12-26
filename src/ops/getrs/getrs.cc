@@ -115,10 +115,13 @@ Event getrs(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const 
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size(),
                                 .transA = transA};
     const select::Key key = ops::getrs::key_of<Scalar>(A, B);
+    auto fits = select::fits_in<ops::getrs::GetrsChoice>(
+        workspace.size(), [&](const auto& c) { return ops::getrs::workspace<Back, Scalar>(ctx, c, A, B, transA); });
     return select::run<Back, Scalar>(
         ops::getrs::spec, ctx, key, ops::getrs::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::getrs::can_run<Back, Scalar>(c, d, A, B); }, shape, key,
-        [&](const auto& c) { return ops::getrs::launch<Back, Scalar>(ctx, c, Am, Bmk, transA, pivots, workspace); });
+        [&](const auto& c) { return ops::getrs::launch<Back, Scalar>(ctx, c, Am, Bmk, transA, pivots, workspace); },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -127,10 +130,10 @@ size_t getrs_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     getrs_validate_params<Scalar>(A, B);
     (void)detail::call_mask("getrs_buffer_size", A, B);
     if (A.batch_size() == 0) return 0;
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::getrs::spec, ctx, ops::getrs::key_of<Scalar>(A, B), ops::getrs::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::getrs::can_run<Back, Scalar>(k, d, A, B); });
-    return ops::getrs::workspace<Back, Scalar>(ctx, c, A, B, transA);
+        [&](const auto& k, const auto& d) { return ops::getrs::can_run<Back, Scalar>(k, d, A, B); },
+        [&](const auto& c) { return ops::getrs::workspace<Back, Scalar>(ctx, c, A, B, transA); });
 }
 
 #define GETRS_INSTANTIATE(B_, fp) \

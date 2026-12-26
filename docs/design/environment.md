@@ -30,7 +30,7 @@ bespoke parser gets an `EnvValue` holding the raw string, whose `get()` is `null
 | --- | --- | --- |
 | `BATCHLAS_<OP>_ROUTE` | `auto`, `native`, `vendor`, or a choice spelling (`auto`) | [Route pins](#environment-route-pins-are-raw-strings). |
 | `BATCHLAS_TUNED_DIR` | directory (built-in tables) | A same-named file (`gemm.sm_89.txt`) replaces the built-in rows dtype by dtype; other names warn. |
-| `BATCHLAS_SELECT` | `tables`, `rules`, `race` (`tables`) | gemm, trsm and syev only (@ref design_rules_and_race); another word throws. |
+| `BATCHLAS_SELECT` | `tables`, `rules`, `race` (`tables`) | How every op without a pin picks its kernel (@ref design_rules_and_race); another word throws. |
 | `BATCHLAS_RACE_CACHE` | file, or `off` (`~/.cache/batchlas/race-<version>.tsv`) | [The cache file](rules-and-race.md#rules-and-race-the-cache-file). |
 | `BATCHLAS_GEMV_SEGT` | `off`, `auto`, `2`, `4`, `8` (unset) | Re-read. |
 | `BATCHLAS_GESVD_BIDIAG` | `bdsdc`, `normal`, `bdsqr` (`bdsdc`) | Changes numerics; [overrides](#environment-knobs-that-override-an-explicit-argument). |

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The rules-and-race pilot (docs/design/rules-and-race.md): the shipped rules, the race on
+// Rules and race (docs/design/rules-and-race.md): the shipped rules, the race on
 // synthetic arms, its cache file, and select::run / workspace_of around it. No GPU, no kernel.
 
 #include <gtest/gtest.h>
@@ -8,11 +8,39 @@
 #include <batchlas/util/env.hh>
 
 #include <src/ops/gemm/choice.hh>
+#include <src/ops/gemv/choice.hh>
+#include <src/ops/geqrf/choice.hh>
+#include <src/ops/gesv/choice.hh>
+#include <src/ops/gesvd/choice.hh>
+#include <src/ops/getrf/choice.hh>
+#include <src/ops/getri/choice.hh>
+#include <src/ops/getrs/choice.hh>
+#include <src/ops/hemm/choice.hh>
+#include <src/ops/her2k/choice.hh>
+#include <src/ops/herk/choice.hh>
+#include <src/ops/orgqr/choice.hh>
+#include <src/ops/ormqr/choice.hh>
+#include <src/ops/posv/choice.hh>
+#include <src/ops/potrf/choice.hh>
+#include <src/ops/potri/choice.hh>
+#include <src/ops/potrs/choice.hh>
+#include <src/ops/spmm/choice.hh>
 #include <src/ops/syev/choice.hh>
+#include <src/ops/sygst/choice.hh>
+#include <src/ops/sygvd/choice.hh>
+#include <src/ops/symm/choice.hh>
+#include <src/ops/syr2k/choice.hh>
+#include <src/ops/syrk/choice.hh>
+#include <src/ops/sysv/choice.hh>
+#include <src/ops/sytrf/choice.hh>
+#include <src/ops/sytrs/choice.hh>
+#include <src/ops/trmm/choice.hh>
 #include <src/ops/trsm/choice.hh>
 #include <src/select/race.hh>
 #include <src/select/select.hh>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <complex>
 #include <filesystem>
@@ -79,32 +107,66 @@ protected:
     int timed_ = 0;
 };
 
-template <typename Choice, typename Scalar, std::size_t N>
-void expect_rules_name_candidates(std::string_view op, const std::array<Choice, N>& candidates, const sel::Key& key) {
+// A key with every field of the op's tables, plus the batch every race needs.
+template <std::size_t N>
+sel::Key any_key(const std::array<std::string_view, N>& names) {
+    sel::Key key;
+    bool batch = false;
+    for (const std::string_view f : names) {
+        const std::string_view name = f.substr(0, f.find(':'));
+        batch |= name == "batch";
+        if (f.find(":log") != f.npos)
+            key.emplace_back(name, 100);
+        else
+            key.emplace_back(name, "x");
+    }
+    if (!batch) key.emplace_back("batch", 100);
+    return key;
+}
+
+// A kernel may be compiled for real or for complex only: `real` and `candidates` hold both.
+template <typename Choice, std::size_t R, std::size_t N, std::size_t K>
+void expect_rules_name_candidates(std::string_view op, const std::array<Choice, R>& real,
+                                  const std::array<Choice, N>& candidates,
+                                  const std::array<std::string_view, K>& key_names) {
     const race::RuleSet* set = race::rules_of(op);
-    ASSERT_NE(set, nullptr);
+    ASSERT_NE(set, nullptr) << op;
     ASSERT_TRUE(set->rules.back().when.empty()) << op << ": the last rule must always hold";
+    const sel::Key key = any_key(key_names);
+    EXPECT_NE(set->weights.find("batch:1"), std::string_view::npos) << op;
     for (const race::Rule& r : set->rules) {
-        EXPECT_NO_THROW(race::holds(r.when, sel::dtype_name<Scalar>(), key)) << op << ": " << r.when;
+        EXPECT_NO_THROW(race::holds(r.when, "float", key)) << op << ": " << r.when;
         const race::Rule always{"", r.order};
         for (const std::string& s : race::ranked({op, "", 8, std::span(&always, 1)}, "float", key)) {
             const auto c = sel::parse<Choice>(s);
             ASSERT_TRUE(c) << op << ": " << s;
-            EXPECT_TRUE(sel::detail::is_candidate(*c, candidates)) << op << ": " << s;
+            EXPECT_TRUE(sel::detail::is_candidate(*c, real) || sel::detail::is_candidate(*c, candidates))
+                << op << ": " << s;
         }
+    }
+    // Few enough to race them all: then a rule list may order the kernels badly but not hide one.
+    if (N <= set->arms) {
+        const auto all = race::ranked(*set, "float", key);
+        for (const Choice& c : candidates)
+            EXPECT_NE(std::find(all.begin(), all.end(), sel::to_string(c)), all.end())
+                << op << ": " << sel::to_string(c);
     }
 }
 
-TEST(RaceRules, EveryShippedRuleParsesAndNamesCandidates) {
-    const sel::Key g{{"ta", "N"}, {"tb", "C"}, {"layout", "packed"}, {"m", 600}, {"n", 600}, {"k", 300}, {"batch", 64}};
-    const sel::Key t{{"side", "L"}, {"trans", "N"}, {"order", 200}, {"q", 200}, {"batch", 4}};
-    expect_rules_name_candidates<batchlas::ops::gemm::GemmChoice, float>(
-        "gemm", batchlas::ops::gemm::candidates<float>(), g);
-    expect_rules_name_candidates<batchlas::ops::trsm::TrsmChoice, float>(
-        "trsm", batchlas::ops::trsm::candidates<float>(), t);
-    expect_rules_name_candidates<batchlas::ops::syev::SyevChoice, float>(
-        "syev", batchlas::ops::syev::candidates<float>(), syev_key(100, 64));
-    EXPECT_EQ(race::rules_of("potrf"), nullptr);
+TEST(RaceRules, EveryOpHasRulesThatParseAndNameCandidates) {
+#define CHECK_OP(op)                                                                     \
+    expect_rules_name_candidates(#op, batchlas::ops::op::candidates<float>(),            \
+                                 batchlas::ops::op::candidates<std::complex<float>>(),   \
+                                 batchlas::ops::op::key_names);
+    // clang-format off
+    CHECK_OP(gemm) CHECK_OP(gemv) CHECK_OP(geqrf) CHECK_OP(gesv) CHECK_OP(gesvd) CHECK_OP(getrf)
+    CHECK_OP(getri) CHECK_OP(getrs) CHECK_OP(hemm) CHECK_OP(her2k) CHECK_OP(herk) CHECK_OP(orgqr)
+    CHECK_OP(ormqr) CHECK_OP(posv) CHECK_OP(potrf) CHECK_OP(potri) CHECK_OP(potrs) CHECK_OP(spmm)
+    CHECK_OP(syev) CHECK_OP(sygst) CHECK_OP(sygvd) CHECK_OP(symm) CHECK_OP(syr2k) CHECK_OP(syrk)
+    CHECK_OP(sysv) CHECK_OP(sytrf) CHECK_OP(sytrs) CHECK_OP(trmm) CHECK_OP(trsm)
+    // clang-format on
+#undef CHECK_OP
+                        EXPECT_EQ(race::rules_of("iluk"), nullptr);
 }
 
 TEST(RaceRules, ConditionsAreBoundedOnTheRightSide) {
@@ -206,6 +268,19 @@ TEST_F(RaceTest, ANestedRaceSpoilsItsParentsTimeOnly) {
     }
     EXPECT_EQ(settle(syev_key(100, 64), {{"blocked", 2.0}, {"vendor", .5}}), "vendor");
     EXPECT_EQ(timed_, 3) << "blocked once and vendor twice: every spoiled time was discarded";
+}
+
+// posv's workspace holds potrf's, so sizing posv's arms inside enter() asks for potrf's.
+TEST_F(RaceTest, SizingAnArmMayAskForTheArmsOfAnotherOp) {
+    const sel::Key inner{{"uplo", "L"}, {"n", 64}, {"batch", 8}};
+    const auto any = [](const std::string&) { return true; };
+    const auto runnable = [&](const std::string&) {
+        return race::arms(*race::rules_of("potrf"), "gpu", "float", inner, any).size() == 4;
+    };
+    const auto& set = *race::rules_of("syev");
+    EXPECT_FALSE(race::enter(set, "gpu", "float", syev_key(100, 64), runnable).spelling.empty());
+    EXPECT_FALSE(race::arms(set, "gpu", "float", syev_key(100, 64), runnable).empty());
+    EXPECT_EQ(race::open_races(), 0u) << "nothing ran, so sizing alone begins no race";
 }
 
 TEST_F(RaceTest, AnotherThreadRunsUntimedWhileOneTimes) {

@@ -108,10 +108,13 @@ Event getri(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A_, const
     // The coverage row's key: m = k = order, n = A.cols (equal unless the vendor takes a non-square A).
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = A.rows(), .batch = A.batch_size()};
     const select::Key key = ops::getri::key_of<Scalar>(A);
+    auto fits = select::fits_in<ops::getri::GetriChoice>(
+        workspace.size(), [&](const auto& c) { return ops::getri::workspace<Back, Scalar>(ctx, c, A); });
     return select::run<Back, Scalar>(
         ops::getri::spec, ctx, key, ops::getri::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::getri::can_run<Back, Scalar>(c, d, A); }, shape, key,
-        [&](const auto& c) { return ops::getri::launch<Back, Scalar>(ctx, c, A, C, pivots, workspace, info); });
+        [&](const auto& c) { return ops::getri::launch<Back, Scalar>(ctx, c, A, C, pivots, workspace, info); },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -119,10 +122,10 @@ size_t getri_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     getri_validate_params<Scalar>(A);
     (void)detail::call_mask("getri_buffer_size", A);
     if (A.batch_size() == 0) return 0;
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::getri::spec, ctx, ops::getri::key_of<Scalar>(A), ops::getri::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::getri::can_run<Back, Scalar>(k, d, A); });
-    return ops::getri::workspace<Back, Scalar>(ctx, c, A);
+        [&](const auto& k, const auto& d) { return ops::getri::can_run<Back, Scalar>(k, d, A); },
+        [&](const auto& c) { return ops::getri::workspace<Back, Scalar>(ctx, c, A); });
 }
 
 #define GETRI_INSTANTIATE(B_, fp) \

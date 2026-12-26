@@ -134,6 +134,9 @@ Event ormqr(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A_, const
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = std::min(A.rows(), A.cols()),
                                 .batch = A.batch_size(), .transA = trans, .side = side};
     const select::Key key = ops::ormqr::key_of<Scalar>(A, C, side, trans);
+    auto fits = select::fits_in<ops::ormqr::OrmqrChoice>(workspace.size(), [&](const auto& c) {
+        return ops::ormqr::workspace<Back, Scalar>(ctx, c, A, C, side, trans, tau, block_size_hint);
+    });
     return select::run<Back, Scalar>(
         ops::ormqr::spec, ctx, key, ops::ormqr::candidates<Scalar>(),
         [&](const auto& c,
@@ -141,14 +144,14 @@ Event ormqr(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A_, const
         [&](const auto& c) {
             // Blocked fits its batch part to the workspace it holds (a caller sized at a larger shape
             // may hold less than this shape's part) and throws workspace_error itself below one item.
-            if (std::holds_alternative<ops::ormqr::Vendor>(c) &&
-                workspace.size() < ops::ormqr::workspace<Back, Scalar>(ctx, c, A, C, side, trans, tau, block_size_hint))
+            if (std::holds_alternative<ops::ormqr::Vendor>(c) && !fits(c))
                 throw batchlas::workspace_error("ormqr: insufficient workspace for chosen provider");
             // Both families sequence several launches.
             return select::on_in_order_queue(ctx, [&](Queue& q) {
                 return ops::ormqr::launch<Back, Scalar>(q, c, A, C, side, trans, tau, workspace, block_size_hint);
             });
-        });
+        },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -158,10 +161,12 @@ size_t ormqr_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     ops::ormqr::throw_if_undefined<Scalar>(trans, "ormqr_buffer_size");
     (void)::batchlas::detail::call_mask("ormqr_buffer_size", A, C);
     if (A.batch_size() == 0) return 0;
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::ormqr::spec, ctx, ops::ormqr::key_of<Scalar>(A, C, side, trans), ops::ormqr::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::ormqr::can_run<Back, Scalar>(k, d, A, C, side, trans); });
-    return ops::ormqr::workspace<Back, Scalar>(ctx, c, A, C, side, trans, tau, block_size_hint);
+        [&](const auto& k, const auto& d) { return ops::ormqr::can_run<Back, Scalar>(k, d, A, C, side, trans); },
+        [&](const auto& c) {
+            return ops::ormqr::workspace<Back, Scalar>(ctx, c, A, C, side, trans, tau, block_size_hint);
+        });
 }
 
 #define ORMQR_INSTANTIATE(B_, fp) \

@@ -95,24 +95,27 @@ Event run(Queue& ctx, const Args<Scalar>& a, Span<std::byte> ws, Span<int32_t> i
     const coverage::Shape shape{.m = a.A.rows(), .n = a.A.rows(), .k = a.A.rows(), .batch = a.A.batch_size(),
                                 .uplo = a.uplo};
     const select::Key key = key_of<Scalar>(a);
+    auto fits = select::fits_in<SygvdChoice>(
+        ws.size(), [&](const auto& c) { return workspace<B, Scalar>(ctx, c, a); });
     return select::run<B, Scalar>(
         spec, ctx, key, candidates<Scalar>(), [&](const auto& c,
                                                   const auto& d) { return can_run<B, Scalar>(c, d, a); }, shape,
         key, [&](const auto& c) {
-            if (ws.size() < workspace<B, Scalar>(ctx, c, a))
+            if (!fits(c))
                 throw batchlas::workspace_error(std::string(who) + ": workspace is shorter than " + who +
                                                 "_buffer_size()");
             return select::on_in_order_queue(ctx, [&](Queue& q) { return launch<B, Scalar>(q, c, a, ws, info); });
-        });
+        },
+        fits);
 }
 
 template <Backend B, class Scalar>
 std::size_t buffer_size(Queue& ctx, const Args<Scalar>& a, const char* who) {
     validate<Scalar>(who, a);
     if (a.A.batch_size() == 0 || a.A.rows() == 0) return 0;
-    const auto c = select::pick<B, Scalar>(spec, ctx, key_of<Scalar>(a), candidates<Scalar>(),
-                                           [&](const auto& k, const auto& d) { return can_run<B, Scalar>(k, d, a); });
-    return workspace<B, Scalar>(ctx, c, a);
+    return select::workspace_of<B, Scalar>(spec, ctx, key_of<Scalar>(a), candidates<Scalar>(),
+                                           [&](const auto& k, const auto& d) { return can_run<B, Scalar>(k, d, a); },
+        [&](const auto& c) { return workspace<B, Scalar>(ctx, c, a); });
 }
 
 }  // namespace ops::sygvd

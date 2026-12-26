@@ -148,12 +148,9 @@ Event syev(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::syev::key_of<Scalar>(A, jobtype);
-    std::optional<std::pair<ops::syev::SyevChoice, std::size_t>> sized;  // a race asks before the launch does
-    const auto fits = [&](const ops::syev::SyevChoice& c) {
-        if (!sized || !(sized->first == c))
-            sized.emplace(c, ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo));
-        return workspace.size() >= sized->second;
-    };
+    auto fits = select::fits_in<ops::syev::SyevChoice>(workspace.size(), [&](const auto& c) {
+        return ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo);
+    });
     return select::run<Back, Scalar>(
         ops::syev::spec, ctx, key, ops::syev::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::syev::can_run<Back, Scalar>(c, d, A); }, shape, key,
