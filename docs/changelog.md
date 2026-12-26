@@ -52,12 +52,20 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 - `potrs`, `potri` and `sysv` throw `invalid_argument` for a heterogeneous batch. They threw
   `internal_error`, which means a defect in BatchLAS.
-- `syev_two_stage` with eigenvectors, on a GPU backend, could return and free the reflector schedule
-  while its Q2 back-transform kernel was still to read it: a crash or wrong eigenvectors. It now
-  waits for that kernel before returning.
-- DPC++: vendor calls (cuBLAS, cuSOLVER, cuSPARSE and the ROCm libraries) no longer overtake a
-  pending `host_task`, or work queued behind one, on the same queue. They read unfinished data
-  before. Such a call now blocks the caller until that work is done.
+
+## [2.0.1] - 2026-12-26 {#changelog-2-0-1}
+
+Two fixes for wrong results on GPUs. The API and the ABI are those of 2.0.0.
+
+### Fixed {#changelog-2-0-1-fixed}
+
+- `syev_two_stage` with eigenvectors (#289), on a GPU backend, could return and free the reflector
+  schedule while its Q2 back-transform kernel was still to read it: a crash or wrong eigenvectors.
+  It now waits for that kernel before returning.
+- DPC++ (#290): vendor calls (cuBLAS, cuSOLVER, cuSPARSE and the ROCm libraries) no longer overtake
+  a pending `host_task`, or work queued behind one, on the same queue. They read unfinished data
+  before. Such a call now blocks the caller until that work is done. Every vendor call costs about
+  0.9 µs more than in 2.0.0 (measured on an RTX 4090).
 
 ## [2.0.0] - 2026-12-24 {#changelog-2-0-0}
 
@@ -436,6 +444,7 @@ pre-release commit (version 0.1.0) will notice.
   but its known failures (`tests/known-failures-acpp*.txt`) are not release-blocking. ROCm is
   unsupported (code paths only).
 
-[Unreleased]: https://github.com/jonasdelacour/BatchLAS/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/jonasdelacour/BatchLAS/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/jonasdelacour/BatchLAS/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/jonasdelacour/BatchLAS/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/jonasdelacour/BatchLAS/releases/tag/v1.0.0
