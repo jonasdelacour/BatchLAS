@@ -97,6 +97,7 @@ set(TEST_TARGETS
     getrs_candidates_tests
     getrs_mask_tests
     group_collectives_tests
+    gtsv_tests
     hemm_tests
     her2k_tests
     herk_tests
@@ -282,6 +283,7 @@ set(BATCHLAS_TEST_LABELS_util
 set(BATCHLAS_TEST_LABELS_blas
     cond_tests
     group_collectives_tests
+    gtsv_tests
     device_lapack_chol_tests
     device_lapack_gemv_tests
     device_lapack_getrf_tests
@@ -467,7 +469,7 @@ set(BATCHLAS_HEAVY_TESTS
     syrk_candidates_tests trmm_candidates_tests trsm_candidates_tests trsm_tests
     tune_race_gpu_tests verify_tests geqrf_tests getrf_tests gesvd_tests ormqr_blocked_tests
     syev_tests sygvd_tests)
-list(APPEND BATCHLAS_HEAVY_TESTS sytrf_tests sytrf_mask_tests)
+list(APPEND BATCHLAS_HEAVY_TESTS sytrf_tests sytrf_mask_tests gtsv_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS norm_mask_tests ortho_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS steqr_mask_tests tridiag_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS stedc_mask_tests)
