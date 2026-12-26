@@ -40,36 +40,46 @@ select::Key key_of(const MatrixView<Scalar, MF>& A, const Dense<Scalar>& C, Tran
             {"m", A.rows()}, {"nrhs", C.cols()}, {"batch", A.batch_size()}};
 }
 
-// Do the views describe one C = alpha op(A) op(B) + beta C? Checks
-// (the only validation in the tree): extents agree, batch
-// sizes agree, positive lds, and a CSR offset stride of at least m + 1 (the bodies read ro[i + 1]).
+// The views must describe one C = alpha op(A) op(B) + beta C on every route: no vendor checks them, and a
+// call that got through read or wrote past an operand. Extents of 0 are legal. The offset stride must hold
+// one item's m + 1 offsets (the bodies read ro[i + 1]).
 template <typename Scalar, MatrixFormat MF>
-bool one_spmm(const MatrixView<Scalar, MF>& A, const Dense<Scalar>& Bm, const Dense<Scalar>& C, Transpose transA,
+void validate(const MatrixView<Scalar, MF>& A, const Dense<Scalar>& Bm, const Dense<Scalar>& C, Transpose transA,
               Transpose transB) {
-    const std::int64_t m = A.rows(), ka = A.cols();
-    if (m < 0 || ka < 0) return false;
     const bool an = transA == Transpose::NoTrans, bn = transB == Transpose::NoTrans;
-    const std::int64_t opa_rows = an ? m : ka, opa_cols = an ? ka : m;
+    const std::int64_t opa_rows = an ? A.rows() : A.cols(), opa_cols = an ? A.cols() : A.rows();
     const std::int64_t opb_rows = bn ? Bm.rows() : Bm.cols(), opb_cols = bn ? Bm.cols() : Bm.rows();
-    if (opa_cols != opb_rows || C.rows() != opa_rows || C.cols() != opb_cols) return false;
-    if (A.batch_size() != Bm.batch_size() || A.batch_size() != C.batch_size()) return false;
-    if (Bm.ld() <= 0 || C.ld() <= 0) return false;
-    if constexpr (MF == MatrixFormat::CSR) {
-        if (A.offset_stride() < m + 1 || A.matrix_stride() < 0) return false;
+    const bool conform = opa_rows >= 0 && opa_cols >= 0 && opb_cols >= 0 && opa_cols == opb_rows &&
+                         C.rows() == opa_rows && C.cols() == opb_cols && Bm.batch_size() == A.batch_size() &&
+                         C.batch_size() == A.batch_size();
+    if (!conform) {
+        auto dims = [](std::int64_t rows, std::int64_t cols, std::int64_t batch) {
+            return std::to_string(rows) + " x " + std::to_string(cols) + " (batch " + std::to_string(batch) + ")";
+        };
+        throw batchlas::invalid_argument("spmm: incompatible dimensions: op(A) is " +
+                                         dims(opa_rows, opa_cols, A.batch_size()) + ", op(B) is " +
+                                         dims(opb_rows, opb_cols, Bm.batch_size()) + " and C is " +
+                                         dims(C.rows(), C.cols(), C.batch_size()));
     }
-    return true;
+    if constexpr (MF == MatrixFormat::CSR) {
+        if (A.offset_stride() < A.rows() + 1 || A.matrix_stride() < 0)
+            throw batchlas::invalid_argument("spmm: A needs an offset stride of at least rows + 1 = " +
+                                             std::to_string(A.rows() + 1) + " and a nonnegative matrix stride, got " +
+                                             std::to_string(A.offset_stride()) + " and " +
+                                             std::to_string(A.matrix_stride()));
+    }
 }
 
-// Correctness only (R3). Direct has no GPU gate on purpose: its bodies use no local memory or
-// group collective, and the NETLIB (native_cpu) queue relies on it. One launch covers the batch
-// with one (ld, stride) per dense operand, so neither may be heterogeneous; a CSR view varies per
-// item only through nnz(b), which the bodies bound by row_offsets. m, k or nrhs 0 is a legal call
-// (the driver quick-returns on the host); an empty batch returns before selection. One cuSPARSE
-// term: a conjugated single-row B is an error status the vendor arm never
-// checks (C unwritten, a silent wrong answer). complex<double> N/N with one column ran clean once
-// defect 13's aligned scalars landed, so it is no longer refused (known-defects #17).
-// netlib's spmm throws `unsupported` per item for any transpose (netlib_lapack.cc), so Auto there
-// falls to Direct. No vendor reads per-item dense extents: no heterogeneous B or C.
+// Correctness only (R3); validate() has already checked the shapes. Direct has no GPU gate on purpose: its
+// bodies use no local memory or group collective, and the NETLIB (native_cpu) queue relies on it. One
+// launch covers the batch with one (ld, stride) per dense operand, so neither may be heterogeneous; a CSR
+// view varies per item only through nnz(b), which the bodies bound by row_offsets. m, k or nrhs 0 is a
+// legal call (the driver quick-returns on the host); an empty batch returns before selection. One cuSPARSE
+// term: a conjugated single-row B is an error status the vendor arm never checks (C unwritten, a silent
+// wrong answer). complex<double> N/N with one column ran clean once defect 13's aligned scalars landed, so
+// it is no longer refused (known-defects #17). netlib's spmm throws `unsupported` per item for any
+// transpose (netlib_lapack.cc), so Auto there falls to Direct. No vendor reads per-item dense extents: no
+// heterogeneous B or C.
 template <Backend B, typename Scalar, MatrixFormat MF>
 bool can_run(const SpmmChoice& c, const select::Device& d, const MatrixView<Scalar, MF>& A, const Dense<Scalar>& Bm,
              const Dense<Scalar>& C, Transpose transA, Transpose transB) {
@@ -80,8 +90,7 @@ bool can_run(const SpmmChoice& c, const select::Device& d, const MatrixView<Scal
             if constexpr (MF != MatrixFormat::CSR) {
                 return false;
             } else {
-                return one_spmm(A, Bm, C, transA, transB) && !Bm.is_heterogeneous() &&
-                       !C.is_heterogeneous() && C.cols() >= 0 && A.batch_size() >= 1;
+                return !Bm.is_heterogeneous() && !C.is_heterogeneous();
             }
         },
         [&](Vendor) {
@@ -130,8 +139,6 @@ std::size_t workspace(Queue& q, const SpmmChoice& c, const MatrixView<Scalar, MF
 
 }  // namespace ops::spmm
 
-// Deliberately no validate_params: a shape the native driver cannot take resolves to the vendor,
-// as before, which then reports it (or, vendor-free, there is no route).
 template <Backend Back, typename Scalar, MatrixFormat MFormat>
 Event spmm(Queue& ctx, const MatrixView<Scalar, MFormat>& A, const MatrixView<Scalar, MatrixFormat::Dense>& B_mat,
            const MatrixView<Scalar, MatrixFormat::Dense>& C, Scalar alpha, Scalar beta, Transpose transA,
@@ -140,6 +147,7 @@ Event spmm(Queue& ctx, const MatrixView<Scalar, MFormat>& A, const MatrixView<Sc
     (void)batchlas::detail::call_mask("spmm", A, B_mat, C);
     // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    ops::spmm::validate<Scalar, MFormat>(A, B_mat, C, transA, transB);
     // The coverage row's key: m, k = A as stored, n = nrhs.
     const coverage::Shape shape{.m = A.rows(), .n = C.cols(), .k = A.cols(), .batch = A.batch_size(),
                                 .transA = transA, .transB = transB};
@@ -162,6 +170,7 @@ size_t spmm_buffer_size(Queue& ctx, const MatrixView<Scalar, MFormat>& A, const 
                         Transpose transB) {
     (void)batchlas::detail::call_mask("spmm", A, B_mat, C);
     if (A.batch_size() == 0) return 0;
+    ops::spmm::validate<Scalar, MFormat>(A, B_mat, C, transA, transB);
     const auto c = select::pick<Back, Scalar>(
         ops::spmm::spec, ctx, ops::spmm::key_of<Scalar, MFormat>(A, C, transA, transB), ops::spmm::candidates<Scalar>(),
         [&](const auto& k, const auto& d) {
