@@ -40,7 +40,7 @@ BatchLAS uses the same compiler for its whole project (`docs/cpp-api.md`).
 ### 2c. AdaptiveCpp: the second SYCL implementation
 
 AdaptiveCpp 25.10 (@ref design_sycl_implementations): presets `acpp` / `acpp-tests` (trees
-`build-acpp*`). CI's `acpp-compile` job compiles every target (`generic`) and runs nothing. An acpp
+`build-acpp*`). CI's `acpp-compile` job compiles every target (`generic`) and runs the tests on the CPU. An acpp
 tree is gated against `tests/known-failures-acpp.txt` (`compare_failures.py --sycl-impl ACPP`).
 
 ## 3. Verifying the Toolchain

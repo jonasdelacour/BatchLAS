@@ -4,8 +4,8 @@
 
     .github/ci/check_built_tests.py <build-dir>
 
-For a compile-only job (acpp-compile): nothing runs the tests, so a test target that dropped
-out of `all` would never be compiled and nothing would say so. Reads `ctest --show-only=json-v1`;
+For the acpp-compile job: a test target that dropped out of `all` is named here, before the test
+run reports it as "Not Run". Reads `ctest --show-only=json-v1`;
 the first command word inside the build tree that is not a directory is the test's executable
 (tests/ctest_gpu_env.sh may wrap it), and it must exist and be executable. Tests whose command
 names nothing in the build tree (cmake -P, consumer_test.sh) are not build outputs.

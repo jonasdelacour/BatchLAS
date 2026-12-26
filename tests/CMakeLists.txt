@@ -806,6 +806,9 @@ function(batchlas_add_route_pinned_test test_name env)
     set_tests_properties(${_pinned} PROPERTIES
         LABELS "${_component};route-native"
         ENVIRONMENT "${_env}")
+    # gtest picks the twin's XML name (<name>_1.xml) by looking for the first one's file, so under
+    # a parallel ctest the two must not overlap or one overwrites the other's report.
+    set_property(TEST ${test_name} ${_pinned} APPEND PROPERTY RESOURCE_LOCK "${test_name}-gtest-xml")
 endfunction()
 
 foreach(test ${TEST_TARGETS})

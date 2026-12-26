@@ -21,17 +21,20 @@ traps. Linking an installed package is in [the C++ API](../cpp-api.md); build-sp
 
 ## Tested platforms
 
-Only the first row is exercised daily and gated by CI ([CI](../ci.md)); the rest are built and
+CI ([what it runs](../ci.md)) builds and tests one row, AdaptiveCpp on a CPU. The CUDA row is tested by
+CI only while its self-hosted runner is registered, which it is not yet; until then it is tested by
+hand before each release, and a run without it shows "CUDA NOT TESTED". The other rows are built and
 tested by hand, or untested.
 
 | | Compiler | GPU / arch | Status |
 | --- | --- | --- | --- |
-| Primary | `intel/llvm` DPC++ (clang 22) built `--cuda`, CUDA 13.3, Ubuntu 26.04 | RTX 4090, `sm_89` | Library, tests, benchmarks; CI GPU gate |
+| Primary | `intel/llvm` DPC++ (clang 22) built `--cuda`, CUDA 13.3, Ubuntu 26.04 | RTX 4090, `sm_89` | Library, tests, benchmarks; `scripts/gate.sh` before each release |
 | Second GPU box | same toolchain | RTX PRO 6000, `sm_120` | Built and tested; `sm_120` tables measured here |
 | AdaptiveCpp generic | AdaptiveCpp 25.10.0, LLVM 20, SSCP, CUDA 13.2 | RTX PRO 6000, `sm_120` | Experimental: built and tested; ledger `tests/known-failures-acpp.txt` |
 | AdaptiveCpp multipass CUDA | AdaptiveCpp `develop` (25.10.0+), `BATCHLAS_ACPP_TARGETS=cuda:sm_89`, CUDA 12.8 | RTX 4090, `sm_89` | Experimental: built and tested; ledger `tests/known-failures-acpp-cuda.txt` ([multipass CUDA](../design/sycl-implementations.md#sycl-impl-cuda-aot)) |
 | AdaptiveCpp multipass CUDA, LLVM 21 | AdaptiveCpp `develop` (25.10.0+) on LLVM 21, `cuda:sm_89`, CUDA 12.9 | RTX 4090, `sm_89` | Vendor-free install, `examples/consumer` (CMake and pkg-config, `-std=c++23`) and the header-only device examples built and run; test suite not run |
 | Apple GPU | AdaptiveCpp + local patches, Homebrew `llvm@21`, macOS 27 | M5 Max, Metal | float and complex<float> on the GPU ([below](#macos-apple-gpu-through-adaptivecpp-metal)) |
+| AdaptiveCpp on a CPU | AdaptiveCpp 25.10.0, LLVM 20, SSCP, OpenMP, CUDA off, Ubuntu 24.04 | none | Library, tests, benchmarks built and the tests run in CI on every pull request; ledger `tests/known-failures-acpp-cpu.txt` |
 | CPU only | oneAPI `icpx` 2025.x | none | Builds; no NVIDIA support |
 | AMD / ROCm | — | — | Unsupported (code paths only): no build or CI job compiles them, nothing runs them |
 | Windows | — | — | Untested |
