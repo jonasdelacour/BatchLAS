@@ -14,6 +14,19 @@ short hexadecimal ids are commits of the 1.0 release branch.
 
 ## [Unreleased] {#changelog-unreleased}
 
+### Added {#changelog-unreleased-added}
+
+- `inv` takes an optional trailing `info` span with one status per item, so a singular matrix can be
+  told from a good inverse. The call without it is unchanged and still does not report one.
+
+### Fixed {#changelog-unreleased-fixed}
+
+- `gemv` throws `invalid_argument` when `x` or `y` does not match `A` in length or batch size. Such a
+  call went to the vendor library before, which wrote past a `y` that was too short.
+- `ortho_buffer_size`, `lanczos_buffer_size`, `ritz_values_buffer_size`, `inv_buffer_size` and the
+  routines themselves no longer overflow 32-bit element counts at large batch sizes (1024 x 256 `ortho`
+  against an external basis at batch 32768, `lanczos` with n = 2048 at batch 512).
+
 ## [2.0.1] - 2026-12-26 {#changelog-2-0-1}
 
 Two fixes for wrong results on GPUs. The API and the ABI are those of 2.0.0.

@@ -2595,9 +2595,25 @@ BATCHLAS_API size_t ritz_values_buffer_size(Queue& ctx,
 /// @brief Computes the explicit inverse of each dense square matrix in the batch,
 ///        \f$ A_{\mathrm{inv}} := A^{-1} \f$, by LU factorisation (getrf()) and getri().
 ///
-/// `A` is copied into the workspace first and is not modified. Singular items are not
-/// reported: check the result where the input may be ill-conditioned.
+/// `A` is copied into the workspace first and is not modified.
 ///
+/// @param[in]  ctx       execution context/device queue
+/// @param[in]  A         matrices to invert, \f$n \times n\f$ per item; read only
+/// @param[out] Ainv      the inverses \f$A^{-1}\f$, \f$n \times n\f$ per item
+/// @param[out] workspace scratch of at least inv_buffer_size() bytes; contents undefined on return
+/// @param[out] info      per-item status, one int32 per batch item, as getrf()'s: 0 on success,
+///                       \f$i > 0\f$ if \f$U_{ii}\f$ is exactly zero, so the item has no inverse (its
+///                       `Ainv` is not meaningful). Empty span = not requested
+/// @return event to track operation completion
+/// @throws batchlas::invalid_argument if @p info is not empty and shorter than the batch
+template <Backend B, typename Scalar>
+BATCHLAS_API Event inv(Queue& ctx,
+                 const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                 const MatrixView<Scalar, MatrixFormat::Dense>& Ainv,
+                 Span<std::byte> workspace,
+                 Span<int32_t> info);
+
+/// @brief inv() without per-item status: singular items are not reported.
 /// @param[in]  ctx       execution context/device queue
 /// @param[in]  A         matrices to invert, \f$n \times n\f$ per item; read only
 /// @param[out] Ainv      the inverses \f$A^{-1}\f$, \f$n \times n\f$ per item
@@ -2619,7 +2635,7 @@ BATCHLAS_API size_t inv_buffer_size(Queue& ctx,
                  const MatrixView<Scalar, MatrixFormat::Dense>& A);
 
 /// @brief inv() returning a newly allocated result; workspace is leased from the
-///        Queue's arena. Returns without waiting.
+///        Queue's arena. Returns without waiting. Singular items are not reported.
 /// @param[in] ctx queue the work is enqueued on
 /// @param[in] A   matrices to invert, \f$n \times n\f$ per item; read only
 /// @return a new batch holding \f$A^{-1}\f$, \f$n \times n\f$ per item

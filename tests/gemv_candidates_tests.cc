@@ -443,54 +443,44 @@ TYPED_TEST(GemvCandidates, CanRunEqualsLaunch) {
     EXPECT_EQ(disagreements, 0);
 }
 
-// x or y disagreeing with A in batch or length: no native kernel may take it (one launch reads
-// A.batch_size() items of every view with one (m, n)), so native pins throw and Auto takes the
-// vendor, as the old shape builder did; vendor-free there is no route. The buffers are large
-// enough that a kernel ignoring the check would stay in bounds and show as a write.
-TYPED_TEST(GemvCandidates, MismatchedViewsHaveNoNativeRoute) {
-    using T = typename TestFixture::T;
-    static constexpr Backend B = TestFixture::B;
+// x or y disagreeing with A in batch or length: every route reads A.batch_size() items of every view
+// with one (m, n), so the call throws before selection, under Auto and under every pin. The buffers are
+// large enough that a kernel ignoring the check would stay in bounds and show as a write.
+template <Backend B, typename T>
+void expect_mismatched_views_throw(Queue& q) {
     const ScopedEnvVar clear("BATCHLAS_GEMV_ROUTE", nullptr);
-    Spec s{Transpose::Trans, 8, 6, 3};
-    auto p = make_problem<T>(s);
-    struct Case { const char* what; int xlen, xb, ylen, yb; };
-    const Case cases[] = {{"x too short", 7, 3, 6, 3}, {"y too long", 8, 3, 7, 3},
-                          {"x batch", 8, 2, 6, 3},     {"y batch", 8, 3, 6, 2}};
-    for (const auto& k : cases) {
-        const VectorView<T> X(p.mem.data() + p.x_off, k.xlen, k.xb, Inc{p.incx}, Stride{p.sx});
-        const VectorView<T> Y(p.mem.data() + p.y_off, k.ylen, k.yb, Inc{p.incy}, Stride{p.sy});
-        for (const C& c : gv::candidates<T>()) {
-            if (std::holds_alternative<gv::Vendor>(c)) continue;
-            const Pin pin("gemv", c);
-            try {
-                (void)gemv<B, T>(*this->ctx, p.A(), X, Y, p.alpha, p.beta, s.trans);
-                this->ctx->wait();
-                ADD_FAILURE() << k.what << " " << select::to_string(c) << " was accepted";
-            } catch (const std::invalid_argument& e) {
-                EXPECT_NE(std::string(e.what()).find("cannot run this shape"), std::string::npos)
-                    << k.what << ": " << e.what();
+    struct Case { const char* what; int dx, dxb, dy, dyb; };
+    const Case cases[] = {{"x too short", -1, 0, 0, 0}, {"x too long", 1, 0, 0, 0}, {"y too short", 0, 0, -1, 0},
+                          {"y too long", 0, 0, 1, 0},   {"x batch", 0, -1, 0, 0},   {"y batch", 0, 0, 0, -1}};
+    for (Transpose t : {Transpose::NoTrans, Transpose::Trans, Transpose::ConjTrans}) {
+        const Spec s{t, 8, 6, 3};
+        auto p = make_problem<T>(s);
+        for (const auto& k : cases) {
+            const VectorView<T> X(p.mem.data() + p.x_off, s.red() + k.dx, s.batch + k.dxb, Inc{p.incx}, Stride{p.sx});
+            const VectorView<T> Y(p.mem.data() + p.y_off, s.out() + k.dy, s.batch + k.dyb, Inc{p.incy}, Stride{p.sy});
+            auto refused = [&](const std::string& route) {
+                try {
+                    (void)gemv<B, T>(q, p.A(), X, Y, p.alpha, p.beta, t);
+                    q.wait();
+                    ADD_FAILURE() << k.what << " " << route << " was accepted";
+                } catch (const batchlas::invalid_argument& e) {
+                    EXPECT_NE(std::string(e.what()).find("gemv: incompatible dimensions"), std::string::npos)
+                        << k.what << " " << route << ": " << e.what();
+                }
+            };
+            refused("auto");
+            for (const C& c : gv::candidates<T>()) {
+                const Pin pin("gemv", c);
+                refused(select::to_string(c));
             }
         }
-        if constexpr (!TestFixture::kVendor) {
-            EXPECT_THROW(((void)gemv<B, T>(*this->ctx, p.A(), X, Y, p.alpha, p.beta, s.trans)), batchlas::NoRouteError)
-                << k.what;
-        }
+        const auto wrote = p.first_change(ub::download(p.mem.data(), p.mem.size(), 0), false);
+        ASSERT_FALSE(wrote.has_value()) << "a refused call wrote element " << wrote.value_or(0);
     }
-    const auto wrote = p.first_change(ub::download(p.mem.data(), p.mem.size(), 0), false);
-    ASSERT_FALSE(wrote.has_value()) << "a refused call wrote element " << wrote.value_or(0);
-    // Auto: the vendor (known-defects #1's ortho call goes the same way). It indexes by A's
-    // extents and batch, which stay inside this buffer.
-    if (TestFixture::kVendor)
-        for (const auto& k : cases) {
-            const VectorView<T> X(p.mem.data() + p.x_off, k.xlen, k.xb, Inc{p.incx}, Stride{p.sx});
-            const VectorView<T> Y(p.mem.data() + p.y_off, k.ylen, k.yb, Inc{p.incy}, Stride{p.sy});
-            EXPECT_EQ(traced_choice([&] {
-                          (void)gemv<B, T>(*this->ctx, p.A(), X, Y, p.alpha, p.beta, s.trans);
-                          this->ctx->wait();
-                      }),
-                      "vendor")
-                << k.what;
-        }
+}
+
+TYPED_TEST(GemvCandidates, MismatchedViewsThrowOnEveryRoute) {
+    expect_mismatched_views_throw<TestFixture::B, typename TestFixture::T>(*this->ctx);
 }
 
 // R6: a spelling that names nothing compiled throws instead of meaning Auto.
@@ -973,6 +963,12 @@ protected:
     }
 };
 TYPED_TEST_SUITE(GemvCandidatesCpu, Types);
+
+TYPED_TEST(GemvCandidatesCpu, MismatchedViewsThrowOnEveryRoute) {
+    if (!this->ctx) GTEST_SKIP() << "no queue";
+    if (this->ctx->device().type == DeviceType::GPU) GTEST_SKIP() << "a GPU queue";
+    expect_mismatched_views_throw<TypeParam::BackendVal, typename TypeParam::ScalarType>(*this->ctx);
+}
 
 TYPED_TEST(GemvCandidatesCpu, CpuQueueRunsDirectOrTheVendor) {
     using T = typename TypeParam::ScalarType;

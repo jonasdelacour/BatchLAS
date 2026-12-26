@@ -101,6 +101,7 @@ OrthoWorkspace<Scalar> ortho_layout(Queue& ctx,
     using float_t = typename base_type<Scalar>::type;
     constexpr auto fmt = MatrixFormat::Dense;
     const auto batch_size = A.batch_size();
+    const auto items = static_cast<std::size_t>(batch_size);  // element counts overflow int at large batch
 
     const bool is_cholesky = algo == OrthoAlgorithm::Cholesky || algo == OrthoAlgorithm::Chol2 ||
                              algo == OrthoAlgorithm::ShiftChol3;
@@ -108,7 +109,7 @@ OrthoWorkspace<Scalar> ortho_layout(Queue& ctx,
     const bool is_cgs = algo == OrthoAlgorithm::CGS2;
     const bool is_householder = algo == OrthoAlgorithm::Householder;
 
-    auto ATA = pool.allocate<Scalar>(ctx, k * k * batch_size);
+    auto ATA = pool.allocate<Scalar>(ctx, items * k * k);
     auto matAmem = pool.allocate<Scalar*>(ctx, batch_size);
     auto matATAmem = pool.allocate<Scalar*>(ctx, batch_size);
     (void)matAmem;
@@ -117,22 +118,22 @@ OrthoWorkspace<Scalar> ortho_layout(Queue& ctx,
     auto C = MatrixView<Scalar, fmt>(ATA.data(), k, k, k, k * k, batch_size, matATAmem.data()).with_batch_mask(mask);
     auto potrf_ws = pool.allocate<std::byte>(ctx, is_cholesky ? potrf_buffer_size<B>(ctx, C, Uplo::Lower) : 0);
 
-    auto diags = pool.allocate<float_t>(ctx, is_svqb ? batch_size * k : 0);
-    auto lambdas = pool.allocate<float_t>(ctx, is_svqb ? batch_size * k : 0);
+    auto diags = pool.allocate<float_t>(ctx, is_svqb ? items * k : 0);
+    auto lambdas = pool.allocate<float_t>(ctx, is_svqb ? items * k : 0);
     auto syev_ws = pool.allocate<std::byte>(
         ctx, is_svqb ? syev_buffer_size<B>(ctx, C, lambdas, JobType::EigenVectors, Uplo::Lower) : 0);
-    auto output_basis = pool.allocate<Scalar>(ctx, is_svqb ? batch_size * m * k : 0);
+    auto output_basis = pool.allocate<Scalar>(ctx, is_svqb ? items * m * k : 0);
 
-    auto Ymem = pool.allocate<Scalar>(ctx, is_cgs ? batch_size * m : 0);
+    auto Ymem = pool.allocate<Scalar>(ctx, is_cgs ? items * m : 0);
 
     // geqrf/orgqr work on columns, so the row arm QRs an m x k transposed copy.
     const bool transposed_copy = is_householder && row_arm;
-    auto At = pool.allocate<Scalar>(ctx, transposed_copy ? m * k * batch_size : 0);
+    auto At = pool.allocate<Scalar>(ctx, transposed_copy ? items * m * k : 0);
     auto Atptrs = pool.allocate<Scalar*>(ctx, transposed_copy ? batch_size : 0);
     auto H = transposed_copy
                  ? MatrixView<Scalar, fmt>(At.data(), m, k, m, m * k, batch_size, Atptrs.data()).with_batch_mask(mask)
                  : A;
-    auto tau = pool.allocate<Scalar>(ctx, is_householder ? k * batch_size : 0);
+    auto tau = pool.allocate<Scalar>(ctx, is_householder ? items * k : 0);
     auto geqrf_ws = pool.allocate<std::byte>(ctx, is_householder ? geqrf_buffer_size<B>(ctx, H, tau) : 0);
     auto orgqr_ws = pool.allocate<std::byte>(ctx, is_householder ? orgqr_buffer_size<B>(ctx, H, tau) : 0);
 
@@ -475,7 +476,7 @@ Event ortho(Queue& ctx,
     auto inv_transA = transA == trans ? no_trans : trans;
     auto inv_transM = transM == trans ? no_trans : trans;
     auto batch_size = A.batch_size();
-    auto MAmem = pool.allocate<Scalar>(ctx, nM*nA * batch_size);
+    auto MAmem = pool.allocate<Scalar>(ctx, static_cast<std::size_t>(batch_size) * nM * nA);
     // A carries the call's mask even when only M did, so its own ortho skips the same items.
     const auto Am = A.with_batch_mask(mask);
     auto orthoworkspace = pool.allocate<std::byte>(ctx, ortho_buffer_size<B>(ctx, Am, transA, algo));
@@ -515,7 +516,7 @@ size_t ortho_buffer_size(Queue& ctx,
     }
 
     return  BumpAllocator::allocation_size<std::byte>(ctx, ortho_buffer_size<B>(ctx, A.with_batch_mask(mask), transA, algo)) +
-            BumpAllocator::allocation_size<Scalar>(ctx, nM*nA * batch_size);
+            BumpAllocator::allocation_size<Scalar>(ctx, static_cast<std::size_t>(batch_size) * nM * nA);
 }
 
 #define ORTHO_INSTANTIATE(back, fp) \

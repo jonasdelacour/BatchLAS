@@ -173,3 +173,12 @@ TYPED_TEST(RitzValuesTest, SparseExactWorkspaceInPoisonedArena) {
     const VectorView<RealType> w(ritz_vals);
     EXPECT_VERIFY(ScalarType, verify::Check::values, n, MV::values_error(w, ref, norm2, w.all_items()));
 }
+
+// Sizes only, on null views: n * k * batch passes 2^31.
+TEST(RitzValuesBufferSize, LargeBatchDoesNotOverflow) {
+    Queue ctx(Device::default_device());
+    const int n = 1024, k = 64, batch = 32768;
+    const MatrixView<float, MatrixFormat::Dense> A(nullptr, n, n, n, n * n, batch), V(nullptr, n, k, n, n * k, batch);
+    const VectorView<float> w(nullptr, k, batch);
+    EXPECT_GE(ritz_values_buffer_size(ctx, A, V, w), std::size_t(n) * k * batch * sizeof(float));
+}

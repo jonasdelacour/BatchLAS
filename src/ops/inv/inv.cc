@@ -34,7 +34,7 @@ InvWorkspace<Scalar> inv_layout(Queue& ctx,
         MatrixView<Scalar, MatrixFormat::Dense>(data.data(),
                                                 A.rows(), A.cols(), A.ld(), A.stride(), A.batch_size(),
                                                 ptrs.data()).with_batch_mask(A.batch_mask()),
-        pool.allocate<int64_t>(ctx, A.rows() * A.batch_size()),
+        pool.allocate<int64_t>(ctx, static_cast<std::size_t>(A.rows()) * A.batch_size()),
         pool.allocate<std::byte>(ctx, getri_buffer_size<B>(ctx, A)),
         pool.allocate<std::byte>(ctx, getrf_buffer_size<B>(ctx, A)),
     };
@@ -44,7 +44,11 @@ template <Backend B, typename Scalar>
 Event inv(Queue& ctx,
           const MatrixView<Scalar, MatrixFormat::Dense>& A_,
           const MatrixView<Scalar, MatrixFormat::Dense>& Ainv_,
-          Span<std::byte> workspace) {
+          Span<std::byte> workspace,
+          Span<int32_t> info) {
+    if (!info.empty() && info.size() < static_cast<std::size_t>(A_.batch_size()))
+        throw batchlas::invalid_argument("inv: info has " + std::to_string(info.size()) +
+                                         " entries for a batch of " + std::to_string(A_.batch_size()));
     // Both operands carry the call's mask whichever brought it.
     const auto mask = detail::call_mask("inv", A_, Ainv_);
     const bool adopt = !mask.empty() && A_.batch_size() == Ainv_.batch_size();
@@ -55,9 +59,17 @@ Event inv(Queue& ctx,
     (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(ctx, ws.Acopy, A);
     // (void) on an Event: deliberate. This Queue is in-order, so the next submission
     // is already ordered after this one and the Event carries nothing the caller needs.
-    (void)getrf<B>(ctx, ws.Acopy, ws.pivots, ws.getrf_ws);
+    (void)getrf<B>(ctx, ws.Acopy, ws.pivots, ws.getrf_ws, info);
     (void)getri<B>(ctx, ws.Acopy, Ainv, ws.pivots, ws.getri_ws);
     return ctx.get_event();
+}
+
+template <Backend B, typename Scalar>
+Event inv(Queue& ctx,
+          const MatrixView<Scalar, MatrixFormat::Dense>& A,
+          const MatrixView<Scalar, MatrixFormat::Dense>& Ainv,
+          Span<std::byte> workspace) {
+    return inv<B, Scalar>(ctx, A, Ainv, workspace, Span<int32_t>{});
 }
 
 template <Backend B, typename Scalar>
@@ -83,6 +95,7 @@ Matrix<Scalar, MatrixFormat::Dense> inv(Queue& ctx,
 }
 
 #define INV_INSTANTIATE(back, fp) \
+template Event inv<back, BATCHLAS_UNPAREN fp>(Queue&, const MatrixView<BATCHLAS_UNPAREN fp, MatrixFormat::Dense>&, const MatrixView<BATCHLAS_UNPAREN fp, MatrixFormat::Dense>&, Span<std::byte>, Span<int32_t>); \
 template Event inv<back, BATCHLAS_UNPAREN fp>(Queue&, const MatrixView<BATCHLAS_UNPAREN fp, MatrixFormat::Dense>&, const MatrixView<BATCHLAS_UNPAREN fp, MatrixFormat::Dense>&, Span<std::byte>); \
 template size_t inv_buffer_size<back, BATCHLAS_UNPAREN fp>(Queue&, const MatrixView<BATCHLAS_UNPAREN fp, MatrixFormat::Dense>&); \
 template Matrix<BATCHLAS_UNPAREN fp, MatrixFormat::Dense> inv<back, BATCHLAS_UNPAREN fp>(Queue&, const MatrixView<BATCHLAS_UNPAREN fp, MatrixFormat::Dense>&);

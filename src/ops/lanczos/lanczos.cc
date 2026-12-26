@@ -57,11 +57,12 @@ Event lanczos(Queue& ctx,
 
     auto batch_size = A.batch_size();
     auto n = A.rows();
+    const auto items = static_cast<std::size_t>(batch_size);  // element counts overflow int at large batch
 
-    auto Vmem = pool.allocate<Real>(ctx, (1+n)*n*batch_size);
-    auto V_vectormem = pool.allocate<Real>(ctx, n*2*batch_size);
-    auto alphas = pool.allocate<Real>(ctx, n*batch_size);
-    auto betas = pool.allocate<Real>(ctx, n*batch_size);
+    auto Vmem = pool.allocate<Real>(ctx, items*(1+n)*n);
+    auto V_vectormem = pool.allocate<Real>(ctx, items*n*2);
+    auto alphas = pool.allocate<Real>(ctx, items*n);
+    auto betas = pool.allocate<Real>(ctx, items*n);
 
     // Batched SpMV is not supported so we have to represent our vector as a dense matrix padded with an extra column (to prevent fallback to SpMV)
     // Known defect: both columns are multiplied, one is consumed.
@@ -159,7 +160,7 @@ Event lanczos(Queue& ctx,
     };
 
     // Allocate workspace and compute eigenvalues/eigenvectors of the tridiagonal matrix
-    auto Q_eigenvectors = pool.allocate<Real>(ctx, jobz == JobType::EigenVectors ? n * n * batch_size : 0);
+    auto Q_eigenvectors = pool.allocate<Real>(ctx, jobz == JobType::EigenVectors ? items * n * n : 0);
     const auto steqr_params = lanczos_steqr_params<Real>();
     auto steqr_ws = pool.allocate<std::byte>(ctx, steqr_buffer_size<Real>(
                                                 ctx,
@@ -212,16 +213,17 @@ size_t lanczos_buffer_size(
 ) {
     auto n = A.rows();
     auto batch_size = A.batch_size();
+    const auto items = static_cast<std::size_t>(batch_size);
     auto padded_vector_view = MatrixView(V.data_ptr(), n, 2, n, (n+1)*n, batch_size);
     auto padded_output_vector_view = MatrixView(V.data_ptr(), n, 2, n, (2)*n, batch_size);
     auto single_vector_view = MatrixView(V.data_ptr(), n, 1, n, (n+1)*n, batch_size);
     auto subspace_view = MatrixView(V.data_ptr(), n, n - 1, n, (n+1)*n, batch_size);  // ortho's largest basis, v_0..v_{n-2}
 
     // Basic memory required for Lanczos iteration
-    size_t basic_size = BumpAllocator::allocation_size<Real>(ctx, (n+1)*n*batch_size) +
-                      BumpAllocator::allocation_size<Real>(ctx, n*2*batch_size) +
-                      BumpAllocator::allocation_size<Real>(ctx, n*batch_size) +    // alphas
-                      BumpAllocator::allocation_size<Real>(ctx, n*batch_size) +    // betas
+    size_t basic_size = BumpAllocator::allocation_size<Real>(ctx, items*(n+1)*n) +
+                      BumpAllocator::allocation_size<Real>(ctx, items*n*2) +
+                      BumpAllocator::allocation_size<Real>(ctx, items*n) +    // alphas
+                      BumpAllocator::allocation_size<Real>(ctx, items*n) +    // betas
                       BumpAllocator::allocation_size<Real*>(ctx, batch_size) * 3 +
                       BumpAllocator::allocation_size<std::byte>(ctx, ortho_buffer_size<B>(ctx, single_vector_view, subspace_view, Transpose::NoTrans, Transpose::NoTrans, params.ortho_algorithm, params.ortho_iterations));
     if constexpr (!(MF == MatrixFormat::Dense)) {
@@ -238,8 +240,8 @@ size_t lanczos_buffer_size(
 
     // Eigenvector memory (only if needed)
     size_t eigenvectors_size = (jobz == JobType::EigenVectors) ?
-                             BumpAllocator::allocation_size<Real>(ctx, n*n*batch_size) :
-                             BumpAllocator::allocation_size<Real>(ctx, n*batch_size);
+                             BumpAllocator::allocation_size<Real>(ctx, items*n*n) :
+                             BumpAllocator::allocation_size<Real>(ctx, items*n);
 
     size_t sort_size = sort_buffer_size(ctx, W, V, jobz);
     return basic_size  + eigenvectors_size + sort_size;

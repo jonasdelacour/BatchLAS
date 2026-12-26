@@ -21,8 +21,8 @@ row of `tuned/gemv.<device>.txt` that `can_run` admits; last resort `vendor`, th
 | `direct` | `ops::gemv::gemv_native_direct` | 1, 2, 4 | native term; no GPU term (builds for `native_cpu`) |
 | `vendor` | `backend::gemv_vendor` | — | `!A.is_heterogeneous()` |
 
-The native term refuses a heterogeneous \f$A\f$, negative extents and `batch < 1`, and requires
-\f$x\f$ and \f$y\f$ to match \f$A\f$ in batch and length ([shape builder contract](#gemv-the-shape-builder-contract));
+The native term refuses a heterogeneous \f$A\f$. Before selection `gemv` throws `invalid_argument` unless
+\f$x\f$ and \f$y\f$ match \f$A\f$ in batch and length ([shape builder contract](#gemv-the-shape-builder-contract));
 `m == 0 || n == 0` quick-returns. `has_sg32` comes from `sycl::info::device::sub_group_sizes` via
 `Device::supports_sub_group_size`; `get_property(MAX_SUB_GROUP_SIZE)` returns `sub_group_sizes()[0]`
 and is wrong both ways, and a `reqd_sub_group_size(32)` launch on a device without 32 aborts.
