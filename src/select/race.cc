@@ -253,9 +253,10 @@ std::shared_ptr<const std::vector<std::string>> shipped_order(const RuleSet& set
 
 Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
              const std::function<bool(const std::string&)>& runnable) {
+    Ticket t;
+    if (set.arms < 2) return t;
     State& s = state();
     std::unique_lock<std::recursive_mutex> lock(s.mu);
-    Ticket t;
     const EntryPtr e = find_or_open(s, set, device, dtype, key, runnable);
     if (!e) return t;
     if (!e->winner.empty()) {
@@ -288,12 +289,22 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
     return t;
 }
 
+std::string winner(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key) {
+    State& s = state();
+    std::lock_guard<std::recursive_mutex> lock(s.mu);
+    if (const auto it = s.fast.find(memo_key(set, device, dtype, key)); it != s.fast.end()) return it->second->winner;
+    load(s);
+    const auto it = s.entries.find(make_entry(set, device, dtype, key)->key);
+    return it == s.entries.end() ? std::string{} : it->second->winner;
+}
+
 std::vector<std::string> arms(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
                               const std::function<bool(const std::string&)>& runnable) {
+    std::vector<std::string> out;
+    if (set.arms < 2) return out;
     State& s = state();
     std::unique_lock<std::recursive_mutex> lock(s.mu);
     const EntryPtr e = find_or_open(s, set, device, dtype, key, runnable);
-    std::vector<std::string> out;
     if (!e) return out;
     // Raced in this process: every arm, so a size taken before and after the end of the race agree.
     if (e->arms.empty()) out.push_back(e->winner);

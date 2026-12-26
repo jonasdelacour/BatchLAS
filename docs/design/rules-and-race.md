@@ -25,7 +25,7 @@ lists did not reach. The lists are not a tuning product: no build step, hash or 
 ## Rules and race: the race {#rules-and-race-the-race}
 
 In `race` mode the first call of a shape fixes its arms, at most eight kernels for gemm
-and four for every other op: the winners of up to two settled shapes near it, then the rules' order.
+one for spmm, which takes its rules, and four for every other op: the winners of up to two settled shapes near it, then the rules' order.
 Four covers every kernel of most ops, so there the rules only decide which one runs first. Successive calls run different arms on the
 caller's own data. Every arm is a correct kernel, so nothing is copied and no result is thrown away;
 the cost is that some early calls run a slower kernel.
@@ -44,8 +44,8 @@ the cost is that some early calls run a slower kernel.
   are the side and the transpose, since they change which nested calls an arm makes. The
   number of nonzeros is not: spmm calls that differ only in sparsity share one race.
 - **Threads.** One thread times at a time. The others run the leader so far, untimed.
-- **Workspace.** `<op>_buffer_size` returns the most any arm of the shape needs
-  (`select::workspace_of`), so a buffer sized before, during or after a race serves every call. An
+- **Workspace.** `<op>_buffer_size` returns the most any arm of the shape needs, and
+  what the winner needs once the race is settled (`select::workspace_of`), so a buffer sized before, during or after a race serves every call. An
   arm that needs more than both the rules' pick and the device's scratch budget is not counted, and
   an arm that does not fit the caller's workspace does not run.
 

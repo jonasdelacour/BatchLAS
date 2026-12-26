@@ -45,7 +45,7 @@ struct Rule {
 struct RuleSet {
     std::string_view op;
     std::string_view weights;     ///< the log keys as "<field>:<weight>", as in a table's `# keys:`
-    std::size_t arms;             ///< kernels per race
+    std::size_t arms;             ///< kernels per race; 1: the op takes its rules
     std::span<const Rule> rules;  ///< first match first
 };
 
@@ -98,6 +98,9 @@ private:
 /// neighbours, then ranked(), restricted to @p runnable, at most `arms`.
 BATCHLAS_API Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key,
                           const std::function<bool(const std::string&)>& runnable);
+
+/// The settled winner of this key, else empty.
+BATCHLAS_API std::string winner(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key);
 
 /// Every arm a later enter() of this key may return: what a workspace query must cover.
 BATCHLAS_API std::vector<std::string> arms(const RuleSet& set, std::string_view device, std::string_view dtype,

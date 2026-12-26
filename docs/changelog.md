@@ -21,6 +21,11 @@ short hexadecimal ids are commits of the 1.0 release branch.
   likeliest kernels during a program's own calls and remembers the winner
   (@ref design_rules_and_race).
 
+### Fixed {#changelog-unreleased-fixed}
+
+- `trmm` in single precision on CUDA no longer calls cuBLAS for a left-side matrix of order 64 or more
+  with 2097152 to 4194303 columns, where cuBLAS fails with an error. It takes a native kernel instead.
+
 ## [2.0.1] - 2026-12-26 {#changelog-2-0-1}
 
 Two fixes for wrong results on GPUs. The API and the ABI are those of 2.0.0.

@@ -204,7 +204,8 @@ TEST_F(RaceTest, StartsWithTheRuleAndSettlesOnTheFastest) {
 // An idle GPU runs a kernel several times slower: one such run must not cost the fastest arm its place.
 TEST_F(RaceTest, OneSlowRunDoesNotDropTheFastestArm) {
     const auto key = syev_key(100, 64);
-    const std::map<std::string, double> idle{{"blocked", 3.0}, {"vendor", 1.0}}, busy{{"blocked", .5}, {"vendor", 1.0}};
+    const std::map<std::string, double> idle{{"blocked", 30.0}, {"vendor", 10.0}},
+        busy{{"blocked", 1.0}, {"vendor", 10.0}};
     for (int i = 0; i < 4; ++i) call(key, idle);
     EXPECT_EQ(settle(key, busy), "blocked");
 }
@@ -389,6 +390,30 @@ TEST_F(RaceRunTest, ASizeTakenAtAnyMomentCoversEveryArm) {
     ScopedEnvVar rules("BATCHLAS_SELECT", "rules");
     EXPECT_EQ(size(100), 7u);
     EXPECT_EQ(run(100), "blocked");
+}
+
+TEST_F(RaceRunTest, ASettledShapeSizesItsWinnerOnly) {
+    int asked = 0;
+    const auto count = [&] {
+        asked = 0;
+        (void)sel::workspace_of<B, float>(batchlas::ops::syev::spec, q_, syev_key(100, 64),
+                                          batchlas::ops::syev::candidates<float>(), can_run,
+                                          [&](const Choice& c) { return ++asked, need(c, 100); });
+        return asked;
+    };
+    EXPECT_GT(count(), 1);
+    for (int i = 0; i < 8; ++i) run(100);
+    ASSERT_EQ(run(100), "vendor");
+    EXPECT_EQ(count(), 1) << "a losing arm's size can cost more than the call: spmm's walks host memory";
+}
+
+TEST_F(RaceTest, AnOpWithOneArmDoesNotRace) {
+    const auto& spmm = *race::rules_of("spmm");
+    const sel::Key key{{"transA", "N"}, {"transB", "N"}, {"m", 64}, {"nrhs", 4}, {"batch", 64}};
+    const auto any = [](const std::string&) { return true; };
+    EXPECT_FALSE(race::enter(spmm, "gpu", "float", key, any).timed());
+    EXPECT_TRUE(race::enter(spmm, "gpu", "float", key, any).spelling.empty()) << "the caller takes the rules";
+    EXPECT_TRUE(race::arms(spmm, "gpu", "float", key, any).empty());
 }
 
 TEST_F(RaceRunTest, AnArmAboveTheScratchBudgetIsNotSizedFor) {

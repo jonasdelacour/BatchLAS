@@ -54,6 +54,13 @@ select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& B, Side side, Transpos
 // budget; triangular puts its tile list in grid y, which no chunking shrinks.
 // Every vendor loop (cuBLAS, rocBLAS, netlib) runs each item at the top-level (m, n), a wrong
 // answer for a heterogeneous batch, so the vendor is refused one on every backend too.
+// evidence: docs/design/known-defects.md#defect-25-cublas-strmm-column-window
+template <Backend B, typename Scalar>
+bool vendor_fails(const MV<Scalar>& A, const MV<Scalar>& C, Side side) {
+    return B == Backend::CUDA && std::is_same_v<Scalar, float> && side == Side::Left && A.rows() >= 64 &&
+           C.cols() >= (1 << 21) && C.cols() < (1 << 22);
+}
+
 template <Backend B, typename Scalar>
 bool can_run(const TrmmChoice& c, const select::Device& d, Queue& q, const MV<Scalar>& A, const MV<Scalar>& Bm,
              const MV<Scalar>& C, Side side) {
@@ -70,7 +77,7 @@ bool can_run(const TrmmChoice& c, const select::Device& d, Queue& q, const MV<Sc
         },
         [&](Expand) { return native && backend::detail::expansion_chunk<Scalar>(q, A.rows(), 1,
                                                                                 d.max_groups_yz) >= 1; },
-        [&](Vendor) { return d.has_vendor && homogeneous && !masked; },
+        [&](Vendor) { return d.has_vendor && homogeneous && !masked && !vendor_fails<B, Scalar>(A, C, side); },
     }, c);
 }
 

@@ -168,6 +168,7 @@ constexpr std::array potrs{
     Rule{"", "fused trsm"},
 };
 
+// Not raced: each kernel moves the CSR arrays between host and GPU, so a run changes the other's next time.
 constexpr std::array spmm{
     Rule{"m<=1 batch>4", "direct vendor"},
     Rule{"batch<=8 transA!=N m<=192", "vendor direct"},
@@ -266,7 +267,7 @@ constexpr std::array sets{
     RuleSet{"potrf", "n:3 batch:1", 4, potrf},
     RuleSet{"potri", "n:3 batch:1", 4, potri},
     RuleSet{"potrs", "n:2 nrhs:1 batch:1", 4, potrs},
-    RuleSet{"spmm", "m:1 nrhs:1 batch:1", 4, spmm},
+    RuleSet{"spmm", "m:1 nrhs:1 batch:1", 1, spmm},
     RuleSet{"sygst", "n:3 batch:1", 4, sygst},
     RuleSet{"sygvd", "n:3 batch:1", 4, sygvd},
     RuleSet{"symm", "m:1 n:1 batch:1", 4, symm},

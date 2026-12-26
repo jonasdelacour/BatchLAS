@@ -686,7 +686,7 @@ decltype(auto) run(const OpSpec& op, Queue& q, const Key& key, const std::array<
     return done;
 }
 
-/// The workspace of `<op>_buffer_size`: need(choice) for the picked choice. In a race, the most any
+/// The workspace of `<op>_buffer_size`: need(choice) for the picked choice. In an open race, the most any
 /// arm needs, leaving out arms above both the rules' pick and the device's scratch budget.
 template <Backend B, typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Need>
 std::size_t workspace_of(const OpSpec& op, const Queue& q, const Key& key, const std::array<Choice, N>& candidates,
@@ -695,8 +695,16 @@ std::size_t workspace_of(const OpSpec& op, const Queue& q, const Key& key, const
         if (const race::RuleSet* rules = detail::active_rules(op.name())) {
             const Device& d = device_of<B>(q, op.vendor);
             auto ok = [&](const Choice& c) { return can_run(c, d); };
+            const auto budget = static_cast<std::size_t>(std::max<std::int64_t>(0, d.scratch_budget));
+            // Settled: only the winner runs, and sizes only shrink over time, so an older one still fits.
+            if (rules->arms > 1) {
+                const std::string won = race::winner(*rules, detail::race_device(q, d), dtype_name<Scalar>(), key);
+                const Choice* c = won.empty() ? nullptr : detail::candidate<Scalar>(candidates, won);
+                if (c && ok(*c))
+                    if (const std::size_t bytes = need(*c); bytes <= budget) return bytes;
+            }
             std::size_t most = need(pick<B, Scalar>(op, d, key, candidates, can_run));
-            const std::size_t cap = std::max(most, static_cast<std::size_t>(std::max<std::int64_t>(0, d.scratch_budget)));
+            const std::size_t cap = std::max(most, budget);
             const auto arms = race::arms(*rules, detail::race_device(q, d), dtype_name<Scalar>(), key,
                                          detail::runnable_spelling<Scalar>(candidates, ok));
             for (const std::string& a : arms)
