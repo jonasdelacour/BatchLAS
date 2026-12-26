@@ -904,7 +904,8 @@ template <typename T>
 class ShortCalls : public ::testing::Test {
 protected:
     static constexpr int n = 13, nrhs = 3, batch = 5;
-    Queue q;
+    // Metal has no device fp64: the double cases run on the CPU device there instead.
+    Queue q = test_utils::kNativeGpuLacksFp64 && std::is_same_v<Real<T>, double> ? Queue(Device("cpu")) : Queue();
 
     template <typename Fill>
     Matrix<T> make(int cols, Fill fill) {
@@ -1105,7 +1106,18 @@ TYPED_TEST(ShortCalls, BlasOptionsCanBeOmitted) {
     check("hemm", [&](auto& C) { (void)hemm(q, A, B, C); }, [&](auto& C) { (void)hemm(q, A, B, C, HemmOptions<T>{}); });
     check("syrk", [&](auto& C) { (void)syrk(q, B, C); }, [&](auto& C) { (void)syrk(q, B, C, SyrkOptions<T>{}); });
     check("herk", [&](auto& C) { (void)herk(q, B, C); }, [&](auto& C) { (void)herk(q, B, C, HerkOptions<T>{}); });
-    check("syr2k", [&](auto& C) { (void)syr2k(q, A, B, C); }, [&](auto& C) { (void)syr2k(q, A, B, C, Syr2kOptions<T>{}); });
+    // Without a vendor library, complex syr2k has no kernel on some devices (Metal); both spellings say so.
+    bool routed = true;
+    try {
+        auto C = this->general(n, 3);
+        (void)syr2k(q, A, B, C, Syr2kOptions<T>{});
+    } catch (const batchlas::NoRouteError&) {
+        routed = false;
+        auto C = this->general(n, 3);
+        EXPECT_TRUE(ComplexScalar<T>) << "real syr2k has a native kernel";
+        EXPECT_THROW((void)syr2k(q, A, B, C), batchlas::NoRouteError);
+    }
+    if (routed) check("syr2k", [&](auto& C) { (void)syr2k(q, A, B, C); }, [&](auto& C) { (void)syr2k(q, A, B, C, Syr2kOptions<T>{}); });
     check("her2k", [&](auto& C) { (void)her2k(q, A, B, C); }, [&](auto& C) { (void)her2k(q, A, B, C, Her2kOptions<T>{}); });
     check("trmm", [&](auto& C) { (void)trmm(q, A, B, C); }, [&](auto& C) { (void)trmm(q, A, B, C, TrmmOptions<T>{}); });
     check("trsm", [&](auto& C) { (void)trsm(q, A, C); }, [&](auto& C) { (void)trsm(q, A, C, TrsmOptions<T>{}); });
@@ -1138,18 +1150,18 @@ TYPED_TEST(ShortCalls, SpmmMatchesTheDenseProduct) {
 TEST(OptionsApi, RealHermitianNamesRunTheSymmetricOp) {
     Queue q;
     constexpr int n = 11, k = 6, batch = 3;
-    Matrix<double> A(n, k, batch), At(k, n, batch), B(n, k, batch), S(n, n, batch), C0(n, n, batch), D0(n, k, batch);
+    Matrix<float> A(n, k, batch), At(k, n, batch), B(n, k, batch), S(n, n, batch), C0(n, n, batch), D0(n, k, batch);
     unsigned seed = 1;
     for (auto* M : {&A, &At, &B, &C0, &D0}) (void)M->fill_random(q, false, seed++);
     (void)S.fill_random(q, true, seed);
     q.wait();
-    const auto same = [&](const char* what, const Matrix<double>& init, auto hermitian, auto symmetric) {
+    const auto same = [&](const char* what, const Matrix<float>& init, auto hermitian, auto symmetric) {
         auto got = init.clone(), want = init.clone();
         hermitian(got);
         symmetric(want);
         q.wait();
-        EXPECT_EQ(std::memcmp(got.data().data(), want.data().data(), got.data().size() * sizeof(double)), 0) << what;
-        EXPECT_NE(std::memcmp(got.data().data(), init.data().data(), got.data().size() * sizeof(double)), 0)
+        EXPECT_EQ(std::memcmp(got.data().data(), want.data().data(), got.data().size() * sizeof(float)), 0) << what;
+        EXPECT_NE(std::memcmp(got.data().data(), init.data().data(), got.data().size() * sizeof(float)), 0)
             << what << " did nothing";
     };
     same("herk N", C0, [&](auto& C) { (void)herk(q, A, C, {.alpha = 2.0, .beta = -1.0, .uplo = Uplo::Upper}); },
