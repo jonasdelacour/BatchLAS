@@ -11,6 +11,7 @@
 
 #include <batchlas/util/mempool.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/potri/choice.hh>
 #include <src/ops/potri/potri_native.hh>
 #include <src/select/select.hh>
@@ -71,15 +72,12 @@ Event launch(Queue& q, const PotriChoice& c, const MV<Scalar>& A, Uplo uplo, boo
     }, c);
 }
 
-// n below 1 (batch 0 returned earlier, a no-op) or a heterogeneous batch has no kernel.
+// A heterogeneous batch has no kernel.
 template <class Scalar>
 void throw_if_unservable(const MV<Scalar>& A, const char* who) {
     if (A.is_heterogeneous())
-        throw batchlas::internal_error(std::string(who) +
-                                       ": a heterogeneous batch (per-item active dims), which no potri kernel serves.");
-    if (A.rows() >= 1) return;
-    throw batchlas::internal_error(std::string(who) + ": n = " + std::to_string(A.rows()) +
-                                   " is an empty problem, which no potri kernel serves.");
+        throw batchlas::invalid_argument(std::string(who) +
+                                         ": a heterogeneous batch (per-item active dims), which no potri kernel serves.");
 }
 
 }  // namespace ops::potri
@@ -89,12 +87,13 @@ Event potri(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo u
             Span<std::byte> work_space,
             Span<int32_t> info) {
     potri_validate_params<Scalar>(A, uplo);
-    (void)detail::call_mask("potri", A);
+    const auto mask = detail::call_mask("potri", A);
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
     ops::potri::throw_if_unservable<Scalar>(A, "potri");
     if (!info.empty() && info.size() < static_cast<std::size_t>(A.batch_size()))
         throw batchlas::invalid_argument("potri: info has " + std::to_string(info.size()) + " entries for a batch of " +
                                          std::to_string(A.batch_size()));
+    if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
     const coverage::Shape shape{.m = A.rows(), .n = A.rows(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     return select::run<Back, Scalar>(
         ops::potri::spec, ctx, ops::potri::key_of<Scalar>(A), ops::potri::candidates<Scalar>(),
@@ -112,7 +111,7 @@ template <Backend Back, typename Scalar>
 size_t potri_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo) {
     potri_validate_params<Scalar>(A, uplo);
     (void)detail::call_mask("potri_buffer_size", A);
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || A.rows() == 0) return 0;
     ops::potri::throw_if_unservable<Scalar>(A, "potri_buffer_size");
     const auto c = select::pick<Back, Scalar>(
         ops::potri::spec, ctx, ops::potri::key_of<Scalar>(A), ops::potri::candidates<Scalar>(),

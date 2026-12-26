@@ -68,6 +68,7 @@ set(BENCHMARK_TARGETS
     syev_two_stage_benchmark
     htev_compare_benchmark
     sytrs_benchmark
+    gtsv_benchmark
 )
 
 # Benchmarks ARE part of the default ALL target. BATCHLAS_BUILD_BENCHMARKS

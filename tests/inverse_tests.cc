@@ -53,6 +53,11 @@ TYPED_TEST(InverseInfo, SingularItemIsReportedAndOthersInvert) {
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) EXPECT_EQ(Ainv(i, j, b), i == j ? T(0.5) : T(0)) << b << " " << i << " " << j;
     EXPECT_THROW((void)inv(ctx, A, Ainv, ws.to_span(), info.to_span().subspan(0, 2)), batchlas::invalid_argument);
+
+    // The short call reports the same statuses.
+    UnifiedVector<int32_t> leased(batch, -77);
+    inv(ctx, A, Ainv, leased.to_span()).wait();
+    for (int b = 0; b < batch; ++b) EXPECT_EQ(leased[b], info[b]) << b;
 }
 
 // Sizes only, on null views: n * batch passes 2^31 pivots. Every term is linear in the batch, so an

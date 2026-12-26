@@ -1501,10 +1501,8 @@ TEST(SyevxJacobiIterations, ShiftedIsANoOpOnConstantDiagonal) {
     // Soft locking substitutes filler vectors for converged
     // columns, which perturbs the trajectory beyond the rounding-level drift this
     // test allows. The invariant only holds without locking, so skip.
-    if (const char* v = std::getenv("BATCHLAS_SYEVX_SOFT_LOCK")) {
-        if (!(v[0] == '0' || v[0] == 'n' || v[0] == 'N' || v[0] == 'f' || v[0] == 'F')) {
-            GTEST_SKIP() << "soft locking perturbs the iteration trajectory";
-        }
+    if (env_truthy(std::getenv("BATCHLAS_SYEVX_SOFT_LOCK"))) {
+        GTEST_SKIP() << "soft locking perturbs the iteration trajectory";
     }
     constexpr int n = 128, batch = 1, neig = 4;
     auto ctx = std::make_shared<Queue>(Device::default_device(), true);
