@@ -273,41 +273,73 @@ TYPED_TEST(TridiagSolve, GtsvInfoNamesTheZeroPivot) {
     EXPECT_EQ(Scalar(b1(0, 0, 1)), want1);
 }
 
-// The layout decides only which lane copies an entry: the bits agree, on the vector overload too.
+// Interleaved and packed operands run on different kernels of one recurrence: solutions, factors and
+// status agree bit for bit, also with a singular item and a mask. Orders cover a register window's
+// first, last and one-past rows.
 TYPED_TEST(TridiagSolve, LayoutsAgreeBitForBit) {
     using Scalar = typename TypeParam::ScalarType;
     Queue& q = *this->ctx;
-    for (int n : {1, 2, 50}) {
-        const int batch = 37;
+    const int batch = 37;
+    UnifiedVector<std::uint8_t> mask(batch, 1);
+    for (int b = 0; b < batch; ++b) mask[b] = b % 5 != 2;
+    for (int n : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 18, 19, 50}) {
         const Matrix<Scalar> B0 = rhs<Scalar>(n, 1, batch);
         std::vector<Band<Scalar>> x, y;
+        std::vector<General<Scalar>> lu;
+        std::vector<Definite<Scalar>> ldl;
+        std::vector<UnifiedVector<int32_t>> info;
         for (Layout l : {Layout::packed, Layout::interleaved}) {
             General<Scalar> A(n, batch, l);
             A.fill_random();
             Definite<Scalar> P(n, batch, l);
             P.fill();
+            A.d(n - 1, 4) = Scalar(0), P.d(n / 2, 4) = -1;
+            if (n > 1) A.dl(n - 2, 4) = Scalar(0);
             Band<Scalar> b(n, batch, l), c(n, batch, l);
             for (int k = 0; k < batch; ++k)
                 for (int i = 0; i < n; ++i) b(i, k) = c(i, k) = B0(i, 0, k);
-            gtsv(q, A.dl.view(), A.d.view(), A.du.view(), b.view());
-            pttrf(q, P.d.view(), P.e.view());
-            pttrs(q, P.d.view(), P.e.view(), c.view(), Uplo::Upper);
+            UnifiedVector<int32_t> ig(batch, -7), ip(batch, -7);
+            gtsv(q, A.dl.view(), A.d.view().with_batch_mask(mask.to_span()), A.du.view(), b.view(), ig.to_span());
+            pttrf(q, P.d.view().with_batch_mask(mask.to_span()), P.e.view(), ip.to_span());
+            pttrs(q, P.d.view(), P.e.view(), c.view().with_batch_mask(mask.to_span()), Uplo::Upper);
             q.wait();
             EXPECT_TRUE(b.gaps_intact() && c.gaps_intact() && P.d.gaps_intact() && P.e.gaps_intact());
-            x.push_back(std::move(b));
-            y.push_back(std::move(c));
+            EXPECT_TRUE(A.dl.gaps_intact() && A.d.gaps_intact() && A.du.gaps_intact());
+            EXPECT_EQ(ig[4], n);
+            EXPECT_EQ(ip[4], n / 2 + 1);
+            x.push_back(std::move(b)), y.push_back(std::move(c));
+            lu.push_back(std::move(A)), ldl.push_back(std::move(P));
+            info.push_back(std::move(ig)), info.push_back(std::move(ip));
         }
-        General<Scalar> A(n, batch, Layout::packed);
+        for (int k = 0; k < batch; ++k) {
+            ASSERT_EQ(info[0][k], info[2][k]) << "gtsv n " << n << " item " << k;
+            ASSERT_EQ(info[1][k], info[3][k]) << "pttrf n " << n << " item " << k;
+            if (k == 4) continue;  // the singular item divides by zero: its NaN bits are free
+            for (int i = 0; i < n; ++i) {
+                ASSERT_TRUE(ts::same_bits(x[0](i, k), x[1](i, k))) << "gtsv n " << n << " item " << k << " row " << i;
+                ASSERT_TRUE(ts::same_bits(y[0](i, k), y[1](i, k))) << "pttrs n " << n << " item " << k << " row " << i;
+                ASSERT_TRUE(ts::same_bits(lu[0].d(i, k), lu[1].d(i, k)) && ts::same_bits(ldl[0].d(i, k), ldl[1].d(i, k)))
+                    << "diagonals n " << n << " item " << k << " row " << i;
+                if (!mask[k]) {
+                    ASSERT_TRUE(ts::same_bits(x[1](i, k), Scalar(B0(i, 0, k))) &&
+                                ts::same_bits(y[1](i, k), Scalar(B0(i, 0, k))))
+                        << "unselected n " << n << " item " << k << " row " << i;
+                }
+                if (i + 1 == n) continue;
+                ASSERT_TRUE(ts::same_bits(lu[0].dl(i, k), lu[1].dl(i, k)) &&
+                            ts::same_bits(lu[0].du(i, k), lu[1].du(i, k)) && ts::same_bits(ldl[0].e(i, k), ldl[1].e(i, k)))
+                    << "off-diagonals n " << n << " item " << k << " row " << i;
+            }
+        }
+        // The overloads agree: a vector and a one-column matrix right-hand side.
+        General<Scalar> A(n, batch, Layout::interleaved);
         A.fill_random();
         Matrix<Scalar> B = B0;
         gtsv(q, A.dl.view(), A.d.view(), A.du.view(), B.view());
         q.wait();
         for (int k = 0; k < batch; ++k)
-            for (int i = 0; i < n; ++i) {
-                ASSERT_TRUE(ts::same_bits(x[0](i, k), x[1](i, k))) << "gtsv n " << n << " item " << k << " row " << i;
+            for (int i = 0; i < n && k != 4 && mask[k]; ++i)
                 ASSERT_TRUE(ts::same_bits(x[0](i, k), Scalar(B(i, 0, k)))) << "overload n " << n << " item " << k;
-                ASSERT_TRUE(ts::same_bits(y[0](i, k), y[1](i, k))) << "pttrs n " << n << " item " << k << " row " << i;
-            }
     }
 }
 

@@ -1,11 +1,12 @@
 # gtsv, pttrf, pttrs: batched tridiagonal solves {#algo_gtsv}
 
-> **Status:** current · checked on a CPU device 2026-12-25; no GPU timing yet.
+> **Status:** current · kernels rewritten 2026-12-26 after a first RTX 4090 timing; the rewrite is checked on a CPU device and not yet timed.
 
 `gtsv` solves \f$A X = B\f$ for general tridiagonal \f$A\f$ by Gaussian elimination with partial
 pivoting (LAPACK `?gtsv` [1]). `pttrf` factors a Hermitian positive definite tridiagonal as
-\f$L D L^H\f$ and `pttrs` solves with the factor (`?pttrf`, `?pttrs` [2, 3]). Each is one kernel for
-every backend, shape and scalar type: no kernel selection, tuned table or workspace.
+\f$L D L^H\f$ and `pttrs` solves with the factor (`?pttrf`, `?pttrs` [2, 3]). Each is one recurrence for
+every backend, shape and scalar type; only the data layout decides how it reads memory. There is no
+tuned table and no workspace.
 
 ## gtsv: elimination with row interchanges
 
@@ -36,33 +37,38 @@ they need diagonal dominance or similar for their accuracy; they are not used he
 
 ## gtsv: tiled streaming
 
-The recurrences are serial in \f$i\f$, so the batch is the parallelism: a work-group owns 32 items,
-one per lane (`src/kernels/common/batch_tile.hh`). A lane reading its own packed item would touch one
-element per cache line, 32 lines per instruction. Instead the group streams the items through a tile
-of local memory, a few rows per pass:
+The recurrences are serial in \f$i\f$, so the batch is the parallelism: one lane per item
+(`src/kernels/common/batch_tile.hh`). A lane that read one row at a time would wait for global memory
+once per row. Each recurrence is therefore written against a window of consecutive rows, whose loads
+are all issued before the first is used, and runs on one of two policies:
 
-1. the lanes together copy the next rows of all 32 items into the tile, neighbouring lanes reading
-   neighbouring addresses;
-2. each lane eliminates its own item inside the tile;
-3. the lanes together copy the finished rows back, in place.
+- **Registers**, when every operand is interleaved (`inc` not 1) and there is one right-hand side.
+  Neighbouring lanes already read neighbouring addresses, so each lane loads its own next 8 rows
+  (4 for 16-byte scalars) into registers. No local memory and no barrier.
+- **Tile**, otherwise. A lane reading its own packed item would touch one element per cache line, 32
+  lines per instruction. Instead a work-group owns 32 items and copies their next rows into a tile of
+  local memory together, neighbouring lanes reading neighbouring addresses; each lane then eliminates
+  its own item in the tile, and the lanes copy the finished rows back. Row \f$r\f$ of item \f$m\f$ is
+  placed in bank \f$(m + 32 r / R) \bmod 32\f$ for \f$R\f$ rows per pass, so neither the copies nor
+  the recurrence have two lanes on one bank.
 
-So global traffic is coalesced for both layouts: a packed operand (`inc` 1) is copied down its rows,
-an interleaved one (`stride` 1) across its items. For `gtsv` with one right-hand side each row costs
-4 reads and 4 writes on the way down, 4 reads and 1 write on the way up, plus the rows two passes
-share. The multipliers stay in the tile while every right-hand side passes through, which is why no
-workspace is needed for any \f$n_{\mathrm{rhs}}\f$.
+The first right-hand side is eliminated with the matrix. In a tile the others follow through it while
+the multipliers are there, which is why no workspace is needed for any \f$n_{\mathrm{rhs}}\f$. With one
+right-hand side `gtsv` costs 4 reads and 4 writes per row on the way down, 4 reads and 1 write on the
+way up.
 
-- **Rows per pass** is the only size the kernels choose: the largest of 32, 16, 8, 4 whose tiles take
-  at most a quarter of the device's local memory. It is a rule, not a table, and it is untimed.
+- **Rows per tile pass** is the only size chosen at run time: the largest of 32, 16, 8 whose tiles take
+  at most half of the device's local memory. It is a rule, not a table.
 - **Limit.** One item occupies one lane, so a batch of a few hundred leaves most of a large GPU idle
   however long the systems are. Small batches of long systems need a method that splits the system
   (partitioning with pivoting inside each part); that is not implemented.
 
 ## gtsv: tests
 
-`tests/gtsv_tests.cc`: every order 1 to 70, 130 and 257; both layouts bit-identical; \f$U\f$ against
-LAPACK's recurrence with every step and with no step interchanging; `info` at the first, last and
-pass-boundary rows; batch masks; 2048 identical items bit-identical.
+`tests/gtsv_tests.cc`: every order 1 to 70, 130 and 257; the two policies bit-identical in solutions,
+factors and `info`, with a mask; \f$U\f$ against LAPACK's recurrence with every step and with no step
+interchanging; `info` at the first, last and pass-boundary rows; batch masks; 2048 identical items
+bit-identical.
 
 ## gtsv: references
 

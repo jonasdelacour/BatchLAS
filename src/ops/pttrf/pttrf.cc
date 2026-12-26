@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // pttrf and pttrs: L D L^H of batched Hermitian positive definite tridiagonals and the solve with it,
-// LAPACK ?pttrf and ?pttrs. One kernel each for every backend and shape, on the tile gtsv streams
-// through; no kernel selection and no workspace. evidence: docs/algorithms/gtsv.md
+// LAPACK ?pttrf and ?pttrs, one recurrence each on the windows gtsv uses (batch_tile.hh). No tuned
+// table and no workspace. evidence: docs/algorithms/gtsv.md
 
 #include <batchlas/blas/functions/pttrf.hh>
 #include <batchlas/blas/options.hh>
@@ -21,9 +21,13 @@ using namespace batch_tile;
 using namespace sycl_device;
 
 template <typename Scalar>
-struct PttrfKernel;
+struct PttrfPacked;
 template <typename Scalar>
-struct PttrsKernel;
+struct PttrfInterleaved;
+template <typename Scalar>
+struct PttrsPacked;
+template <typename Scalar>
+struct PttrsInterleaved;
 
 inline float abs2(float x) { return x * x; }
 inline double abs2(double x) { return x * x; }
@@ -38,129 +42,153 @@ void validate(const char* op, const VectorView<float_t<Scalar>>& d, const Vector
                                          " entries, got " + std::to_string(e.size()));
 }
 
-template <typename Scalar>
-Event factor(Queue& q, const VectorView<float_t<Scalar>>& dv, const VectorView<Scalar>& ev, Span<std::int32_t> info_span,
-             Span<const std::uint8_t> mask_span) {
-    using D = Dev<Scalar>;
-    using Real = float_t<Scalar>;
-    const int n = dv.size(), batch = dv.batch_size();
-    const auto d = operand(dv);
-    const auto e = operand(ev);
-    const int rows = tile_rows(q, sizeof(Real) + sizeof(D));
-    std::int32_t* const info_out = info_span.data();
-    const bool want_info = !info_span.empty();
-    const std::uint8_t* mask = detail::mask_ptr(mask_span);
-    const bool masked = mask != nullptr;
-    q->submit([&](sycl::handler& h) {
-        const sycl::range<1> cells(static_cast<std::size_t>(rows) * kTileLanes);
-        sycl::local_accessor<Real, 1> ds(cells, h);
-        sycl::local_accessor<D, 1> es(cells, h);
-        batchlas::impl::parallel_for<PttrfKernel<Scalar>>(h, launch_range(batch), [=](sycl::nd_item<1> it) {
-            const Lanes g{it, batch, mask, masked};
-            const Tile<Real> td{&ds[0]};
-            const Tile<D> te{&es[0]};
-            const int m = g.lane();
-            const bool live = g.live(m);
-            Real dc = live ? d(0, g.item(m)) : Real(1);
-            int info = 0;
-            for (int lo = 0; lo < n - 1; lo += rows) {
-                const int cnt = sycl::min(rows, n - 1 - lo);
-                load(g, td, d, lo + 1, cnt);
-                load(g, te, e, lo, cnt);
-                g.sync();
-                if (live) {
-                    for (int r = 0; r < cnt; ++r) {
-                        if (info == 0 && !(dc > Real(0))) info = lo + r + 1;  // a NaN pivot too
-                        const D a = te(r, m);
-                        const Real next = td(r, m) - abs2(a) / dc;
-                        te(r, m) = dev_div_real(a, dc);
-                        td(r, m) = dc;
-                        dc = next;
-                    }
-                }
-                g.sync();
-                store(g, td, d, lo, cnt);
-                store(g, te, e, lo, cnt);
-                g.sync();
-            }
-            if (live) {
-                d(n - 1, g.item(m)) = dc;
-                if (info == 0 && !(dc > Real(0))) info = n;
-                if (want_info) info_out[g.item(m)] = info;
-            }
-        });
-    });
-    return q.get_event();
+template <typename Real, typename D>
+struct System {
+    Operand<Real> d;
+    Operand<D> e, b;
+    int n, nrhs;
+    bool upper;
+    std::int32_t* info;
+    bool want_info;
+};
+
+template <typename Io, typename Real, typename D, typename Wd, typename We>
+BATCHLAS_DEVICE_INLINE void factor(const Io& io, const System<Real, D>& s, const Wd& wd, const We& we, std::ptrdiff_t item, bool live) {
+    const int n = s.n;
+    Real dc = live ? s.d(0, item) : Real(1);
+    int info = 0;
+    for (int lo = 0; lo < n - 1; lo += io.rows) {
+        const int cnt = sycl::min(int(io.rows), n - 1 - lo);
+        io.load(Copy{wd, s.d, lo + 1, cnt}, Copy{we, s.e, lo, cnt});
+        io.sync();
+        if (live) {
+            io.down(cnt, [&](int r) __attribute__((always_inline)) {
+                if (info == 0 && !(dc > Real(0))) info = lo + r + 1;  // a NaN pivot too
+                const D a = we[r];
+                const Real next = wd[r] - abs2(a) / dc;
+                we[r] = dev_div_real(a, dc);
+                wd[r] = dc;
+                dc = next;
+            });
+        }
+        io.sync();
+        io.store(Copy{wd, s.d, lo, cnt}, Copy{we, s.e, lo, cnt});
+    }
+    if (live) {
+        s.d(n - 1, item) = dc;
+        if (info == 0 && !(dc > Real(0))) info = n;
+        if (s.want_info) s.info[item] = info;
+    }
 }
 
-template <typename Scalar>
-Event solve(Queue& q, const VectorView<float_t<Scalar>>& dv, const VectorView<Scalar>& ev, const Operand<Dev<Scalar>>& b,
-            int nrhs, Uplo uplo, Span<const std::uint8_t> mask_span) {
-    using D = Dev<Scalar>;
-    using Real = float_t<Scalar>;
-    const int n = dv.size(), batch = dv.batch_size();
-    const auto d = operand(dv);
-    const auto e = operand(ev);
-    const int rows = tile_rows(q, sizeof(Real) + 2 * sizeof(D));
-    const bool upper = uplo == Uplo::Upper;
+// L y = b down, then L^H x = D^-1 y up. L's subdiagonal is e (Lower) or conj(e) (Upper: e is the
+// superdiagonal). The first right-hand side's running entry stays in a register, the others' in b.
+template <typename Io, typename Real, typename D, typename Wd, typename We>
+BATCHLAS_DEVICE_INLINE void solve(const Io& io, const System<Real, D>& s, const Wd& wd, const We& we, const We& wb, std::ptrdiff_t item,
+           bool live) {
+    const int n = s.n, nrhs = Io::max_rhs == 1 ? 1 : s.nrhs;
+    const auto forward = [&](int cnt, D& x) __attribute__((always_inline)) {
+        io.sync();
+        if (live) {
+            io.down(cnt, [&](int r) __attribute__((always_inline)) {
+                const D l = s.upper ? dev_conj(we[r]) : we[r];
+                D y = wb[r];
+                fma_acc(y, dev_sub(D{}, l), x);
+                wb[r] = y;
+                x = y;
+            });
+        }
+        io.sync();
+    };
+    const auto backward = [&](int lo, int cnt, D& x1) __attribute__((always_inline)) {
+        io.sync();
+        if (live) {
+            io.up(cnt, [&](int r) __attribute__((always_inline)) {
+                D x = dev_div_real(wb[r], wd[r]);
+                if (lo + r < n - 1) fma_acc(x, dev_sub(D{}, s.upper ? we[r] : dev_conj(we[r])), x1);
+                wb[r] = x;
+                x1 = x;
+            });
+        }
+        io.sync();
+    };
+    D x = live ? s.b(0, item) : D{};
+    for (int lo = 0; lo < n - 1; lo += io.rows) {
+        const int cnt = sycl::min(int(io.rows), n - 1 - lo);
+        io.load(Copy{we, s.e, lo, cnt}, Copy{wb, s.b, lo + 1, cnt});
+        forward(cnt, x);
+        io.store(Copy{wb, s.b, lo + 1, cnt});
+        for (int c = 1; c < nrhs; ++c) {
+            D z = live ? s.b(lo, item, c) : D{};
+            io.load(Copy{wb, s.b, lo + 1, cnt, c});
+            forward(cnt, z);
+            io.store(Copy{wb, s.b, lo + 1, cnt, c});
+        }
+    }
+    io.sync();
+    x = D{};
+    for (int hi = n; hi > 0; hi -= io.rows) {
+        const int lo = sycl::max(hi - int(io.rows), 0), cnt = hi - lo;
+        io.load(Copy{wd, s.d, lo, cnt}, Copy{we, s.e, lo, sycl::min(cnt, n - 1 - lo)}, Copy{wb, s.b, lo, cnt});
+        backward(lo, cnt, x);
+        io.store(Copy{wb, s.b, lo, cnt});
+        for (int c = 1; c < nrhs; ++c) {
+            D z = live && hi < n ? s.b(hi, item, c) : D{};
+            io.load(Copy{wb, s.b, lo, cnt, c});
+            backward(lo, cnt, z);
+            io.store(Copy{wb, s.b, lo, cnt, c});
+        }
+    }
+}
+
+// Named, not lambdas: one kernel per scalar type however many public overloads launch it.
+template <typename Real, typename D>
+struct FactorBody {
+    System<Real, D> s;
+    template <typename Io, typename Wd, typename We>
+    BATCHLAS_DEVICE_INLINE void operator()(const Io& io, const Wd& wd, const We& we, const We&, std::ptrdiff_t item, bool live) const {
+        factor(io, s, wd, we, item, live);
+    }
+};
+template <typename Real, typename D>
+struct SolveBody {
+    System<Real, D> s;
+    template <typename Io, typename Wd, typename We>
+    BATCHLAS_DEVICE_INLINE void operator()(const Io& io, const Wd& wd, const We& we, const We& wb, std::ptrdiff_t item, bool live) const {
+        solve(io, s, wd, we, wb, item, live);
+    }
+};
+
+/// Runs body(io, wd, we, wb, item, live) for every item: on registers when all operands are
+/// interleaved, else through a tile.
+template <typename Packed, typename Interleaved, typename Real, typename D, typename F>
+Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mask_span, const F& body) {
+    constexpr int U = kChunk<D>;
     const std::uint8_t* mask = detail::mask_ptr(mask_span);
     const bool masked = mask != nullptr;
+    if (interleaved) {
+        q->submit([&](sycl::handler& h) {
+            batchlas::impl::parallel_for<Interleaved>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
+                const Items items(it, batch, mask, masked);
+                const int m = static_cast<int>(it.get_local_id(0));
+                if (!items.live(m)) return;
+                const Registers<U> io{items.first + m};
+                Real d[U]{};
+                D e[U]{}, b[U]{};
+                body(io, &d[0], &e[0], &b[0], io.item, true);
+            });
+        });
+        return q.get_event();
+    }
+    const int rows = tile_rows(q, sizeof(Real) + 2 * sizeof(D));
+    const std::size_t cells = static_cast<std::size_t>(rows) * kTileLanes;
     q->submit([&](sycl::handler& h) {
-        const std::size_t cells = static_cast<std::size_t>(rows + 1) * kTileLanes;
         sycl::local_accessor<Real, 1> ds(sycl::range<1>(cells), h);
         sycl::local_accessor<D, 1> xs(sycl::range<1>(2 * cells), h);
-        batchlas::impl::parallel_for<PttrsKernel<Scalar>>(h, launch_range(batch), [=](sycl::nd_item<1> it) {
-            const Lanes g{it, batch, mask, masked};
-            const Tile<Real> td{&ds[0]};
-            const Tile<D> te{&xs[0]}, tb{&xs[cells]};
-            const int m = g.lane();
-            const bool live = g.live(m);
-            // L's subdiagonal is e (Lower) or conj(e) (Upper: e is the superdiagonal).
-            for (int lo = 0; lo < n - 1; lo += rows) {
-                const int cnt = sycl::min(rows, n - 1 - lo);
-                load(g, te, e, lo, cnt);
-                for (int c = 0; c < nrhs; ++c) {
-                    load(g, tb, b, lo, cnt + 1, c);
-                    g.sync();
-                    if (live) {
-                        D x = tb(0, m);
-                        for (int r = 0; r < cnt; ++r) {
-                            const D l = upper ? dev_conj(te(r, m)) : te(r, m);
-                            D y = tb(r + 1, m);
-                            fma_acc(y, dev_sub(D{}, l), x);
-                            tb(r + 1, m) = y;
-                            x = y;
-                        }
-                    }
-                    g.sync();
-                    store(g, tb, b, lo, cnt + 1, c);
-                    g.sync();
-                }
-            }
-            for (int hi = n; hi > 0; hi -= rows) {
-                const int lo = sycl::max(hi - rows, 0), cnt = hi - lo, below = hi < n ? 1 : 0;
-                load(g, td, d, lo, cnt);
-                load(g, te, e, lo, cnt - 1 + below);
-                for (int c = 0; c < nrhs; ++c) {
-                    load(g, tb, b, lo, cnt + below, c);
-                    g.sync();
-                    if (live) {
-                        D x1 = below ? tb(cnt, m) : D{};
-                        for (int r = cnt - 1; r >= 0; --r) {
-                            D x = dev_div_real(tb(r, m), td(r, m));
-                            if (lo + r < n - 1) {
-                                const D lh = upper ? te(r, m) : dev_conj(te(r, m));
-                                fma_acc(x, dev_sub(D{}, lh), x1);
-                            }
-                            tb(r, m) = x;
-                            x1 = x;
-                        }
-                    }
-                    g.sync();
-                    store(g, tb, b, lo, cnt, c);
-                    g.sync();
-                }
-            }
+        batchlas::impl::parallel_for<Packed>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
+            const TileGroup<U> io{it, Items(it, batch, mask, masked), rows};
+            body(io, io.tile(&ds[0]), io.tile(&xs[0]), io.tile(&xs[0] + cells), io.items.first + io.lane(),
+                 io.items.live(io.lane()));
         });
     });
     return q.get_event();
@@ -178,23 +206,38 @@ Event run_solve(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorView
     const auto mask = detail::call_mask("pttrs", d, e, b);
     detail::require_device_fp64<Scalar>(q, "pttrs");
     if (d.batch_size() == 0 || d.size() == 0 || nrhs == 0) return q.create_event_after_external_work();
-    return solve<Scalar>(q, d, e, operand(b), nrhs, uplo, mask);
+    using D = Dev<Scalar>;
+    using Real = float_t<Scalar>;
+    const System<Real, D> s{operand(d), operand(e), operand(b), d.size(), nrhs, uplo == Uplo::Upper, nullptr, false};
+    const bool interleaved = nrhs == 1 && s.d.inc != 1 && s.e.inc != 1 && s.b.inc != 1;
+    return launch<PttrsPacked<Scalar>, PttrsInterleaved<Scalar>, Real, D>(
+        q, interleaved, d.batch_size(), mask, SolveBody<Real, D>{s});
+}
+
+template <typename Scalar>
+Event run_factor(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorView<Scalar>& e, Span<std::int32_t> info) {
+    validate<Scalar>("pttrf", d, e);
+    const int n = d.size(), batch = d.batch_size();
+    detail::require_info_span("pttrf", info.size(), static_cast<std::size_t>(batch));
+    const auto mask = detail::call_mask("pttrf", d, e);
+    detail::require_device_fp64<Scalar>(q, "pttrf");
+    if (batch == 0) return q.create_event_after_external_work();
+    if (n == 0) {
+        detail::info_clear(q, info, batch, mask);
+        return q.create_event_after_external_work();
+    }
+    using D = Dev<Scalar>;
+    using Real = float_t<Scalar>;
+    const System<Real, D> s{operand(d), operand(e), {}, n, 0, false, info.data(), !info.empty()};
+    return launch<PttrfPacked<Scalar>, PttrfInterleaved<Scalar>, Real, D>(
+        q, s.d.inc != 1 && s.e.inc != 1, batch, mask, FactorBody<Real, D>{s});
 }
 
 }  // namespace ops::pttrf
 
 template <Backend Back, typename Scalar>
 Event pttrf(Queue& ctx, const VectorView<float_t<Scalar>>& d, const VectorView<Scalar>& e, Span<int32_t> info) {
-    ops::pttrf::validate<Scalar>("pttrf", d, e);
-    detail::require_info_span("pttrf", info.size(), static_cast<std::size_t>(d.batch_size()));
-    const auto mask = detail::call_mask("pttrf", d, e);
-    detail::require_device_fp64<Scalar>(ctx, "pttrf");
-    if (d.batch_size() == 0) return ctx.create_event_after_external_work();
-    if (d.size() == 0) {
-        detail::info_clear(ctx, info, d.batch_size(), mask);
-        return ctx.create_event_after_external_work();
-    }
-    return ops::pttrf::factor<Scalar>(ctx, d, e, info, mask);
+    return ops::pttrf::run_factor<Scalar>(ctx, d, e, info);
 }
 
 template <Backend Back, typename Scalar>

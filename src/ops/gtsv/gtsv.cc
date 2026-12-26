@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // gtsv: Gaussian elimination with partial pivoting on batched tridiagonal systems, LAPACK ?gtsv, in
-// one kernel for every backend and shape (src/kernels/common/batch_tile.hh). No kernel selection and
-// no workspace. evidence: docs/algorithms/gtsv.md
+// one recurrence for every backend and shape (src/kernels/common/batch_tile.hh). No tuned table and no
+// workspace. evidence: docs/algorithms/gtsv.md
 
 #include <batchlas/blas/functions/gtsv.hh>
 #include <batchlas/blas/options.hh>
@@ -21,12 +21,14 @@ using namespace batch_tile;
 using namespace sycl_device;
 
 template <typename Scalar>
-struct GtsvKernel;
+struct GtsvPacked;
+template <typename Scalar>
+struct GtsvInterleaved;
 
 template <typename D>
 struct System {
     Operand<D> dl, d, du, b;
-    int n, nrhs, rows;  // rows: the tile's elimination steps per pass
+    int n, nrhs;
     std::int32_t* info;
     bool want_info;
 };
@@ -39,132 +41,153 @@ Real cabs1(Cx<Real> x) { return sycl::fabs(x.re) + sycl::fabs(x.im); }
 template <typename D>
 D neg(D x) { return dev_sub(D{}, x); }
 
-// P A = L U and b := L^-1 P b. U's diagonals replace d, du and dl; the multipliers live only in the
-// tile, so every right-hand side passes through while its rows are there.
-template <typename D>
-void eliminate(const Lanes& g, const System<D>& s, const Tile<D>& tl, const Tile<D>& td, const Tile<D>& tu,
-               const Tile<D>& tb) {
-    const int m = g.lane(), n = s.n;
-    const bool live = g.live(m);
-    const std::ptrdiff_t item = g.item(m);
-    D dc{}, uc{};  // the pivot row's diagonal and superdiagonal so far
+template <typename W>
+struct Windows {
+    W l, d, u, b, f;  // f: the multipliers, kept only for right-hand sides after the first
+};
+
+// P A = L U and b := L^-1 P b. U's diagonals replace d, du and dl. The first right-hand side is
+// eliminated with the matrix; the others follow through the window while its multipliers are there.
+template <typename Io, typename D, typename W>
+BATCHLAS_DEVICE_INLINE void eliminate(const Io& io, const System<D>& s, const Windows<W>& w, std::ptrdiff_t item, bool live) {
+    const int n = s.n, nrhs = Io::max_rhs == 1 ? 1 : s.nrhs;
+    const bool rhs = nrhs > 0, more = nrhs > 1;
+    D dc{}, uc{}, x{};  // the pivot row so far: diagonal, superdiagonal, right-hand side
     int info = 0;
     if (live) {
         dc = s.d(0, item);
         if (n > 1) uc = s.du(0, item);
+        if (rhs) x = s.b(0, item);
     }
-    for (int lo = 0; lo < n - 1; lo += s.rows) {
-        const int cnt = sycl::min(s.rows, n - 1 - lo);
-        const int ucnt = sycl::min(cnt, n - 2 - lo);
-        load(g, tl, s.dl, lo, cnt);
-        load(g, td, s.d, lo + 1, cnt);
-        load(g, tu, s.du, lo + 1, ucnt);
-        g.sync();
+    for (int lo = 0; lo < n - 1; lo += io.rows) {
+        const int cnt = sycl::min(int(io.rows), n - 1 - lo), ucnt = sycl::min(cnt, n - 2 - lo), bcnt = rhs ? cnt : 0;
+        io.load(Copy{w.l, s.dl, lo, cnt}, Copy{w.d, s.d, lo + 1, cnt}, Copy{w.u, s.du, lo + 1, ucnt},
+                Copy{w.b, s.b, lo + 1, bcnt});
+        io.sync();
         std::uint32_t swapped = 0;
         if (live) {
-            for (int r = 0; r < cnt; ++r) {
-                const D a = tl(r, m), dn = td(r, m), un = r < ucnt ? tu(r, m) : D{};
+            io.down(cnt, [&](int r) __attribute__((always_inline)) {
+                const D a = w.l[r], dn = w.d[r], un = r < ucnt ? w.u[r] : D{}, y = rhs ? w.b[r] : D{};
                 const bool swap = cabs1(dc) < cabs1(a);
-                const D piv = swap ? a : dc;
-                const D sup = swap ? dn : uc;
-                const D sup2 = swap ? un : D{};
+                const D piv = swap ? a : dc, sup = swap ? dn : uc, top = swap ? y : x;
                 if (info == 0 && dev_is_zero(piv)) info = lo + r + 1;
-                const D fact = dev_div(swap ? dc : a, piv);
+                const D fact = dev_div(swap ? dc : a, piv), nf = neg(fact);
                 dc = swap ? uc : dn;
-                fma_acc(dc, neg(fact), sup);
-                uc = swap ? neg(dev_mul(fact, un)) : un;
-                tl(r, m) = fact;
-                td(r, m) = piv;
-                tu(r, m) = sup;
-                tb(r, m) = sup2;
+                fma_acc(dc, nf, sup);
+                x = swap ? x : y;
+                fma_acc(x, nf, top);
+                uc = swap ? dev_mul(nf, un) : un;
+                w.l[r] = swap ? un : D{};
+                w.d[r] = piv;
+                w.u[r] = sup;
+                if (rhs) w.b[r] = top;
+                if (more) w.f[r] = nf;
                 swapped |= static_cast<std::uint32_t>(swap) << r;
-            }
+            });
         }
-        g.sync();
-        store(g, td, s.d, lo, cnt);
-        store(g, tu, s.du, lo, cnt);
-        store(g, tb, s.dl, lo, cnt);
-        for (int c = 0; c < s.nrhs; ++c) {
-            g.sync();
-            load(g, tb, s.b, lo, cnt + 1, c);
-            g.sync();
+        io.sync();
+        io.store(Copy{w.l, s.dl, lo, cnt}, Copy{w.d, s.d, lo, cnt}, Copy{w.u, s.du, lo, cnt}, Copy{w.b, s.b, lo, bcnt});
+        for (int c = 1; c < nrhs; ++c) {
+            D z = live ? s.b(lo, item, c) : D{};
+            io.load(Copy{w.b, s.b, lo + 1, cnt, c});
+            io.sync();
             if (live) {
-                D x = tb(0, m);
-                for (int r = 0; r < cnt; ++r) {
-                    const D y = tb(r + 1, m);
+                io.down(cnt, [&](int r) __attribute__((always_inline)) {
+                    const D y = w.b[r];
                     const bool swap = (swapped >> r) & 1u;
-                    const D top = swap ? y : x;
-                    x = swap ? x : y;
-                    fma_acc(x, neg(tl(r, m)), top);
-                    tb(r, m) = top;
-                }
-                tb(cnt, m) = x;
+                    const D top = swap ? y : z;
+                    z = swap ? z : y;
+                    fma_acc(z, w.f[r], top);
+                    w.b[r] = top;
+                });
             }
-            g.sync();
-            store(g, tb, s.b, lo, cnt + 1, c);
+            io.sync();
+            io.store(Copy{w.b, s.b, lo, cnt, c});
+            if (live) s.b(lo + cnt, item, c) = z;
         }
-        g.sync();
     }
     if (live) {
         s.d(n - 1, item) = dc;
+        if (rhs) s.b(n - 1, item) = x;
         if (info == 0 && dev_is_zero(dc)) info = n;
         if (s.want_info) s.info[item] = info;
     }
-    g.sync();
+    io.sync();
 }
 
-// b := U^-1 b, from the last rows up; the two rows below a pass are the ones it needs.
-template <typename D>
-void back_substitute(const Lanes& g, const System<D>& s, const Tile<D>& tl, const Tile<D>& td, const Tile<D>& tu,
-                     const Tile<D>& tb) {
-    const int m = g.lane(), n = s.n;
-    const bool live = g.live(m);
-    for (int hi = n; hi > 0; hi -= s.rows) {
-        const int lo = sycl::max(hi - s.rows, 0), cnt = hi - lo;
-        load(g, td, s.d, lo, cnt);
-        load(g, tu, s.du, lo, sycl::min(cnt, n - 1 - lo));
-        load(g, tl, s.dl, lo, sycl::min(cnt, n - 2 - lo));
-        for (int c = 0; c < s.nrhs; ++c) {
-            const int below = sycl::min(n - hi, 2);
-            load(g, tb, s.b, lo, cnt + below, c);
-            g.sync();
-            if (live) {
-                D x1 = below > 0 ? tb(cnt, m) : D{}, x2 = below > 1 ? tb(cnt + 1, m) : D{};
-                for (int r = cnt - 1; r >= 0; --r) {
-                    D x = tb(r, m);
-                    if (lo + r < n - 1) fma_acc(x, neg(tu(r, m)), x1);
-                    if (lo + r < n - 2) fma_acc(x, neg(tl(r, m)), x2);
-                    x = dev_div(x, td(r, m));
-                    tb(r, m) = x;
-                    x2 = x1;
-                    x1 = x;
-                }
-            }
-            g.sync();
-            store(g, tb, s.b, lo, cnt, c);
-            g.sync();
+// b := U^-1 b, from the last rows up; x1 and x2 are the solution's two entries below the row.
+template <typename Io, typename D, typename W>
+BATCHLAS_DEVICE_INLINE void back_substitute(const Io& io, const System<D>& s, const Windows<W>& w, std::ptrdiff_t item, bool live) {
+    const int n = s.n, nrhs = Io::max_rhs == 1 ? 1 : s.nrhs;
+    const auto solve = [&](int lo, int cnt, D& x1, D& x2) __attribute__((always_inline)) {
+        io.sync();
+        if (live) {
+            io.up(cnt, [&](int r) __attribute__((always_inline)) {
+                D x = w.b[r];
+                if (lo + r < n - 1) fma_acc(x, neg(w.u[r]), x1);
+                if (lo + r < n - 2) fma_acc(x, neg(w.l[r]), x2);
+                x = dev_div(x, w.d[r]);
+                w.b[r] = x;
+                x2 = x1;
+                x1 = x;
+            });
+        }
+        io.sync();
+    };
+    D x1{}, x2{};
+    for (int hi = n; hi > 0; hi -= io.rows) {
+        const int lo = sycl::max(hi - int(io.rows), 0), cnt = hi - lo;
+        io.load(Copy{w.l, s.dl, lo, sycl::min(cnt, n - 2 - lo)}, Copy{w.d, s.d, lo, cnt},
+                Copy{w.u, s.du, lo, sycl::min(cnt, n - 1 - lo)}, Copy{w.b, s.b, lo, cnt});
+        solve(lo, cnt, x1, x2);
+        io.store(Copy{w.b, s.b, lo, cnt});
+        for (int c = 1; c < nrhs; ++c) {
+            D z1 = live && hi < n ? s.b(hi, item, c) : D{}, z2 = live && hi + 1 < n ? s.b(hi + 1, item, c) : D{};
+            io.load(Copy{w.b, s.b, lo, cnt, c});
+            solve(lo, cnt, z1, z2);
+            io.store(Copy{w.b, s.b, lo, cnt, c});
         }
     }
 }
 
+// Interleaved throughout, one right-hand side: every lane reads its own item, no local memory.
 template <typename Scalar>
-Event launch(Queue& q, System<Dev<Scalar>> s, int batch, Span<const std::uint8_t> mask_span) {
+void launch_interleaved(Queue& q, const System<Dev<Scalar>>& s, int batch, const std::uint8_t* mask) {
     using D = Dev<Scalar>;
-    s.rows = tile_rows(q, 4 * sizeof(D));
-    const std::uint8_t* mask = detail::mask_ptr(mask_span);
     const bool masked = mask != nullptr;
-    const std::size_t cells = static_cast<std::size_t>(s.rows + 2) * kTileLanes;
     q->submit([&](sycl::handler& h) {
-        sycl::local_accessor<D, 1> slm(sycl::range<1>(4 * cells), h);
-        batchlas::impl::parallel_for<GtsvKernel<Scalar>>(h, launch_range(batch), [=](sycl::nd_item<1> it) {
-            const Lanes g{it, batch, mask, masked};
-            D* const p = &slm[0];
-            const Tile<D> tl{p}, td{p + cells}, tu{p + 2 * cells}, tb{p + 3 * cells};
-            eliminate(g, s, tl, td, tu, tb);
-            if (s.nrhs > 0) back_substitute(g, s, tl, td, tu, tb);
+        batchlas::impl::parallel_for<GtsvInterleaved<Scalar>>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
+            const Items items(it, batch, mask, masked);
+            const int m = static_cast<int>(it.get_local_id(0));
+            if (!items.live(m)) return;
+            const Registers<kChunk<D>> io{items.first + m};
+            D l[io.rows]{}, d[io.rows]{}, u[io.rows]{}, b[io.rows]{};
+            const Windows<D*> w{l, d, u, b, nullptr};
+            eliminate(io, s, w, io.item, true);
+            back_substitute(io, s, w, io.item, true);
         });
     });
-    return q.get_event();
+}
+
+template <typename Scalar>
+void launch_packed(Queue& q, const System<Dev<Scalar>>& s, int batch, const std::uint8_t* mask) {
+    using D = Dev<Scalar>;
+    const bool masked = mask != nullptr;
+    const std::size_t windows = s.nrhs > 1 ? 5 : 4;
+    const int rows = tile_rows(q, windows * sizeof(D));
+    const std::size_t cells = static_cast<std::size_t>(rows) * kTileLanes;
+    q->submit([&](sycl::handler& h) {
+        sycl::local_accessor<D, 1> slm(sycl::range<1>(windows * cells), h);
+        batchlas::impl::parallel_for<GtsvPacked<Scalar>>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
+            const TileGroup<kChunk<D>> io{it, Items(it, batch, mask, masked), rows};
+            const auto tile = [&](std::size_t i) { return io.tile(&slm[0] + i * cells); };
+            const Windows<Tile<D>> w{tile(0), tile(1), tile(2), tile(3), tile(windows - 1)};
+            const std::ptrdiff_t item = io.items.first + io.lane();
+            const bool live = io.items.live(io.lane());
+            eliminate(io, s, w, item, live);
+            if (s.nrhs > 0) back_substitute(io, s, w, item, live);
+        });
+    });
 }
 
 template <typename Scalar, typename Rhs>
@@ -187,8 +210,12 @@ Event run(Queue& q, const VectorView<Scalar>& dl, const VectorView<Scalar>& d, c
         detail::info_clear(q, info, batch, mask);
         return q.create_event_after_external_work();
     }
-    return launch<Scalar>(q, {operand(dl), operand(d), operand(du), operand(b), n, nrhs, 0, info.data(), !info.empty()},
-                          batch, mask);
+    const System<Dev<Scalar>> s{operand(dl), operand(d), operand(du), operand(b), n, nrhs, info.data(), !info.empty()};
+    if (nrhs == 1 && s.dl.inc != 1 && s.d.inc != 1 && s.du.inc != 1 && s.b.inc != 1)
+        launch_interleaved<Scalar>(q, s, batch, detail::mask_ptr(mask));
+    else
+        launch_packed<Scalar>(q, s, batch, detail::mask_ptr(mask));
+    return q.get_event();
 }
 
 }  // namespace ops::gtsv
