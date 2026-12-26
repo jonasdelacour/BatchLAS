@@ -685,7 +685,7 @@ TYPED_TEST(TrmmCandidates, CublasColumnWindowIsRefused) {
     if constexpr (!std::is_same_v<typename TestFixture::T, float> || B != Backend::CUDA) {
         GTEST_SKIP() << "a cublasStrmm defect";
     } else {
-        if (!select::device_of<B>(*this->ctx).has_vendor) GTEST_SKIP() << "no cuBLAS";
+        if (!select::has_library<B>(batchlas::ops::trmm::spec.vendor)) GTEST_SKIP() << "no cuBLAS";
         auto& q = batchlas::sycl_queue(*this->ctx);
         constexpr int lo = 1 << 21, hi = 1 << 22;
         const std::size_t len = std::size_t(64) * hi;

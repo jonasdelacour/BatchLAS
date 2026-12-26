@@ -1,6 +1,6 @@
 # Rules and race: selection without tuned tables {#design_rules_and_race}
 
-> **Status:** off by default · every op with a tuned table. gemm, trsm and syev are timed on an RTX 4090 and an M5 Max; the other 26 ops on the M5 Max only.
+> **Status:** off by default · every op with a tuned table. gemm, trsm and syev are timed on an RTX 4090 and an M5 Max; the other 26 ops on the M5 Max and the RTX 4090.
 
 The tuned tables (@ref design_tuning_data) hold only on the device that produced them, and a new
 device needs a tuning run. This alternative uses a short rule list per op, compiled into the
@@ -63,8 +63,9 @@ After changing a kernel without changing the version, delete the file.
 
 Kernels round differently, so results can change in the last bits while a shape is racing, and
 between two machines whose races ended differently. Within one call, equal matrices can differ
-too (seen in syev, getrf, potrf and sytrf): a large batch is solved in chunks, and the gemm and trsm
-calls of each chunk may still be racing.
+too (seen in syev, geqrf, getrf, getri, potrf, potrs and sytrs): a large batch is solved in chunks, and
+the gemm and trsm calls of each chunk may still be racing. 27 tests compare bits and fail for this with
+`race`.
 
 For bitwise-repeatable runs use `tables` or `rules`, pin the route, or start every run from one
 finished cache file. Nothing races inside a pinned call, but its input may
@@ -170,6 +171,18 @@ Two defects made an earlier run (commit 85d71491) worse, at 2.7% and 24 shapes o
   the losing arm was still open, for good.
 - An arm was dropped after a single timed run. potrf's fastest kernel, timed once on a GPU still slow from
   idling, lost its place in 2 of 6 processes.
+
+The same shapes on an RTX 4090 (float and cfloat; `race` at commit 1a254760): `tables` is 29.6% behind the
+fastest kernel, `rules` 16.2% and `race` 0.7%.
+
+- 13 of 1960 shapes are over 1.1x with `race` and none over 1.5x.
+- `tables` is worst on symm: 263% on average, and up to 717x for small float matrices in batches of
+  thousands.
+- A race takes 32 calls in the median and 227 at worst. The composite ops lose most: one sytrf shape
+  (n = 58, batch 3051) about 5 s in all.
+- The run at b6b08c8a showed spmm up to 47x slow, since every size query asked cuSPARSE, which walks the CSR
+  arrays from the host. Small sygvd lost 0.02 ms per call to sizing every arm of every nested op. A settled
+  shape asks its winner only, and spmm takes its rules.
 
 ## Rules and race: the gate {#rules-and-race-the-gate}
 
