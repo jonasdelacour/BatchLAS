@@ -22,7 +22,7 @@ using namespace sycl_device;
 
 template <typename Scalar>
 struct GtsvPacked;
-template <typename Scalar>
+template <typename Scalar, bool Long>
 struct GtsvInterleaved;
 
 template <typename D>
@@ -95,7 +95,7 @@ BATCHLAS_DEVICE_INLINE Last<D> eliminate(const Io& io, const System<D>& s, const
         }
         io.sync();
         io.store(Copy{w.l, s.dl, lo, cnt}, Copy{w.d, s.d, lo, cnt}, Copy{w.u, s.du, lo, cnt},
-                 Copy{w.b, s.b, lo, !more && lo + cnt == n - 1 ? 0 : bcnt});
+                 Copy{w.b, s.b, lo, Io::keeps_window && !more && lo + cnt == n - 1 ? 0 : bcnt});
         for (int c = 1; c < nrhs; ++c) {
             D z = live ? s.b(lo, item, c) : D{};
             io.load(Copy{w.b, s.b, lo + 1, cnt, c});
@@ -124,7 +124,7 @@ BATCHLAS_DEVICE_INLINE Last<D> eliminate(const Io& io, const System<D>& s, const
 }
 
 // b := U^-1 b, from the last row up, over the same windows as the elimination: the first one still
-// holds its rows of U. x1 and x2 are the solution's two entries below the row.
+// holds its rows of U if the policy keeps windows. x1 and x2 are the solution's two entries below the row.
 template <typename Io, typename D, typename W>
 BATCHLAS_DEVICE_INLINE void back_substitute(const Io& io, const System<D>& s, const Windows<W>& w, std::ptrdiff_t item,
                                             bool live, const Last<D>& last) {
@@ -151,7 +151,8 @@ BATCHLAS_DEVICE_INLINE void back_substitute(const Io& io, const System<D>& s, co
     }
     const int top = n > 1 ? (n - 2) / io.rows * io.rows : -1;
     for (int lo = top; lo >= 0; lo -= io.rows) {
-        const int hi = sycl::min(lo + int(io.rows), n - 1), cnt = hi - lo, fresh = lo == top ? 0 : cnt;
+        const int hi = sycl::min(lo + int(io.rows), n - 1), cnt = hi - lo;
+        const int fresh = Io::keeps_window && lo == top ? 0 : cnt;
         io.load(Copy{w.l, s.dl, lo, fresh}, Copy{w.d, s.d, lo, fresh}, Copy{w.u, s.du, lo, fresh},
                 Copy{w.b, s.b, lo, nrhs > 1 ? cnt : fresh});
         solve(cnt, x1, x2);
@@ -166,16 +167,16 @@ BATCHLAS_DEVICE_INLINE void back_substitute(const Io& io, const System<D>& s, co
 }
 
 // Interleaved throughout, one right-hand side: every lane reads its own item, no local memory.
-template <typename Scalar>
+template <typename Scalar, bool Long>
 void launch_interleaved(Queue& q, const System<Dev<Scalar>>& s, int batch, const std::uint8_t* mask) {
     using D = Dev<Scalar>;
     const bool masked = mask != nullptr;
     q->submit([&](sycl::handler& h) {
-        batchlas::impl::parallel_for<GtsvInterleaved<Scalar>>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
+        batchlas::impl::parallel_for<GtsvInterleaved<Scalar, Long>>(h, launch_range(batch), [=](sycl::nd_item<1> it) __attribute__((always_inline)) {
             const Items items(it, batch, mask, masked);
             const int m = static_cast<int>(it.get_local_id(0));
             if (!items.live(m)) return;
-            const Registers<kWindowRows<D>> io{items.first + m};
+            const Registers<kWindowRows<D, Long>, Long> io{items.first + m};
             D l[io.rows]{}, d[io.rows]{}, u[io.rows]{}, b[io.rows]{};
             const Windows<D*> w{l, d, u, b, nullptr};
             const auto last = eliminate(io, s, w, io.item, true);
@@ -205,7 +206,7 @@ void launch_packed(Queue& q, const System<Dev<Scalar>>& s, int batch, const std:
     });
 }
 
-template <typename Scalar, typename Rhs>
+template <Backend Back, typename Scalar, typename Rhs>
 Event run(Queue& q, const VectorView<Scalar>& dl, const VectorView<Scalar>& d, const VectorView<Scalar>& du,
           const Rhs& b, int rows, int nrhs, Span<std::int32_t> info) {
     const int n = d.size(), batch = d.batch_size();
@@ -227,7 +228,7 @@ Event run(Queue& q, const VectorView<Scalar>& dl, const VectorView<Scalar>& d, c
     }
     const System<Dev<Scalar>> s{operand(dl), operand(d), operand(du), operand(b), n, nrhs, info.data(), !info.empty()};
     if (nrhs == 1 && s.dl.inc != 1 && s.d.inc != 1 && s.du.inc != 1 && s.b.inc != 1)
-        launch_interleaved<Scalar>(q, s, batch, detail::mask_ptr(mask));
+        launch_interleaved<Scalar, kLongWindow<Back>>(q, s, batch, detail::mask_ptr(mask));
     else
         launch_packed<Scalar>(q, s, batch, detail::mask_ptr(mask));
     return q.get_event();
@@ -239,13 +240,13 @@ template <Backend Back, typename Scalar>
 Event gtsv(Queue& ctx, const VectorView<Scalar>& dl, const VectorView<Scalar>& d, const VectorView<Scalar>& du,
            const MatrixView<Scalar, MatrixFormat::Dense>& B, Span<int32_t> info) {
     if (B.is_heterogeneous()) throw batchlas::invalid_argument("gtsv: heterogeneous batches are not supported");
-    return ops::gtsv::run<Scalar>(ctx, dl, d, du, B, B.rows(), B.cols(), info);
+    return ops::gtsv::run<Back, Scalar>(ctx, dl, d, du, B, B.rows(), B.cols(), info);
 }
 
 template <Backend Back, typename Scalar>
 Event gtsv(Queue& ctx, const VectorView<Scalar>& dl, const VectorView<Scalar>& d, const VectorView<Scalar>& du,
            const VectorView<Scalar>& b, Span<int32_t> info) {
-    return ops::gtsv::run<Scalar>(ctx, dl, d, du, b, b.size(), 1, info);
+    return ops::gtsv::run<Back, Scalar>(ctx, dl, d, du, b, b.size(), 1, info);
 }
 
 #define GTSV_INSTANTIATE(B_, fp) \

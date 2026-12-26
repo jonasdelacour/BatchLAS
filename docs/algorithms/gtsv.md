@@ -43,8 +43,8 @@ once per row. Each recurrence is therefore written against a window of consecuti
 are all issued before the first is used, and runs on one of two policies:
 
 - **Registers**, when every operand is interleaved (`inc` not 1) and there is one right-hand side.
-  Neighbouring lanes already read neighbouring addresses, so each lane loads its own next 16 rows
-  (complex: 8 or 4) into registers. No local memory and no barrier.
+  Neighbouring lanes already read neighbouring addresses, so each lane loads its own next rows into
+  registers: 16 on CUDA for real types, else 8 (4 for 16-byte scalars). No local memory and no barrier.
 - **Tile**, otherwise. A lane reading its own packed item would touch one element per cache line, 32
   lines per instruction. Instead a work-group owns 32 items and copies their next rows into a tile of
   local memory together, neighbouring lanes reading neighbouring addresses; each lane then eliminates
@@ -55,8 +55,8 @@ are all issued before the first is used, and runs on one of two policies:
 The first right-hand side is eliminated with the matrix. In a tile the others follow through it while
 the multipliers are there, which is why no workspace is needed for any \f$n_{\mathrm{rhs}}\f$. With one
 right-hand side `gtsv` costs 4 reads and 4 writes per row on the way down, 4 reads and 1 write on the
-way up. The way up uses the same windows, and starts from the last one while its rows are still there,
-so an order that fits one window is read once.
+way up. The way up uses the same windows. In a tile, and in CUDA registers, it starts from
+the last one while its rows are still there, so an order that fits one window is read once.
 
 - **Rows per tile pass** is the only size chosen at run time: the largest of 32, 16, 8 whose tiles take
   at most half of the device's local memory, but no more than \f$n\f$ needs. It is a rule, not a table.
@@ -85,6 +85,8 @@ Means are geometric. The packed kernels were timed at `89af3ec3` and measured wi
   \f$n = 8\f$; `pttrf` with `pttrs` in double is up to 1.28 there.
 - **Where packed float time goes** (\f$n = 2048\f$, batch 128): 93% is left with the arithmetic removed, so
   it is the copies through the tile. In double 37% is left.
+- **Metal differs** (M5 Max, float, batch 8192): 16-row registers kept for the way up made interleaved data
+  1.6 to 3 times slower than 8-row windows reloaded every pass, so only CUDA uses them.
 - **Rejected:** a 16-row tile (faster at \f$n = 32\f$, batch 65536, up to 10% slower on longer systems);
   work-groups of 128 or 256 (up to 1.85 times slower).
 

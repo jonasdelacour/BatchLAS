@@ -22,11 +22,11 @@ using namespace sycl_device;
 
 template <typename Scalar>
 struct PttrfPacked;
-template <typename Scalar>
+template <typename Scalar, bool Long>
 struct PttrfInterleaved;
 template <typename Scalar>
 struct PttrsPacked;
-template <typename Scalar>
+template <typename Scalar, bool Long>
 struct PttrsInterleaved;
 
 inline float abs2(float x) { return x * x; }
@@ -119,7 +119,7 @@ BATCHLAS_DEVICE_INLINE void solve(const Io& io, const System<Real, D>& s, const 
         io.load(Copy{we, s.e, lo, cnt}, Copy{wb, s.b, lo + 1, cnt});
         forward(cnt, x);
         // A lone right-hand side's last window is not stored: the way up starts from it.
-        io.store(Copy{wb, s.b, lo, !more && lo + cnt == n - 1 ? 0 : cnt});
+        io.store(Copy{wb, s.b, lo, Io::keeps_window && !more && lo + cnt == n - 1 ? 0 : cnt});
         for (int c = 1; c < nrhs; ++c) {
             D z = live ? s.b(lo, item, c) : D{};
             io.load(Copy{wb, s.b, lo + 1, cnt, c});
@@ -136,7 +136,8 @@ BATCHLAS_DEVICE_INLINE void solve(const Io& io, const System<Real, D>& s, const 
     }
     const int top = n > 1 ? (n - 2) / io.rows * io.rows : -1;
     for (int lo = top; lo >= 0; lo -= io.rows) {
-        const int hi = sycl::min(lo + int(io.rows), n - 1), cnt = hi - lo, fresh = lo == top ? 0 : cnt;
+        const int hi = sycl::min(lo + int(io.rows), n - 1), cnt = hi - lo;
+        const int fresh = Io::keeps_window && lo == top ? 0 : cnt;
         io.load(Copy{wd, s.d, lo, cnt}, Copy{we, s.e, lo, fresh}, Copy{wb, s.b, lo, more ? cnt : fresh});
         backward(cnt, x);
         io.store(Copy{wb, s.b, lo, cnt});
@@ -169,7 +170,7 @@ struct SolveBody {
 
 /// Runs body(io, wd, we, wb, item, live) for every item: on registers when all operands are
 /// interleaved, else through a tile.
-template <typename Packed, typename Interleaved, typename Real, typename D, typename F>
+template <typename Packed, typename Interleaved, bool Long, typename Real, typename D, typename F>
 Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mask_span, const F& body) {
     const std::uint8_t* mask = detail::mask_ptr(mask_span);
     const bool masked = mask != nullptr;
@@ -179,8 +180,8 @@ Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mas
                 const Items items(it, batch, mask, masked);
                 const int m = static_cast<int>(it.get_local_id(0));
                 if (!items.live(m)) return;
-                constexpr int R = kWindowRows<D>;
-                const Registers<R> io{items.first + m};
+                constexpr int R = kWindowRows<D, Long>;
+                const Registers<R, Long> io{items.first + m};
                 Real d[R]{};
                 D e[R]{}, b[R]{};
                 body(io, &d[0], &e[0], &b[0], io.item, true);
@@ -202,7 +203,7 @@ Event launch(Queue& q, bool interleaved, int batch, Span<const std::uint8_t> mas
     return q.get_event();
 }
 
-template <typename Scalar, typename Rhs>
+template <Backend Back, typename Scalar, typename Rhs>
 Event run_solve(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorView<Scalar>& e, const Rhs& b, int rows,
                 int nrhs, Uplo uplo) {
     validate<Scalar>("pttrs", d, e);
@@ -218,11 +219,12 @@ Event run_solve(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorView
     using Real = float_t<Scalar>;
     const System<Real, D> s{operand(d), operand(e), operand(b), d.size(), nrhs, uplo == Uplo::Upper, nullptr, false};
     const bool interleaved = nrhs == 1 && s.d.inc != 1 && s.e.inc != 1 && s.b.inc != 1;
-    return launch<PttrsPacked<Scalar>, PttrsInterleaved<Scalar>, Real, D>(
+    constexpr bool Long = kLongWindow<Back>;
+    return launch<PttrsPacked<Scalar>, PttrsInterleaved<Scalar, Long>, Long, Real, D>(
         q, interleaved, d.batch_size(), mask, SolveBody<Real, D>{s});
 }
 
-template <typename Scalar>
+template <Backend Back, typename Scalar>
 Event run_factor(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorView<Scalar>& e, Span<std::int32_t> info) {
     validate<Scalar>("pttrf", d, e);
     const int n = d.size(), batch = d.batch_size();
@@ -237,7 +239,8 @@ Event run_factor(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorVie
     using D = Dev<Scalar>;
     using Real = float_t<Scalar>;
     const System<Real, D> s{operand(d), operand(e), {}, n, 0, false, info.data(), !info.empty()};
-    return launch<PttrfPacked<Scalar>, PttrfInterleaved<Scalar>, Real, D>(
+    constexpr bool Long = kLongWindow<Back>;
+    return launch<PttrfPacked<Scalar>, PttrfInterleaved<Scalar, Long>, Long, Real, D>(
         q, s.d.inc != 1 && s.e.inc != 1, batch, mask, FactorBody<Real, D>{s});
 }
 
@@ -245,20 +248,20 @@ Event run_factor(Queue& q, const VectorView<float_t<Scalar>>& d, const VectorVie
 
 template <Backend Back, typename Scalar>
 Event pttrf(Queue& ctx, const VectorView<float_t<Scalar>>& d, const VectorView<Scalar>& e, Span<int32_t> info) {
-    return ops::pttrf::run_factor<Scalar>(ctx, d, e, info);
+    return ops::pttrf::run_factor<Back, Scalar>(ctx, d, e, info);
 }
 
 template <Backend Back, typename Scalar>
 Event pttrs(Queue& ctx, const VectorView<float_t<Scalar>>& d, const VectorView<Scalar>& e,
             const MatrixView<Scalar, MatrixFormat::Dense>& B, Uplo uplo) {
     if (B.is_heterogeneous()) throw batchlas::invalid_argument("pttrs: heterogeneous batches are not supported");
-    return ops::pttrf::run_solve<Scalar>(ctx, d, e, B, B.rows(), B.cols(), uplo);
+    return ops::pttrf::run_solve<Back, Scalar>(ctx, d, e, B, B.rows(), B.cols(), uplo);
 }
 
 template <Backend Back, typename Scalar>
 Event pttrs(Queue& ctx, const VectorView<float_t<Scalar>>& d, const VectorView<Scalar>& e, const VectorView<Scalar>& b,
             Uplo uplo) {
-    return ops::pttrf::run_solve<Scalar>(ctx, d, e, b, b.size(), 1, uplo);
+    return ops::pttrf::run_solve<Back, Scalar>(ctx, d, e, b, b.size(), 1, uplo);
 }
 
 #define PTTRF_INSTANTIATE(B_, fp) \

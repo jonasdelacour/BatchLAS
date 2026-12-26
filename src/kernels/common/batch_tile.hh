@@ -32,9 +32,14 @@ inline constexpr int kMaxTileRows = 32;  // one interchange bit per row in a uin
 template <typename D>
 inline constexpr int kChunk = sizeof(D) <= 8 ? 8 : 4;
 
+/// Backends whose register windows are long and outlive a pass. Timed: faster on an RTX 4090, up to 3
+/// times slower on Metal. evidence: docs/algorithms/gtsv.md#gtsv-timing
+template <Backend B>
+inline constexpr bool kLongWindow = B == Backend::CUDA;
+
 /// Rows per register window. Complex windows are shorter: gtsv's four have to fit in registers.
-template <typename D>
-inline constexpr int kWindowRows = sycl_device::dev_is_complex_v<D> ? kChunk<D> : 16;
+template <typename D, bool Long>
+inline constexpr int kWindowRows = Long && !sycl_device::dev_is_complex_v<D> ? 16 : kChunk<D>;
 
 template <typename Scalar>
 using Dev = typename sycl_device::DevMap<Scalar>::type;
@@ -99,9 +104,11 @@ BATCHLAS_DEVICE_INLINE void unrolled(std::integer_sequence<int, R...>, F&& f) {
     (f(R), ...);
 }
 
-/// Windows are private arrays that unrolling turns into registers; nothing is shared.
-template <int U>
+/// Windows are private arrays that unrolling turns into registers; nothing is shared. Keep: a window's
+/// rows are still there when the next loop starts, at the price of registers held across it.
+template <int U, bool Keep>
 struct Registers {
+    static constexpr bool keeps_window = Keep;
     std::ptrdiff_t item;
     static constexpr int rows = U;
     static constexpr int max_rhs = 1;  // a MatrixView is never interleaved
@@ -151,6 +158,7 @@ struct Tile {
 /// by a load of the same tile without a barrier; copies and recurrence need one between them.
 template <int U>
 struct TileGroup {
+    static constexpr bool keeps_window = true;
     static constexpr int max_rhs = std::numeric_limits<int>::max();
     const sycl::nd_item<1>& it;
     Items items;
