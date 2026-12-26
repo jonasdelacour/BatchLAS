@@ -126,19 +126,11 @@ private:
     template <typename W, typename D>
     BATCHLAS_DEVICE_INLINE void load_one(const Copy<W, D>& c) const {
         if (c.rows <= 0) return;
-        const D* p = &c.a(c.row0, item, c.c);
-        unrolled(Rows{}, [&](int r) __attribute__((always_inline)) {
-            c.w[r] = *p;
-            p += r + 1 < c.rows ? c.a.inc : 0;
-        });
+        unrolled(Rows{}, [&](int r) __attribute__((always_inline)) { c.w[r] = c.a(c.row0 + sycl::min(r, c.rows - 1), item, c.c); });
     }
     template <typename W, typename D>
     BATCHLAS_DEVICE_INLINE void store_one(const Copy<W, D>& c) const {
-        D* p = &c.a(c.row0, item, c.c);
-        unrolled(Rows{}, [&](int r) __attribute__((always_inline)) {
-            if (r < c.rows) *p = c.w[r];
-            p += c.a.inc;
-        });
+        unrolled(Rows{}, [&](int r) __attribute__((always_inline)) { if (r < c.rows) c.a(c.row0 + r, item, c.c) = c.w[r]; });
     }
 };
 
@@ -193,7 +185,7 @@ private:
         D *p, *w;
         std::ptrdiff_t step;
         int dw, a, da, x, dx, end;
-        bool packed;
+        bool packed, any;  // any: rows > 0, else the window keeps what it holds
         D& slot(int k) const { return w[k * dw + ((a + k * da) & (kTileLanes - 1))]; }
         bool exists(int k) const { return x + k * dx < end; }
     };
@@ -205,10 +197,11 @@ private:
         const int l = lane(), skew = kTileLanes / rows;
         const int here = static_cast<int>(sycl::min(items.batch - items.first, std::ptrdiff_t(kTileLanes)));
         if (c.a.inc != 1)
-            return {&c.a(c.row0, items.first + l, c.c), c.w.p, c.a.inc, kTileLanes, l, skew, 0, 1, l < here ? c.rows : 0, false};
+            return {&c.a(c.row0, items.first + l, c.c), c.w.p, c.a.inc, kTileLanes, l, skew, 0, 1, l < here ? c.rows : 0, false,
+                    c.rows > 0};
         const int r = l & (rows - 1), m = l / rows;
         return {&c.a(c.row0 + r, items.first + m, c.c), c.w.p + r * kTileLanes, skew * c.a.stride, 0, m + r * skew, skew,
-                m, skew, r < c.rows ? here : 0, true};
+                m, skew, r < c.rows ? here : 0, true, c.rows > 0};
     }
 
     template <typename... D>
@@ -224,12 +217,12 @@ private:
     template <typename D, typename... More>
     BATCHLAS_DEVICE_INLINE void load_chunk(int k, Cursor<D>& c, More&... more) const {
         D v[U]{};
-        unrolled(Steps{}, [&](int j) __attribute__((always_inline)) {
+        if (c.any) unrolled(Steps{}, [&](int j) __attribute__((always_inline)) {
             if (c.exists(k + j)) v[j] = *c.p;
             c.p += c.step;
         });
         load_chunk(k, more...);
-        unrolled(Steps{}, [&](int j) __attribute__((always_inline)) { c.slot(k + j) = v[j]; });
+        if (c.any) unrolled(Steps{}, [&](int j) __attribute__((always_inline)) { c.slot(k + j) = v[j]; });
     }
     template <typename D>
     BATCHLAS_DEVICE_INLINE void store_chunk(int k, Cursor<D>& c) const {

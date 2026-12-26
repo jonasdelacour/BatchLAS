@@ -55,7 +55,8 @@ are all issued before the first is used, and runs on one of two policies:
 The first right-hand side is eliminated with the matrix. In a tile the others follow through it while
 the multipliers are there, which is why no workspace is needed for any \f$n_{\mathrm{rhs}}\f$. With one
 right-hand side `gtsv` costs 4 reads and 4 writes per row on the way down, 4 reads and 1 write on the
-way up.
+way up. The way up uses the same windows, and starts from the last one while its rows are still there,
+so an order that fits one window is read once.
 
 - **Rows per tile pass** is the only size chosen at run time: the largest of 32, 16, 8 whose tiles take
   at most half of the device's local memory, but no more than \f$n\f$ needs. It is a rule, not a table.

@@ -94,18 +94,18 @@ BATCHLAS_DEVICE_INLINE void solve(const Io& io, const System<Real, D>& s, const 
                 const D l = s.upper ? dev_conj(we[r]) : we[r];
                 D y = wb[r];
                 fma_acc(y, dev_sub(D{}, l), x);
-                wb[r] = y;
+                wb[r] = x;
                 x = y;
             });
         }
         io.sync();
     };
-    const auto backward = [&](int lo, int cnt, D& x1) __attribute__((always_inline)) {
+    const auto backward = [&](int cnt, D& x1) __attribute__((always_inline)) {
         io.sync();
         if (live) {
             io.up(cnt, [&](int r) __attribute__((always_inline)) {
                 D x = dev_div_real(wb[r], wd[r]);
-                if (lo + r < n - 1) fma_acc(x, dev_sub(D{}, s.upper ? we[r] : dev_conj(we[r])), x1);
+                fma_acc(x, dev_sub(D{}, s.upper ? we[r] : dev_conj(we[r])), x1);
                 wb[r] = x;
                 x1 = x;
             });
@@ -113,29 +113,37 @@ BATCHLAS_DEVICE_INLINE void solve(const Io& io, const System<Real, D>& s, const 
         io.sync();
     };
     D x = live ? s.b(0, item) : D{};
+    const bool more = nrhs > 1;
     for (int lo = 0; lo < n - 1; lo += io.rows) {
         const int cnt = sycl::min(int(io.rows), n - 1 - lo);
         io.load(Copy{we, s.e, lo, cnt}, Copy{wb, s.b, lo + 1, cnt});
         forward(cnt, x);
-        io.store(Copy{wb, s.b, lo + 1, cnt});
+        // A lone right-hand side's last window is not stored: the way up starts from it.
+        io.store(Copy{wb, s.b, lo, !more && lo + cnt == n - 1 ? 0 : cnt});
         for (int c = 1; c < nrhs; ++c) {
             D z = live ? s.b(lo, item, c) : D{};
             io.load(Copy{wb, s.b, lo + 1, cnt, c});
             forward(cnt, z);
-            io.store(Copy{wb, s.b, lo + 1, cnt, c});
+            io.store(Copy{wb, s.b, lo, cnt, c});
+            if (live) s.b(lo + cnt, item, c) = z;
         }
     }
-    io.sync();
-    x = D{};
-    for (int hi = n; hi > 0; hi -= io.rows) {
-        const int lo = sycl::max(hi - int(io.rows), 0), cnt = hi - lo;
-        io.load(Copy{wd, s.d, lo, cnt}, Copy{we, s.e, lo, sycl::min(cnt, n - 1 - lo)}, Copy{wb, s.b, lo, cnt});
-        backward(lo, cnt, x);
+    if (live) {
+        const Real dn = s.d(n - 1, item);
+        x = dev_div_real(x, dn);
+        s.b(n - 1, item) = x;
+        for (int c = 1; c < nrhs; ++c) s.b(n - 1, item, c) = dev_div_real(s.b(n - 1, item, c), dn);
+    }
+    const int top = n > 1 ? (n - 2) / io.rows * io.rows : -1;
+    for (int lo = top; lo >= 0; lo -= io.rows) {
+        const int hi = sycl::min(lo + int(io.rows), n - 1), cnt = hi - lo, fresh = lo == top ? 0 : cnt;
+        io.load(Copy{wd, s.d, lo, cnt}, Copy{we, s.e, lo, fresh}, Copy{wb, s.b, lo, more ? cnt : fresh});
+        backward(cnt, x);
         io.store(Copy{wb, s.b, lo, cnt});
         for (int c = 1; c < nrhs; ++c) {
-            D z = live && hi < n ? s.b(hi, item, c) : D{};
+            D z = live ? s.b(hi, item, c) : D{};
             io.load(Copy{wb, s.b, lo, cnt, c});
-            backward(lo, cnt, z);
+            backward(cnt, z);
             io.store(Copy{wb, s.b, lo, cnt, c});
         }
     }

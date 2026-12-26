@@ -46,10 +46,18 @@ struct Windows {
     W l, d, u, b, f;  // f: the multipliers, kept only for right-hand sides after the first
 };
 
+/// The last row after elimination: U's last diagonal entry and the first right-hand side's entry.
+template <typename D>
+struct Last {
+    D d{}, x{};
+};
+
 // P A = L U and b := L^-1 P b. U's diagonals replace d, du and dl. The first right-hand side is
 // eliminated with the matrix; the others follow through the window while its multipliers are there.
+// A lone right-hand side's last window is not stored: back_substitute starts from it.
 template <typename Io, typename D, typename W>
-BATCHLAS_DEVICE_INLINE void eliminate(const Io& io, const System<D>& s, const Windows<W>& w, std::ptrdiff_t item, bool live) {
+BATCHLAS_DEVICE_INLINE Last<D> eliminate(const Io& io, const System<D>& s, const Windows<W>& w, std::ptrdiff_t item,
+                                         bool live) {
     const int n = s.n, nrhs = Io::max_rhs == 1 ? 1 : s.nrhs;
     const bool rhs = nrhs > 0, more = nrhs > 1;
     D dc{}, uc{}, x{};  // the pivot row so far: diagonal, superdiagonal, right-hand side
@@ -86,7 +94,8 @@ BATCHLAS_DEVICE_INLINE void eliminate(const Io& io, const System<D>& s, const Wi
             });
         }
         io.sync();
-        io.store(Copy{w.l, s.dl, lo, cnt}, Copy{w.d, s.d, lo, cnt}, Copy{w.u, s.du, lo, cnt}, Copy{w.b, s.b, lo, bcnt});
+        io.store(Copy{w.l, s.dl, lo, cnt}, Copy{w.d, s.d, lo, cnt}, Copy{w.u, s.du, lo, cnt},
+                 Copy{w.b, s.b, lo, !more && lo + cnt == n - 1 ? 0 : bcnt});
         for (int c = 1; c < nrhs; ++c) {
             D z = live ? s.b(lo, item, c) : D{};
             io.load(Copy{w.b, s.b, lo + 1, cnt, c});
@@ -108,24 +117,25 @@ BATCHLAS_DEVICE_INLINE void eliminate(const Io& io, const System<D>& s, const Wi
     }
     if (live) {
         s.d(n - 1, item) = dc;
-        if (rhs) s.b(n - 1, item) = x;
         if (info == 0 && dev_is_zero(dc)) info = n;
         if (s.want_info) s.info[item] = info;
     }
-    io.sync();
+    return {dc, x};
 }
 
-// b := U^-1 b, from the last rows up; x1 and x2 are the solution's two entries below the row.
+// b := U^-1 b, from the last row up, over the same windows as the elimination: the first one still
+// holds its rows of U. x1 and x2 are the solution's two entries below the row.
 template <typename Io, typename D, typename W>
-BATCHLAS_DEVICE_INLINE void back_substitute(const Io& io, const System<D>& s, const Windows<W>& w, std::ptrdiff_t item, bool live) {
+BATCHLAS_DEVICE_INLINE void back_substitute(const Io& io, const System<D>& s, const Windows<W>& w, std::ptrdiff_t item,
+                                            bool live, const Last<D>& last) {
     const int n = s.n, nrhs = Io::max_rhs == 1 ? 1 : s.nrhs;
-    const auto solve = [&](int lo, int cnt, D& x1, D& x2) __attribute__((always_inline)) {
+    const auto solve = [&](int cnt, D& x1, D& x2) __attribute__((always_inline)) {
         io.sync();
         if (live) {
             io.up(cnt, [&](int r) __attribute__((always_inline)) {
                 D x = w.b[r];
-                if (lo + r < n - 1) fma_acc(x, neg(w.u[r]), x1);
-                if (lo + r < n - 2) fma_acc(x, neg(w.l[r]), x2);
+                fma_acc(x, neg(w.u[r]), x1);
+                fma_acc(x, neg(w.l[r]), x2);  // l is 0 in row n - 2
                 x = dev_div(x, w.d[r]);
                 w.b[r] = x;
                 x2 = x1;
@@ -134,17 +144,22 @@ BATCHLAS_DEVICE_INLINE void back_substitute(const Io& io, const System<D>& s, co
         }
         io.sync();
     };
-    D x1{}, x2{};
-    for (int hi = n; hi > 0; hi -= io.rows) {
-        const int lo = sycl::max(hi - int(io.rows), 0), cnt = hi - lo;
-        io.load(Copy{w.l, s.dl, lo, sycl::min(cnt, n - 2 - lo)}, Copy{w.d, s.d, lo, cnt},
-                Copy{w.u, s.du, lo, sycl::min(cnt, n - 1 - lo)}, Copy{w.b, s.b, lo, cnt});
-        solve(lo, cnt, x1, x2);
+    D x1 = dev_div(last.x, last.d), x2{};
+    if (live) {
+        s.b(n - 1, item) = x1;
+        for (int c = 1; c < nrhs; ++c) s.b(n - 1, item, c) = dev_div(s.b(n - 1, item, c), last.d);
+    }
+    const int top = n > 1 ? (n - 2) / io.rows * io.rows : -1;
+    for (int lo = top; lo >= 0; lo -= io.rows) {
+        const int hi = sycl::min(lo + int(io.rows), n - 1), cnt = hi - lo, fresh = lo == top ? 0 : cnt;
+        io.load(Copy{w.l, s.dl, lo, fresh}, Copy{w.d, s.d, lo, fresh}, Copy{w.u, s.du, lo, fresh},
+                Copy{w.b, s.b, lo, nrhs > 1 ? cnt : fresh});
+        solve(cnt, x1, x2);
         io.store(Copy{w.b, s.b, lo, cnt});
         for (int c = 1; c < nrhs; ++c) {
-            D z1 = live && hi < n ? s.b(hi, item, c) : D{}, z2 = live && hi + 1 < n ? s.b(hi + 1, item, c) : D{};
+            D z1 = live ? s.b(hi, item, c) : D{}, z2 = live && hi + 1 < n ? s.b(hi + 1, item, c) : D{};
             io.load(Copy{w.b, s.b, lo, cnt, c});
-            solve(lo, cnt, z1, z2);
+            solve(cnt, z1, z2);
             io.store(Copy{w.b, s.b, lo, cnt, c});
         }
     }
@@ -163,8 +178,8 @@ void launch_interleaved(Queue& q, const System<Dev<Scalar>>& s, int batch, const
             const Registers<kChunk<D>> io{items.first + m};
             D l[io.rows]{}, d[io.rows]{}, u[io.rows]{}, b[io.rows]{};
             const Windows<D*> w{l, d, u, b, nullptr};
-            eliminate(io, s, w, io.item, true);
-            back_substitute(io, s, w, io.item, true);
+            const auto last = eliminate(io, s, w, io.item, true);
+            back_substitute(io, s, w, io.item, true, last);
         });
     });
 }
@@ -184,8 +199,8 @@ void launch_packed(Queue& q, const System<Dev<Scalar>>& s, int batch, const std:
             const Windows<Tile<D>> w{tile(0), tile(1), tile(2), tile(3), tile(windows - 1)};
             const std::ptrdiff_t item = io.items.first + io.lane();
             const bool live = io.items.live(io.lane());
-            eliminate(io, s, w, item, live);
-            if (s.nrhs > 0) back_substitute(io, s, w, item, live);
+            const auto last = eliminate(io, s, w, item, live);
+            if (s.nrhs > 0) back_substitute(io, s, w, item, live, last);
         });
     });
 }
