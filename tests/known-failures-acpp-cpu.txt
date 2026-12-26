@@ -1,0 +1,86 @@
+# Known test failures of an AdaptiveCpp build run on a CPU (CUDA off, --acpp-targets=generic, the
+# OpenMP device): CI's acpp-compile job, .github/ci/acpp_test.sh. A debt ledger, not an allowlist:
+# read the header of tests/known-failures.txt, which governs this file and its format too.
+#
+# SELF-CONTAINED, and read only because acpp_test.sh passes --known. A CPU-only tree has no CUDA
+# instantiations, so its typed-test indices differ from tests/known-failures-acpp.txt's.
+#
+# PRESET: verified 2026-12-25 on Ubuntu 24.04, 4 cores, no GPU: acpp v25.10.0 on LLVM 20.1.2,
+# Release, netlib LAPACKE/CBLAS, ctest -LE slow. Three cases are not here because acpp_test.sh
+# leaves them out (one hangs in AdaptiveCpp's runtime, two take minutes).
+
+# No GPU: the case asks for Device("gpu") and throws instead of skipping (a test defect).
+trsm_tests::TrsmNativeCta.CanonicalCrossProductFloat
+trsm_tests::TrsmNativeCta.CanonicalCrossProductDouble
+trsm_tests::TrsmNativeCta.AlphaIsAppliedOnce
+trsm_tests::TrsmNativeCta.PartialBucketIsZeroPadded
+trsm_tests::TrsmNativeCta.RaggedRhsCount
+trsm_tests::TrsmNativeCta.LargestResidentOrder
+trsm_tests::TrsmNativeCta.OverCapacityThrowsRatherThanTruncating
+trsm_tests::TrsmNativeCta.ComplexCanonicalCrossProductFloat
+trsm_tests::TrsmNativeCta.ComplexCanonicalCrossProductDouble
+trsm_tests::TrsmNativeCta.ComplexAlphaHasImaginaryPart
+trsm_tests::TrsmNativeCta.ComplexPartialBucketAndRaggedRhs
+trsm_tests::TrsmNativeCta.CappedLadderSaturatedSmallRhs
+trsm_tests::TrsmNativeBlocked.MultiSubGroupWorkGroupStagesItsTriangleCorrectly
+trsm_tests::TrsmNativeBlocked.CrossoverAndBlockStructure
+trsm_tests::TrsmNativeBlocked.AlphaIsAppliedExactlyOncePerBlock
+trsm_tests::TrsmNativeBlocked.CanonicalCrossProduct
+trsm_tests::TrsmNativeBlocked.FloatAndRaggedRhs
+trsm_tests::TrsmNativeBlocked.ComplexDoubleSingleRhsTrailingGemm
+trsm_tests::TrsmNativeBlocked.ComplexCrossoverAndAlpha
+trsm_tests::TrsmNativeBlocked.ComplexCanonicalCrossProduct
+trsm_tests::TrsmNativeBlocked.TwoLevelPanelStructure
+trsm_tests::TrsmNativeBlocked.AlphaIsAppliedExactlyOnceAcrossPanels
+trsm_tests::TrsmNativeBlocked.TwoLevelCanonicalCrossProduct
+trsm_tests::TrsmNativeBlocked.TwoLevelFloatAndComplex
+trsm_tests::TrsmNativeBlocked.OuterBlockKnobIsHonouredAndAlwaysCorrect
+trsm_tests::TrsmFloatLeftOrders.SpanningTheBlockedRange
+trsm_tests::TrsmFloatLeftOrders.CanonicalCrossProduct
+trsm_tests::TrsmFloatLeftOrders.AlphaAcrossOrders
+trsm_tests::TrsmFloatLeftOrders.RaggedSolveCount
+trsm_tests::TrsmFloatLeftOrders.RightSideAlso
+trsm_tests::TrsmNativeSgLeft.CanonicalCrossProductStridedComplex
+trsm_tests::TrsmNativeSgLeft.CanonicalCrossProductStridedReal
+trsm_tests::TrsmNativeSgLeft.BucketAndChunkEdges
+trsm_tests::TrsmNativeSgLeft.OrderAboveSubGroupWidthThrows
+trsm_tests::TrsmNativeSgLeft.NonFiniteReciprocalFallsBackToDivision
+trsm_tests::TrsmNativeSgLeft.SaturatingBatchIsBitIdentical
+
+# No CUDA backend: the case calls set_backend(CUDA) without checking that it is compiled in.
+select_tests::SelectDevice.VendorFlagIsTheOpsLibraryGroupAndPartOfTheMemoKey
+
+# The OpenMP device has sub-group size 1; these need 32 (or 16). The device-API kernels either
+# refuse ("no device tier admits", "no 32-wide sub-groups") or run with one lane and miscompute.
+# None of the cases checks the width before it launches.
+device_core_tier_tests::DeviceCoreLaunch.PackedSlotsCoverTheBatchOnceAndTheTailIsDead
+device_core_tier_tests::DeviceCoreLaunch.WorkspaceSlicesFollowThePlan
+device_diagnose_tests::DeviceDiagnoseHost.ExplainTierAgreesWithWithTierForEveryRoutine
+device_lapack_launch-run_tests::LaunchRun/0.PotrfUpperMatchesTheDirectCallBitForBit;type_param=float
+device_lapack_launch-run_tests::LaunchRun/1.PotrfUpperMatchesTheDirectCallBitForBit;type_param=std::complex<float>
+device_lapack_stebz-stein_tests::DeviceApiStebzStein/0.StebzTierQueries;type_param=float
+device_lapack_stebz-stein_tests::DeviceApiStebzStein/0.SteinTierQueries;type_param=float
+device_lapack_stebz-stein_tests::DeviceApiStebzStein/1.StebzTierQueries;type_param=double
+device_lapack_stebz-stein_tests::DeviceApiStebzStein/1.SteinTierQueries;type_param=double
+syev_two_stage_tests::SyevTwoStageTest/0.Sy2sbBandPreservesSpectrum;type_param=(anonymous namespace)::TwoStageConfig<float, (batchlas::Backend)6>
+device_example_potrf_any_n
+device_example_potrf_own_kernel
+device_example_getrs_any_n
+device_example_syev_any_n
+device_example_syevd
+device_example_gemm_group
+device_example_geqrf_orgqr
+device_example_sytrf_sytrs
+device_example_gesvd_any_n
+device_example_spmm_csr
+
+# The OpenMP device names no known vendor.
+util_device_queue_tests::DeviceTest.DeviceProperties
+
+# OPEN, cause unknown: wrong results in float on this device. sb2st_hh (the two-stage
+# back-transform) leaves a matrix that is not tridiagonal, and the legacy latrd path returns
+# non-finite d and e on a rank-one input. The DPC++ ledger (tests/known-failures.txt) lists neither.
+sytrd_sb2st_hh_tests::Sb2stHhTest/0.StoredReflectorsReproduceSimilarity;type_param=(anonymous namespace)::Sb2stHhConfig<float, (batchlas::Backend)6>
+sytrd_sb2st_hh_tests::Sb2stHhTest/0.ReflectorNormSurvivesSquaresBelowTheNormalRange;type_param=(anonymous namespace)::Sb2stHhConfig<float, (batchlas::Backend)6>
+sytrd_sb2st_hh_tests::Sb2stHhTest/0.BackTransformAppliesQ2;type_param=(anonymous namespace)::Sb2stHhConfig<float, (batchlas::Backend)6>
+sytrd_blocked_tests::SytrdBlockedTest/0.RankOneNoiseDecaysThroughSubnormals;type_param=(anonymous namespace)::SytrdBlockedConfig<float, (batchlas::Backend)6>
