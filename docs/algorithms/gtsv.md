@@ -1,6 +1,6 @@
 # gtsv, pttrf, pttrs: batched tridiagonal solves {#algo_gtsv}
 
-> **Status:** current · kernels rewritten 2026-12-26 after a first RTX 4090 timing; the rewrite is checked on a CPU device and not yet timed.
+> **Status:** current · timed on an RTX 4090 2026-12-26 (`fe604eb2`), see @ref gtsv-timing.
 
 `gtsv` solves \f$A X = B\f$ for general tridiagonal \f$A\f$ by Gaussian elimination with partial
 pivoting (LAPACK `?gtsv` [1]). `pttrf` factors a Hermitian positive definite tridiagonal as
@@ -63,8 +63,30 @@ so an order that fits one window is read once.
 - **Copies compute no addresses per cell.** One work-group per compute unit has no other work to hide
   instruction latency, so each lane finds its first cell and its strides once per copy, then only adds.
 - **Limit.** One item occupies one lane, so a batch of a few hundred leaves most of a large GPU idle
-  however long the systems are. Small batches of long systems need a method that splits the system
+  however long the systems are. At \f$n = 2048\f$, batch 128, cuSPARSE's cyclic reduction, which does
+  not pivot, is 32 to 34 times faster. Small batches of long systems need a method that splits the system
   (partitioning with pivoting inside each part); that is not implemented.
+
+## gtsv: timing {#gtsv-timing}
+
+RTX 4090, one right-hand side, host time, \f$n\f$ from 8 to 2048 and batch from 128 to 65536 (23 shapes),
+second of three passes. Ratios are BatchLAS / cuSPARSE, so below 1 is faster.
+
+| Layout | cuSPARSE routine | float: mean, shapes faster | double: mean, shapes faster |
+| --- | --- | --- | --- |
+| interleaved | `gtsvInterleavedBatch`, LU with pivoting | 0.99, 14 of 23 | 0.89, 20 of 23 |
+| packed | `gtsv2StridedBatch`, no pivoting | 2.18, 6 of 23 | 1.39, 11 of 23 |
+
+Means are geometric. The packed kernels were timed at `89af3ec3` and measured within 1% at `fe604eb2`.
+
+- **Interleaved, slowest shapes:** \f$n \le 32\f$ at batch 65536, 1.58 and 1.75 (float), 1.87 and 1.21 (double).
+- **Packed** wins at batch 65536 (0.21 to 1.05) and loses on small batches, where cyclic reduction fills the GPU.
+- **Window of 16 rows, not 8** (interleaved): 0.91 (float) and 0.95 (double) on average, but up to 1.10 at
+  \f$n = 8\f$; `pttrf` with `pttrs` in double is up to 1.28 there.
+- **Where packed float time goes** (\f$n = 2048\f$, batch 128): 93% is left with the arithmetic removed, so
+  it is the copies through the tile. In double 37% is left.
+- **Rejected:** a 16-row tile (faster at \f$n = 32\f$, batch 65536, up to 10% slower on longer systems);
+  work-groups of 128 or 256 (up to 1.85 times slower).
 
 ## gtsv: tests
 
