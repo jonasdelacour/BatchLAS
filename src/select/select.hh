@@ -526,7 +526,8 @@ Choice choose(std::string_view op, std::string_view dtype, const Device& d, cons
         if (auto c = detail::resolve_pin(op, dtype, d, key, candidates, can_run, rules, *text, source,
                                          detail::pin_strict(op)))
             return *c;
-    if (const race::RuleSet* set = detail::active_rules(op)) {
+    // The rules were fitted on GPUs; a CPU queue keeps its own table or the last resort.
+    if (const race::RuleSet* set = d.is_gpu ? detail::active_rules(op) : nullptr) {
         const auto order = race::shipped_order(*set, dtype, key);
         for (const std::string& s : *order) {
             const auto c = parse<Choice>(s);

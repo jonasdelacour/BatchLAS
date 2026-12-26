@@ -13,7 +13,8 @@ library, and lets the caller's device settle the close calls while the program r
 
 `src/select/rules.cc` holds the lists. A rule is a set of conditions on the op's key and a ranked
 list of kernels; the first rule that matches leads, and later matches fill in behind it. The first
-kernel that `can_run` accepts is the choice in `rules` mode.
+kernel that `can_run` accepts is the choice in `rules` mode. The
+rules were fitted on GPUs, so on a CPU queue `rules` chooses as `tables` does.
 
 The gemm, trsm and syev lists were fitted to the timed rows of the sm_120 and apple_m5_max tables,
 each device with equal weight. The other ops add the sm_89 rows where those are timed. her2k and
@@ -57,11 +58,13 @@ After changing a kernel without changing the version, delete the file.
 ## Rules and race: reproducibility {#rules-and-race-reproducibility}
 
 Kernels round differently, so results can change in the last bits while a shape is racing, and
-between two machines whose races ended differently. Within one syev call, equal matrices can differ
-too: a large batch is solved in chunks, and the gemm and trsm calls of each chunk may still be racing.
+between two machines whose races ended differently. Within one call, equal matrices can differ
+too (seen in syev, getrf, potrf and sytrf): a large batch is solved in chunks, and the gemm and trsm
+calls of each chunk may still be racing.
 
 For bitwise-repeatable runs use `tables` or `rules`, pin the route, or start every run from one
-finished cache file. Nothing races inside a pinned call.
+finished cache file. Nothing races inside a pinned call, but its input may
+come from a call that did: pin getrf as well as getri.
 
 ## Rules and race: evidence so far {#rules-and-race-evidence}
 
