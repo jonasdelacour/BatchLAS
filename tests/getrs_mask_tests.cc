@@ -185,13 +185,16 @@ struct Problem {
         c.prepare = [this] {
             fill(A, s.n, 1, false);
             std::fill_n(C.data_ptr(), std::size_t(C.stride()) * s.batch, test_support::poison<Scalar>());
+            std::fill(info.begin(), info.end(), std::int32_t(-77));
         };
         c.call = [this](Span<const std::uint8_t> m, Span<std::byte> ws) {
-            inv<B, Scalar>(q, A.view().with_batch_mask(m), C.view().with_batch_mask(m), ws);
+            inv<B, Scalar>(q, A.view().with_batch_mask(m), C.view().with_batch_mask(m), ws,
+                           info.to_span());
         };
         c.buffer_size = [this](Span<const std::uint8_t> m) { return inv_buffer_size<B, Scalar>(q, A.view().with_batch_mask(m)); };
         c.outputs = [this] {
-            return std::vector<mc::Output>{mc::Output::matrix("Ainv", C.view()), mc::Output::matrix("A", A.view())};
+            return std::vector<mc::Output>{mc::Output::matrix("Ainv", C.view()), mc::Output::matrix("A", A.view()),
+                                           infos()};
         };
         return c;
     }

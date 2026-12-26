@@ -54,11 +54,10 @@ using gemv_vendor = Event(Queue&,
 /// @param[in]     beta    scalar \f$\beta\f$ multiplying the input \f$y_b\f$
 /// @param[in]     transA  selects \f$\mathrm{op}(A)\f$: \f$A\f$, \f$A^T\f$ or \f$A^H\f$
 /// @return event of the last enqueued kernel; `Y` is valid once it completes
-/// @pre `A`, `X` and `Y` have the same batch size and conforming lengths.
+/// @throws batchlas::invalid_argument if `X` or `Y` does not match `A` in batch size or length
+///         (an `A` with no items is a no-op and is not checked)
 /// @throws batchlas::NoRouteError in a build without the vendor BLAS for `B`
 ///         when no native kernel can run the call (for example a heterogeneous `A`).
-/// @note No argument validation is done up front: a shape the native kernels
-///       refuse goes to the vendor library, which reports it.
 /// @see GemvOptions, @ref md_docs_2cpp-api
 /// @ingroup api_blas2
 template <Backend B, typename Scalar>

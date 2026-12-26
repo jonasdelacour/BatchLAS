@@ -406,3 +406,20 @@ INSTANTIATE_TEST_SUITE_P(Lanczos, LanczosOrtho,
         return std::string(to_string(std::get<0>(info.param))) + "_every" + std::to_string(std::get<1>(info.param)) +
                (std::get<2>(info.param) == MatrixFormat::CSR ? "_CSR" : "_Dense");
     });
+
+// Sizes only, on null views: the basis is n (n + 1) entries per item, past 2^31 in all at batch 1024.
+// Every term is linear in the batch, so an overflow shows against four times the size at batch 256.
+TEST(LanczosBufferSize, LargeBatchDoesNotOverflow) {
+    Queue ctx(Device::default_device());
+    const int n = 2048;
+    constexpr std::size_t rounding = 1 << 20;
+    for (JobType jobz : {JobType::NoEigenVectors, JobType::EigenVectors}) {
+        auto bytes = [&](int batch) {
+            const MatrixView<float, MatrixFormat::Dense> A(nullptr, n, n, n, n * n, batch);
+            return lanczos_buffer_size(ctx, A, Span<float>(), jobz, A);
+        };
+        EXPECT_GE(bytes(1024), std::size_t(n) * (n + 1) * 1024 * sizeof(float));
+        EXPECT_GE(bytes(1024) + rounding, 4 * bytes(256));
+        EXPECT_LE(bytes(1024), 4 * bytes(256) + rounding);
+    }
+}

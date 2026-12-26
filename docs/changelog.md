@@ -19,6 +19,16 @@ short hexadecimal ids are commits of the 1.0 release branch.
 - Batched tridiagonal solves: `gtsv` (general, partial pivoting), `pttrf` and `pttrs` (Hermitian
   positive definite \f$L D L^H\f$), LAPACK semantics with per-item `info`. They need no workspace, take
   any number of right-hand sides, and read packed or interleaved diagonals (@ref algo_gtsv, #294).
+- `inv` takes an optional trailing `info` span with one status per item, so a singular matrix can be
+  told from a good inverse. The call without it is unchanged and still does not report one.
+
+### Fixed {#changelog-unreleased-fixed}
+
+- `gemv` throws `invalid_argument` when `x` or `y` does not match `A` in length or batch size. Such a
+  call went to the vendor library before, which wrote past a `y` that was too short.
+- `ortho_buffer_size`, `lanczos_buffer_size`, `ritz_values_buffer_size`, `inv_buffer_size` and the
+  routines themselves no longer overflow 32-bit element counts at large batch sizes (1024 x 256 `ortho`
+  against an external basis at batch 32768, `lanczos` with n = 2048 at batch 512).
 
 ## [2.0.1] - 2026-12-26 {#changelog-2-0-1}
 

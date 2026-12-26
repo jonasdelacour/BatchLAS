@@ -1276,7 +1276,7 @@ size_t getrf_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A) {
     static_cast<void>(ctx);
     static_cast<void>(A);
-    return BumpAllocator::allocation_size<int>(ctx, std::min(A.rows(), A.cols()) * A.batch_size());
+    return BumpAllocator::allocation_size<int>(ctx, static_cast<std::size_t>(A.batch_size()) * std::min(A.rows(), A.cols()));
 }
 
 }  // namespace backend
@@ -1336,7 +1336,7 @@ size_t getri_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A) {
     static_cast<void>(ctx);
     static_cast<void>(A);
-    return BumpAllocator::allocation_size<int>(ctx, A.rows() * A.batch_size());
+    return BumpAllocator::allocation_size<int>(ctx, static_cast<std::size_t>(A.batch_size()) * A.rows());
 }
 
 }  // namespace backend
