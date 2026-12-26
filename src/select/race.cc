@@ -364,14 +364,13 @@ Quiet::Quiet(bool on) : on_(on) { t_quiet += on; }
 Quiet::~Quiet() { t_quiet -= on_; }
 bool Quiet::on() { return t_quiet > 0; }
 
-std::size_t open_races(std::string_view op) {
+std::size_t open_races() {
     State& s = state();
     std::lock_guard<std::recursive_mutex> lock(s.mu);
-    const std::string mine = "\t" + std::string(op) + "\t";
-    return static_cast<std::size_t>(std::count_if(s.entries.begin(), s.entries.end(), [&](const auto& e) {
+    return static_cast<std::size_t>(std::count_if(s.entries.begin(), s.entries.end(), [](const auto& e) {
         const Entry& x = *e.second;
         const bool begun = std::any_of(x.arms.begin(), x.arms.end(), [](const Arm& a) { return a.runs > 0; });
-        return x.winner.empty() && begun && (op.empty() || x.group.find(mine) != std::string::npos);
+        return x.winner.empty() && begun;
     }));
 }
 

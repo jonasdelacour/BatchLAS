@@ -443,16 +443,21 @@ void measure(const Problem& p, std::string_view dtype, std::vector<Score>& score
         } catch (const batchlas::exception&) {
         } // cannot run this shape
     }
-    // Race first: exactly what a caller would live through, warm-up runs included.
+    if (rows.empty()) {
+        std::printf("# %s %s %s: no kernel runs here\n", p.op.c_str(), std::string(dtype).c_str(), p.shape.c_str());
+        return;
+    }
+    // Race first: exactly what a caller would live through, warm-up runs included. The races of the
+    // ops inside this one count too: an op with one kernel settles at once, before its children do.
     double race_s = 0.0;
     int race_calls = 0;
     {
         ScopedEnvVar mode("BATCHLAS_SELECT", "race");
-        const std::size_t open = select::race::open_races(p.op);
+        const std::size_t open = select::race::open_races();
         do {
             race_s += p.call();
             ++race_calls;
-        } while (select::race::open_races(p.op) > open && race_calls < kMaxRaceCalls);
+        } while (select::race::open_races() > open && race_calls < kMaxRaceCalls);
     }
     for (const std::string& m : kModes)
         rows.push_back({m, false});
@@ -520,7 +525,7 @@ void run(Queue& q, const std::string& ops, int shapes, unsigned seed) {
         Shapes s(seed);
         std::vector<Score> scores(kModes.size());
         for (int i = 0; i < shapes; ++i) measure(make(q, s), select::dtype_name<Scalar>(), scores);
-        for (std::size_t m = 0; m < kModes.size(); ++m)
+        for (std::size_t m = 0; scores[0].count > 0 && m < kModes.size(); ++m)
             std::printf("# %s %s %-6s geomean %+.1f%%  over 1.1x %d/%d  over 1.5x %d/%d\n", op.c_str(),
                         std::string(select::dtype_name<Scalar>()).c_str(), kModes[m].c_str(),
                         100.0 * (std::exp(scores[m].log_sum / scores[m].count) - 1.0), scores[m].over_10,

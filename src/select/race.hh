@@ -114,8 +114,7 @@ private:
     bool on_;
 };
 
-/// Races of @p op (empty: of any op) with a finished run in this process and no winner yet.
-BATCHLAS_API std::size_t open_races(std::string_view op = {});
+BATCHLAS_API std::size_t open_races();  ///< with a finished run in this process and no winner yet
 
 BATCHLAS_API void reset();  ///< forgets every race; the cache file is read again on next use
 
