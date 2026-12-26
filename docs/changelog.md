@@ -19,6 +19,9 @@ short hexadecimal ids are commits of the 1.0 release branch.
 - Batched tridiagonal solves: `gtsv` (general, partial pivoting), `pttrf` and `pttrs` (Hermitian
   positive definite \f$L D L^H\f$), LAPACK semantics with per-item `info`. They need no workspace, take
   any number of right-hand sides, and read packed or interleaved diagonals (@ref algo_gtsv, #294).
+- Batched band solves in LAPACK band storage: `gbtrf` and `gbtrs` (square general matrices, partial
+  pivoting), `pbtrf` and `pbtrs` (Hermitian positive definite), with per-item `info` and no workspace
+  (@ref algo_band, #298).
 - `inv` takes an optional trailing `info` span with one status per item, so a singular matrix can be
   told from a good inverse. The call without it is unchanged and still does not report one.
 

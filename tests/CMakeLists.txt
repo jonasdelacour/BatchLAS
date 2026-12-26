@@ -21,6 +21,7 @@ set(BATCHLAS_RUN_SERIAL_TESTS syev_cta_tests)
 
 # Define test executables
 set(TEST_TARGETS
+    band_tests
     backend_dispatch_tests
     batch_mask_entries_tests
     batch_mask_view_tests
@@ -281,6 +282,7 @@ set(BATCHLAS_TEST_LABELS_util
     settings_tests error_model_tests
     linalg_layer_tests select_tests tuned_tables_tests tune_tests verify_tests tune_race_gpu_tests)
 set(BATCHLAS_TEST_LABELS_blas
+    band_tests
     cond_tests
     group_collectives_tests
     gtsv_tests
@@ -469,7 +471,7 @@ set(BATCHLAS_HEAVY_TESTS
     syrk_candidates_tests trmm_candidates_tests trsm_candidates_tests trsm_tests
     tune_race_gpu_tests verify_tests geqrf_tests getrf_tests gesvd_tests ormqr_blocked_tests
     syev_tests sygvd_tests)
-list(APPEND BATCHLAS_HEAVY_TESTS sytrf_tests sytrf_mask_tests gtsv_tests)
+list(APPEND BATCHLAS_HEAVY_TESTS sytrf_tests sytrf_mask_tests gtsv_tests band_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS norm_mask_tests ortho_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS steqr_mask_tests tridiag_mask_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS stedc_mask_tests)
