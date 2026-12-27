@@ -172,9 +172,9 @@ bool copies_agree(const Matrix<Scalar>& M, int batch) {
 }
 /// Copies to run a batch at: one, and as many as switch the team, for narrow bands of a few orders.
 template <typename Scalar>
-std::vector<int> tilings(const Queue& q, int n, int k, int batch) {
-    const int need = (int(band_window::narrow_batch(q, k, sizeof(Scalar))) + batch - 1) / batch;
-    if (need == 1 || k > 5 || (n != 3 && n != 16 && n != 33 && n != 61 && n != 70 && n != 97)) return {1};
+std::vector<int> tilings(const Queue& q, int n, int width, int batch) {
+    const int need = (int(band_window::narrow_batch(q, width, sizeof(Scalar))) + batch - 1) / batch;
+    if (need == 1 || width > 8 || (n != 3 && n != 16 && n != 33 && n != 61 && n != 70 && n != 97)) return {1};
     return {1, need};
 }
 
@@ -236,7 +236,7 @@ TYPED_TEST(BandSolve, GeneralBands) {
                 const Shape s = general(kl, ku);
                 const Matrix<Scalar> A = random_band<Scalar>(n, batch, kl, ku, dominant);
                 const Matrix<Scalar> B0 = rhs<Scalar>(n, nrhs, batch);
-                for (int copies : tilings<Scalar>(q, n, std::max(kl, ku), batch)) {
+                for (int copies : tilings<Scalar>(q, n, kl + ku, batch)) {
                     const std::string at = "n " + std::to_string(n) + " kl " + std::to_string(kl) + " ku " +
                                            std::to_string(ku) + " dominant " + std::to_string(dominant) + " copies " +
                                            std::to_string(copies);
@@ -288,7 +288,7 @@ TYPED_TEST(BandSolve, InfoNamesTheColumn) {
             P(c, c, b) = Scalar(-1);
         }
         const Matrix<Scalar> B0 = rhs<Scalar>(n, 1, batch);
-        for (int copies : tilings<Scalar>(q, n, k, batch)) {
+        for (int copies : tilings<Scalar>(q, n, 2 * k, batch)) {
             const int all = batch * copies;
             Matrix<Scalar> AB = tiled(band_of(A, general(k, k)), copies), Bs = tiled(B0, copies), Cs = Bs;
             Matrix<Scalar> PB = tiled(band_of(P, definite(k, Uplo::Lower)), copies);
@@ -321,7 +321,7 @@ TYPED_TEST(BandSolve, MaskedItemsAreUntouched) {
         const Matrix<Scalar> A = random_band<Scalar>(n, batch, k, k), P = random_definite<Scalar>(n, batch, k);
         const Matrix<Scalar> B0 = rhs<Scalar>(n, nrhs, batch);
         const Matrix<Scalar> AB0 = band_of(A, general(k, k)), PB0 = band_of(P, definite(k, Uplo::Upper));
-        for (int copies : tilings<Scalar>(q, n, k, batch)) {
+        for (int copies : tilings<Scalar>(q, n, 2 * k, batch)) {
             const int all = batch * copies;
             UnifiedVector<std::uint8_t> mask(all, 1);
             for (int b = 0; b < all; ++b) mask[b] = b % batch % 4 != 1;

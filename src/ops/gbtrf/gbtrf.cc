@@ -100,7 +100,7 @@ Event factor(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& AB, int kl
     std::int32_t* const out = info.data();
     const bool want_info = !info.empty();
     return launch<FactorKernel<Scalar, false>, FactorKernel<Scalar, true>, D>(
-        q, narrow<D>(q, AB.batch_size(), std::max(kl, ku), ring.cells), ring.cells, 0, AB.batch_size(), detail::mask_ptr(mask),
+        q, narrow<D>(q, AB.batch_size(), kl + ku, ring.cells), ring.cells, 0, AB.batch_size(), detail::mask_ptr(mask),
         [=](const auto& t, D* slm, std::int64_t*) __attribute__((always_inline)) {
             int bad = 0, reach = 0;
             slide(t, a, ring, slm, [&](const auto& w, int j) __attribute__((always_inline)) {
@@ -122,7 +122,7 @@ Event solve(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& AB, int kl,
     const int at_b = std::max(lower.nc * lower.height(), upper.nc * upper.height());
     const int cells = at_b + std::max(lower.rows(), upper.rows());
     return launch<SolveKernel<Scalar, false>, SolveKernel<Scalar, true>, D>(
-        q, narrow<D>(q, AB.batch_size(), std::max(kl, ku), cells, lower.nc), cells, lower.nc, AB.batch_size(),
+        q, narrow<D>(q, AB.batch_size(), kv, cells, lower.nc), cells, lower.nc, AB.batch_size(),
         detail::mask_ptr(mask), [=](const auto& t, D* slm, std::int64_t* slm_piv) __attribute__((always_inline)) {
             constexpr int P = std::remove_cvref_t<decltype(t)>::lanes;
             const SweepMemory<D> mem{slm, slm + at_b * (P == 1 ? kTileLanes : 0), slm_piv};

@@ -155,21 +155,21 @@ struct Ring {
                              split(copy_split(nb * h)) {}
 };
 
-/// Batch from which one lane per item is the faster team for a band of k off-diagonals: a lane alone
-/// takes about k + 1 times as long per column as a team, which pays once the batch fills the GPU.
+/// Batch from which one lane per item is the faster team, for `width` off-diagonals: a lane's time per
+/// column grows with the width, a team's hardly does, so lanes pay once the teams fill the GPU.
 /// evidence: docs/algorithms/band.md#band-timing
-inline std::size_t narrow_batch(const Queue& q, int k, std::size_t bytes_per_cell) {
+inline std::size_t narrow_batch(const Queue& q, int width, std::size_t bytes_per_cell) {
     if (q.device().type != DeviceType::GPU) return 1;
-    return 32 * (static_cast<std::size_t>(k) + 1) * q.device().get_property(DeviceProperty::MAX_COMPUTE_UNITS) / bytes_per_cell;
+    return 16 * (static_cast<std::size_t>(width) + 1) * q.device().get_property(DeviceProperty::MAX_COMPUTE_UNITS) / bytes_per_cell;
 }
 
 /// True for one lane per item: the batch is large enough and 32 windows of `cells` cells and `pivots`
 /// pivots leave half of local memory free.
 template <typename D>
-bool narrow(const Queue& q, int batch, int k, int cells, int pivots = 0) {
+bool narrow(const Queue& q, int batch, int width, int cells, int pivots = 0) {
     const std::size_t bytes = cells * sizeof(D) + pivots * sizeof(std::int64_t);
     return bytes * kTileLanes <= q.device().get_property(DeviceProperty::LOCAL_MEM_SIZE) / 2 &&
-           static_cast<std::size_t>(batch) >= narrow_batch(q, k, sizeof(D));
+           static_cast<std::size_t>(batch) >= narrow_batch(q, width, sizeof(D));
 }
 
 /// at(j, i): band entry i of column j, for columns inside the window.

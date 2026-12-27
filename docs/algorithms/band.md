@@ -1,6 +1,6 @@
 # pbtrf, gbtrf and their solves: batched band matrices {#algo_band}
 
-> **Status:** current · checked on a CPU device 2026-12-26; not run on a GPU yet.
+> **Status:** current · tested and timed on an RTX 4090 2026-12-27, see @ref band-timing; not run on Metal yet.
 
 `pbtrf` factors a Hermitian positive definite band matrix (LAPACK `?pbtrf` [1]) and `gbtrf` a general
 one with partial pivoting (`?gbtrf`, square matrices [2]); `pbtrs` and `gbtrs` solve with the factors.
@@ -27,32 +27,38 @@ Only the next few columns are live, so the kernels slide a window along the band
 - **32 lanes on one item**, in place, for wide bands and small batches. The lanes share the pivot search
   and the update, and each reads a run of cells before it uses the first.
 
-One lane per item needs two things. 32 windows must fit in half of the device's local memory, where a
-factorization's window holds the block and the \f$k_d\f$ or \f$k_l + k_u\f$ columns after it. And on a GPU
-the batch must be large enough: batch \f$\ge 32 (k + 1) C / s\f$ for
-\f$C\f$ compute units, \f$s\f$ bytes per scalar and \f$k = \max(k_l, k_u)\f$. A lane alone takes about
-\f$k + 1\f$ times as long per column as a team does, so it only pays once the teams fill the GPU.
+One lane per item needs two things:
+
+- 32 windows fit in half of the device's local memory. A factorization's window holds the block and the
+  \f$w\f$ columns after it, where \f$w\f$ is \f$k_d\f$ or \f$k_l + k_u\f$.
+- On a GPU, the batch is at least \f$16 (w + 1) C / s\f$ for \f$C\f$ compute units and \f$s\f$ bytes per
+  scalar. A lane's time per column grows with \f$w\f$ and a team's hardly does, so single lanes pay once
+  the teams fill the GPU.
 
 The solves sweep the same way, with a block of the factor and the right-hand-side rows it touches in
 local memory; several right-hand sides reuse the block.
 
 ## Band: timing {#band-timing}
 
-RTX 4090 (128 compute units), \f$n = 128\f$, one right-hand side, factorization plus solve, 2026-12-27.
-The batch from which one lane per item is faster, measured between neighbouring powers of two:
+RTX 4090 (128 compute units), \f$n = 128\f$, one right-hand side, factorization plus solve in µs of host
+time, 2026-12-27 (kernels of `17fc5762`). Each cell is one lane per item / 32 lanes on one item:
 
-| Routines | \f$k = 1\f$ | \f$k = 2\f$ | \f$k = 4\f$ | \f$k = 8\f$ |
+| Routines, \f$k_l = k_u = k_d = k\f$ | batch 1024 | batch 4096 | batch 8192 | batch 32768 |
 | --- | --- | --- | --- | --- |
-| `gbtrf`, `gbtrs` float | 2048 to 4096 | 4096 | 4096 to 8192 | |
-| `pbtrf`, `pbtrs` float | 2048 to 4096 | 2048 to 4096 | 4096 to 8192 | 4096 to 8192 |
-| the rule, float | 2048 | 3072 | 5120 | 9216 |
+| `gbtrf`, `gbtrs` float, \f$k = 2\f$ | 313 / 177 | 316 / 399 | 324 / 644 | 776 / 2650 |
+| `pbtrf`, `pbtrs` float, \f$k = 2\f$ | 175 / 129 | 178 / 303 | 182 / 542 | 244 / 2023 |
+| `pbtrf`, `pbtrs` float, \f$k = 8\f$ | 503 / 152 | 507 / 363 | 517 / 662 | 1342 / 2774 |
+| `pbtrf`, `pbtrs` double, \f$k = 8\f$ | 836 / 482 | 844 / 1666 | 914 / 3304 | 2864 / 12932 |
 
-The rule was fitted to float. On this GPU double switches earlier than the rule says for `pbtrf`, because
-the team saturates the slow double units first.
-
+- **The batch rule**, applied to these timings at \f$k\f$ from 1 to 16 and batches from 128 to 32768, costs
+  0.0 to 0.8% on average over always picking the faster team, and 11% at worst. It was fitted to them, on
+  this GPU only; complex types were not timed.
 - **16 cells per run of loads** in the window's copies beat 8 by 2 to 11%; 32 is mixed.
 - **Runs in the arithmetic** help only in place: at \f$k = 16\f$ `pbtrf` got 2.1 to 2.6 times faster, while
-  in local memory \f$k = 1\f$ got 15 to 36% slower.
+  in local memory they were slower.
+- **Known gap:** cuSPARSE's pentadiagonal QR solver (`gpsvInterleavedBatch`, interleaved data) takes 50 µs
+  in float at \f$n = 128\f$ and batch 8192, against 324 here for \f$k = 2\f$; in double it takes 544 against 470.
+- For \f$k = 1\f$ `gtsv` is 2 to 3.5 times faster than `gbtrf` with `gbtrs` (first version of the kernels).
 
 ## Band: tests {#band-tests}
 
