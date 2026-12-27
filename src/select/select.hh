@@ -694,7 +694,10 @@ decltype(auto) run(const OpSpec& op, Queue& q, const Key& key, const std::array<
 template <Backend B, typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Need>
 std::size_t workspace_of(const OpSpec& op, const Queue& q, const Key& key, const std::array<Choice, N>& candidates,
                          CanRun&& can_run, Need&& need) {
-    if (const Device& d = device_of<B>(q, op.vendor); race::mode(d.is_gpu) == race::Mode::race)
+    const Device& d = device_of<B>(q, op.vendor);
+    const bool racing = race::mode(d.is_gpu) == race::Mode::race;
+    const race::Quiet quiet(racing && detail::pinned(op.name()));  // as in run(): the ops inside take their rules
+    if (racing && !race::Quiet::on())
         if (const race::RuleSet* rules = detail::active_rules(op.name(), d.is_gpu)) {
             auto ok = [&](const Choice& c) { return can_run(c, d); };
             const auto budget = static_cast<std::size_t>(std::max<std::int64_t>(0, d.scratch_budget));

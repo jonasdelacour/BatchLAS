@@ -521,4 +521,20 @@ TEST_F(RaceRunTest, NothingRacesInsideAPinnedCall) {
     EXPECT_EQ(race::open_races(), 0u);
 }
 
+// The run of a pinned call takes the rules inside, so its size must not count on a race's winner.
+TEST_F(RaceRunTest, APinnedCallIsSizedForTheRulesItRunsWith) {
+    for (int i = 0; i < 8; ++i) run(100);
+    ASSERT_EQ(run(100), "vendor");
+    const sel::Key key{{"ta", "N"}, {"tb", "N"}, {"layout", "packed"}, {"m", 9}, {"n", 9}, {"k", 9}, {"batch", 64}};
+    const auto outer = [&] {
+        return sel::workspace_of<B, float>(batchlas::ops::gemm::spec, q_, key, batchlas::ops::gemm::candidates<float>(),
+                                           [](const auto&, const sel::Device&) { return true; },
+                                           [&](const auto&) { return size(100); });
+    };
+    EXPECT_EQ(outer(), 100u);
+    ScopedEnvVar pin("BATCHLAS_GEMM_ROUTE", "direct");
+    EXPECT_EQ(outer(), 7u) << "blocked leads the rules";
+    EXPECT_EQ(size(100), 100u);
+}
+
 }  // namespace

@@ -807,7 +807,7 @@ set(BATCHLAS_RACE_TESTS
     gesv_tests   "-"
     sytrf_tests  "-*.SaturatingBatchIsBitIdenticalToItemZero"
     syev_tests   "-*.EmptyInfoSpanChangesNeitherAnswerNorWorkspace"
-    sygvd_tests  "-*.FactoredEntryReusesTheFactorAndMatchesCompose"
+    sygvd_tests  "-*.FactoredEntryReusesTheFactorAndMatchesCompose:*.SaturatingSygstBlockedIsBitIdenticalToItemZero"
 )
 
 # <test_name>_<suffix>: the suite again under `env`; further arguments go to the binary.
