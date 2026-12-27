@@ -189,6 +189,14 @@ fastest kernel, `rules` 16.2% and `race` 0.7%.
   arrays from the host. Small sygvd lost 0.02 ms per call to sizing every arm of every nested op. A settled
   shape asks its winner only, and spmm takes its rules.
 
+With `race` as the default (commit 30d9e628) the same 1960 shapes on the RTX 4090 give 0.7% for `race`,
+16.0% for `rules` and 29.0% for `tables`, and none over 1.5x. gemm, trsm and syev, 80 shapes each: `race`
+3.4%, 0.5% and 0.7%, `tables` 35.8%, 18.7% and 11.7%. gemm's 7 shapes over 1.1x (worst 1.37x) take under
+0.4 ms a call. There is no usable M5 Max run of this commit yet.
+
+The whole test suite with every op racing, on the RTX 4090: 145 cases fail in 68 of 277 programs, without a
+hang, a crash or a failed accuracy check. 84 name a kernel and 59 compare the numbers of two calls.
+
 ## Rules and race: the gate {#rules-and-race-the-gate}
 
 `select_pilot_benchmark` times every candidate and the three modes on random shapes. A mode change
