@@ -37,7 +37,8 @@ Band<Dev<Scalar>> band(const MatrixView<Scalar, MatrixFormat::Dense>& AB, int kl
             kl + ku, factored ? 0 : kl};
 }
 
-/// `reach`: the last column the pivot rows so far extend to.
+/// Rows j and j + p are interchanged as each column is read. `reach`: the last column the pivot rows so
+/// far extend to.
 template <typename D, typename T, typename W>
 BATCHLAS_DEVICE_INLINE void factor_column(const T& t, const W& w, int n, int kl, int ku, int j, std::int64_t* piv,
                                           int& reach, int& info) {
@@ -45,12 +46,10 @@ BATCHLAS_DEVICE_INLINE void factor_column(const T& t, const W& w, int n, int kl,
     const int kv = kl + ku, km = sycl::min(kl, n - 1 - j);
     auto top = cabs1(D{}) - 1;
     int p = 0;
-    for (int i = t.rank(); i <= km; i += P) {
-        const auto v = cabs1(w.at(j, kv + i));
-        if (v > top) top = v, p = i;
-    }
+    t.template share<D>(0, km + 1, [&](int i) __attribute__((always_inline)) { return cabs1(w.at(j, kv + i)); },
+                        [&](int i, auto v) __attribute__((always_inline)) { if (v > top) top = v, p = i; });
     p = t.argmax(top, p);
-    const D pivot = w.at(j, kv + p);
+    const D diag = w.at(j, kv), pivot = w.at(j, kv + p);
     if (t.rank() == 0) piv[j] = j + p + 1;
     if (dev_is_zero(pivot)) {
         if (info == 0) info = j + 1;
@@ -58,20 +57,23 @@ BATCHLAS_DEVICE_INLINE void factor_column(const T& t, const W& w, int n, int kl,
     }
     reach = sycl::max(reach, sycl::min(j + ku + p, n - 1));
     t.sync();
-    if (p != 0) {
-        for (int q = t.rank(); q <= reach - j; q += P) {
-            D &a = w.at(j + q, kv - q), &b = w.at(j + q, kv + p - q);
-            const D x = a;
-            a = b;
-            b = x;
-        }
-        t.sync();
-    }
-    for (int i = 1 + t.rank(); i <= km; i += P) w.at(j, kv + i) = dev_div(w.at(j, kv + i), pivot);
+    t.template share<D>(
+        1, km + 1,
+        [&](int i) __attribute__((always_inline)) { return dev_div(i == p ? D(diag) : D(w.at(j, kv + i)), pivot); },
+        [&](int i, D v) __attribute__((always_inline)) { w.at(j, kv + i) = v; });
+    if (t.rank() == 0) w.at(j, kv) = pivot;
     t.sync();
     for (int q = 1 + t.rank(); q <= reach - j; q += P) {
-        const D f = dev_sub(D{}, w.at(j + q, kv - q));
-        for (int i = 1; i <= km; ++i) fma_acc(w.at(j + q, kv - q + i), w.at(j, kv + i), f);
+        const D x = w.at(j + q, kv - q), u = p == 0 ? D(x) : D(w.at(j + q, kv + p - q)), f = dev_sub(D{}, u);
+        runs<kChunk<D>>(
+            1, km + 1, 1,
+            [&](int i) __attribute__((always_inline)) {
+                D v = i == p ? D(x) : D(w.at(j + q, kv - q + i));
+                fma_acc(v, w.at(j, kv + i), f);
+                return v;
+            },
+            [&](int i, D v) __attribute__((always_inline)) { w.at(j + q, kv - q + i) = v; });
+        w.at(j + q, kv - q) = u;
     }
     t.sync();
 }
@@ -140,30 +142,30 @@ Event solve(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& AB, int kl,
                     sweep(t, lower, a, b, nrhs, piv, mem, [&](int j, auto A, auto x, auto p) __attribute__((always_inline)) {
                         interchange(x, j, p());
                         const D f = dev_sub(D{}, x(j));
-                        for (int i = 1 + t.rank(); i <= kl && j + i < n; i += P) fma_acc(x(j + i), A(kv + i), f);
+                        t.axpy(1, sycl::min(kl + 1, n - j), f, [&](int i) __attribute__((always_inline)) { return A(kv + i); },
+                               [&](int i) __attribute__((always_inline)) -> D& { return x(j + i); });
                         t.sync();
                     });
                 sweep(t, upper, a, b, nrhs, nullptr, mem, [&](int j, auto A, auto x, auto) __attribute__((always_inline)) {
                     const D y = dev_div(x(j), A(kv)), f = dev_sub(D{}, y);
                     t.sync();
                     if (t.rank() == 0) x(j) = y;
-                    for (int i = 1 + t.rank(); i <= kv && i <= j; i += P) fma_acc(x(j - i), A(kv - i), f);
+                    t.axpy(1, sycl::min(kv, j) + 1, f, [&](int i) __attribute__((always_inline)) { return A(kv - i); },
+                           [&](int i) __attribute__((always_inline)) -> D& { return x(j - i); });
                     t.sync();
                 });
                 return;
             }
             sweep(t, upper, a, b, nrhs, nullptr, mem, [&](int j, auto A, auto x, auto) __attribute__((always_inline)) {
-                D s{};
-                for (int i = 1 + t.rank(); i <= kv && i <= j; i += P) fma_acc(s, op(A(kv - i)), x(j - i));
-                s = t.sum(s);
+                const D s = t.template dot<D>(1, sycl::min(kv, j) + 1, [&](int i) __attribute__((always_inline)) { return op(A(kv - i)); },
+                                              [&](int i) __attribute__((always_inline)) { return x(j - i); });
                 if (t.rank() == 0) x(j) = dev_div(dev_sub(x(j), s), op(A(kv)));
                 t.sync();
             });
             if (kl > 0)
                 sweep(t, lower, a, b, nrhs, piv, mem, [&](int j, auto A, auto x, auto p) __attribute__((always_inline)) {
-                    D s{};
-                    for (int i = 1 + t.rank(); i <= kl && j + i < n; i += P) fma_acc(s, op(A(kv + i)), x(j + i));
-                    s = t.sum(s);
+                    const D s = t.template dot<D>(1, sycl::min(kl + 1, n - j), [&](int i) __attribute__((always_inline)) { return op(A(kv + i)); },
+                                                  [&](int i) __attribute__((always_inline)) { return x(j + i); });
                     if (t.rank() == 0) x(j) = dev_sub(x(j), s);
                     interchange(x, j, p());
                     t.sync();

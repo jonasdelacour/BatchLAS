@@ -30,6 +30,18 @@ struct Band {
     bool inside(int j, int i) const { return j < n && j + i >= shift && j + i - shift < n; }
 };
 
+/// put(i, get(i)) for i = lo, lo + step, ... below hi, in runs of U: the reads of a run are independent
+/// and issue together, so a run waits for memory once. No get may read what a put of its run writes.
+template <int U, typename Get, typename Put>
+BATCHLAS_DEVICE_INLINE void runs(int lo, int hi, int step, Get&& get, Put&& put) {
+    using Rows = std::make_integer_sequence<int, U>;
+    for (int i = lo; i < hi; i += U * step) {
+        decltype(get(i)) v[U]{};
+        unrolled(Rows{}, [&](int k) __attribute__((always_inline)) { if (i + k * step < hi) v[k] = get(i + k * step); });
+        unrolled(Rows{}, [&](int k) __attribute__((always_inline)) { if (i + k * step < hi) put(i + k * step, v[k]); });
+    }
+}
+
 /// P lanes work on one item.
 template <int P>
 struct Team {
@@ -45,6 +57,25 @@ struct Team {
     int rank() const { return P == 1 ? 0 : lane(); }
     std::ptrdiff_t item() const { return items.first + (P == 1 ? lane() : 0); }
     bool live() const { return items.live(P == 1 ? lane() : 0); }
+    /// runs() over this lane's share of [lo, hi).
+    template <typename D, typename Get, typename Put>
+    BATCHLAS_DEVICE_INLINE void share(int lo, int hi, Get&& get, Put&& put) const {
+        runs<P == 1 ? kChunk<D> : 1>(lo + rank(), hi, P, get, put);
+    }
+    /// x(i) += f a(i) for i in [lo, hi).
+    template <typename D, typename X, typename A>
+    BATCHLAS_DEVICE_INLINE void axpy(int lo, int hi, D f, A&& a, X&& x) const {
+        share<D>(lo, hi, [&](int i) __attribute__((always_inline)) { D v = x(i); sycl_device::fma_acc(v, a(i), f); return v; },
+                 [&](int i, D v) __attribute__((always_inline)) { x(i) = v; });
+    }
+    /// The sum of a(i) x(i) over [lo, hi), on every lane.
+    template <typename D, typename X, typename A>
+    BATCHLAS_DEVICE_INLINE D dot(int lo, int hi, A&& a, X&& x) const {
+        D s{};
+        share<D>(lo, hi, [&](int i) __attribute__((always_inline)) { return std::pair<D, D>(a(i), x(i)); },
+                 [&](int, const std::pair<D, D>& v) __attribute__((always_inline)) { sycl_device::fma_acc(s, v.first, v.second); });
+        return sum(s);
+    }
     /// Between the team's lanes; nothing to do for one.
     void sync() const { if (P > 1) group_sync(); }
     void group_sync() const { device::sync<device::Scope::Group>(device::RtGroup<>(it), device::Mem::Global); }

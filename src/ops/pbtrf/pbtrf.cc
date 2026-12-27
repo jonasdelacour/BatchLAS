@@ -43,11 +43,19 @@ BATCHLAS_DEVICE_INLINE void factor_column(const T& t, const W& w, int n, int kd,
     d = sycl::sqrt(d);
     t.sync();
     if (t.rank() == 0) w.at(j, 0) = dev_from_real<D>(d);
-    for (int i = 1 + t.rank(); i <= km; i += P) w.at(j, i) = dev_div_real(w.at(j, i), d);
+    t.template share<D>(1, km + 1, [&](int i) __attribute__((always_inline)) { return dev_div_real(w.at(j, i), d); },
+                        [&](int i, D v) __attribute__((always_inline)) { w.at(j, i) = v; });
     t.sync();
     for (int q = 1 + t.rank(); q <= km; q += P) {
         const D f = dev_sub(D{}, dev_conj(w.at(j, q)));
-        for (int i = q; i <= km; ++i) fma_acc(w.at(j + q, i - q), w.at(j, i), f);
+        runs<kChunk<D>>(
+            q, km + 1, 1,
+            [&](int i) __attribute__((always_inline)) {
+                D v = w.at(j + q, i - q);
+                fma_acc(v, w.at(j, i), f);
+                return v;
+            },
+            [&](int i, D v) __attribute__((always_inline)) { w.at(j + q, i - q) = v; });
     }
     t.sync();
 }
@@ -100,15 +108,14 @@ Event solve(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& AB, int kd,
                 const D y = dev_div_real(x(j), dev_real(A(0))), f = dev_sub(D{}, y);
                 t.sync();
                 if (t.rank() == 0) x(j) = y;
-                for (int i = 1 + t.rank(); i <= kd && j + i < n; i += P)
-                    fma_acc(x(j + i), upper ? dev_conj(A(i)) : A(i), f);
+                t.axpy(1, sycl::min(kd + 1, n - j), f, [&](int i) __attribute__((always_inline)) { return upper ? dev_conj(A(i)) : A(i); },
+                       [&](int i) __attribute__((always_inline)) -> D& { return x(j + i); });
                 t.sync();
             });
             sweep(t, up, a, b, nrhs, nullptr, mem, [&](int j, auto A, auto x, auto) __attribute__((always_inline)) {
-                D s{};
-                for (int i = 1 + t.rank(); i <= kd && j + i < n; i += P)
-                    fma_acc(s, upper ? A(i) : dev_conj(A(i)), x(j + i));
-                s = t.sum(s);
+                const D s = t.template dot<D>(1, sycl::min(kd + 1, n - j),
+                                              [&](int i) __attribute__((always_inline)) { return upper ? A(i) : dev_conj(A(i)); },
+                                              [&](int i) __attribute__((always_inline)) { return x(j + i); });
                 if (t.rank() == 0) x(j) = dev_div_real(dev_sub(x(j), s), dev_real(A(0)));
                 t.sync();
             });
