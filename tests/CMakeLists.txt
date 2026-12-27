@@ -796,11 +796,11 @@ set(BATCHLAS_ROUTE_PINNED_TESTS
 )
 
 # Reruns with every op racing, the default on a GPU queue; the plain entries choose by the tables
-# (tests/test_support/select_mode.cc). Pairs of a suite and the cases left out: they compare the bits
+# (tests/test_support/select_mode.cc). Pairs of a suite and its filter: cases left out compare the bits
 # of two calls, or of items that parts of a batch may solve with different kernels while a race runs.
 set(BATCHLAS_RACE_TESTS
     gemm_tests   "-"
-    trsm_tests   "-TrsmNativeCta.*"  # direct kernel calls, nothing to race
+    trsm_tests   "TrsmOperationsTest*"  # the rest calls one kernel directly, on a GPU
     posv_tests   "-"
     gesv_tests   "-"
     sytrf_tests  "-*.SaturatingBatchIsBitIdenticalToItemZero"
