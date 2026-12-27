@@ -95,6 +95,8 @@ Event potri(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo u
                                          std::to_string(A.batch_size()));
     if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), mask);
     const coverage::Shape shape{.m = A.rows(), .n = A.rows(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
+    auto fits = select::fits_in<ops::potri::PotriChoice>(
+        work_space.size(), [&](const auto& c) { return ops::potri::workspace<Scalar>(ctx, c, A); });
     return select::run<Back, Scalar>(
         ops::potri::spec, ctx, ops::potri::key_of<Scalar>(A), ops::potri::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::potri::can_run<Scalar>(c, d, ctx, A); }, shape,
@@ -104,7 +106,8 @@ Event potri(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo u
             return select::on_in_order_queue(ctx, [&](Queue& q) {
                 return ops::potri::launch<Back, Scalar>(q, c, A, uplo, full, work_space, info);
             });
-        });
+        },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -113,10 +116,10 @@ size_t potri_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     (void)detail::call_mask("potri_buffer_size", A);
     if (A.batch_size() == 0 || A.rows() == 0) return 0;
     ops::potri::throw_if_unservable<Scalar>(A, "potri_buffer_size");
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::potri::spec, ctx, ops::potri::key_of<Scalar>(A), ops::potri::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::potri::can_run<Scalar>(k, d, ctx, A); });
-    return ops::potri::workspace<Scalar>(ctx, c, A);
+        [&](const auto& k, const auto& d) { return ops::potri::can_run<Scalar>(k, d, ctx, A); },
+        [&](const auto& c) { return ops::potri::workspace<Scalar>(ctx, c, A); });
 }
 
 #define POTRI_INSTANTIATE(B_, fp) BATCHLAS_INSTANTIATE_OP(B_, fp, potri) BATCHLAS_INSTANTIATE_OP(B_, fp, potri_buffer_size)

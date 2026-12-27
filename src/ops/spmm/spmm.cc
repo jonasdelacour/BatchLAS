@@ -144,6 +144,9 @@ Event spmm(Queue& ctx, const MatrixView<Scalar, MFormat>& A, const MatrixView<Sc
     const coverage::Shape shape{.m = A.rows(), .n = C.cols(), .k = A.cols(), .batch = A.batch_size(),
                                 .transA = transA, .transB = transB};
     const select::Key key = ops::spmm::key_of<Scalar, MFormat>(A, C, transA, transB);
+    auto fits = select::fits_in<ops::spmm::SpmmChoice>(workspace.size(), [&](const auto& c) {
+        return ops::spmm::workspace<Back, Scalar, MFormat>(ctx, c, A, B_mat, C, alpha, beta, transA, transB);
+    });
     return select::run<Back, Scalar>(
         ops::spmm::spec, ctx, key, ops::spmm::candidates<Scalar>(),
         [&](const auto& c, const auto& d) {
@@ -152,7 +155,8 @@ Event spmm(Queue& ctx, const MatrixView<Scalar, MFormat>& A, const MatrixView<Sc
         shape, key, [&](const auto& c) {
             return ops::spmm::launch<Back, Scalar, MFormat>(ctx, c, A, B_mat, C, alpha, beta, transA, transB,
                                                             workspace);
-        });
+        },
+        fits);
 }
 
 template <Backend Back, typename Scalar, MatrixFormat MFormat>
@@ -162,12 +166,14 @@ size_t spmm_buffer_size(Queue& ctx, const MatrixView<Scalar, MFormat>& A, const 
                         Transpose transB) {
     (void)batchlas::detail::call_mask("spmm", A, B_mat, C);
     if (A.batch_size() == 0) return 0;
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::spmm::spec, ctx, ops::spmm::key_of<Scalar, MFormat>(A, C, transA, transB), ops::spmm::candidates<Scalar>(),
         [&](const auto& k, const auto& d) {
             return ops::spmm::can_run<Back, Scalar, MFormat>(k, d, A, B_mat, C, transA, transB);
+        },
+        [&](const auto& c) {
+            return ops::spmm::workspace<Back, Scalar, MFormat>(ctx, c, A, B_mat, C, alpha, beta, transA, transB);
         });
-    return ops::spmm::workspace<Back, Scalar, MFormat>(ctx, c, A, B_mat, C, alpha, beta, transA, transB);
 }
 
 #define SPMM_INSTANTIATE(B_, fp)                                    \

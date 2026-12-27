@@ -810,9 +810,9 @@ TYPED_TEST(GesvdCandidates, AutoReadsEveryKeyField) {
 TYPED_TEST(GesvdCandidates, TraceShowsTheLookupKey) {
     using T = typename TestFixture::T;
     const std::pair<Spec, std::string> cases[] = {
-        {{40, 8, 2, 'N', SvdVectors::Thin, SvdVectors::Thin}, "herm=N vec=thin m=40 n=8 ->"},
-        {{12, 12, 2, 'N', SvdVectors::Thin, SvdVectors::None}, "herm=N vec=all m=12 n=12 ->"},
-        {{12, 12, 2, 'U', SvdVectors::None, SvdVectors::None}, "herm=U vec=none m=12 n=12 ->"}};
+        {{40, 8, 2, 'N', SvdVectors::Thin, SvdVectors::Thin}, "herm=N vec=thin m=40 n=8 batch=2 ->"},
+        {{12, 12, 2, 'N', SvdVectors::Thin, SvdVectors::None}, "herm=N vec=all m=12 n=12 batch=2 ->"},
+        {{12, 12, 2, 'U', SvdVectors::None, SvdVectors::None}, "herm=U vec=none m=12 n=12 batch=2 ->"}};
     for (const auto& [s, want] : cases) {
         if (!TestFixture::kReal && s.m == 40) continue;  // complex general 40 x 8 thin: jacobi, same key
         auto p = make_svd<T>(s);

@@ -28,7 +28,8 @@ std::int64_t inner(const MV<Scalar>& A, Transpose transA) {
 
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {
-    return {{"n", C.rows()}, {"k", inner<Scalar>(A, transA)}, {"batch", C.batch_size()}};
+    return {{"trans", transA == Transpose::NoTrans ? "N" : "C"}, {"n", C.rows()}, {"k", inner<Scalar>(A, transA)},
+            {"batch", C.batch_size()}};
 }
 
 // Correctness only (R3). Every family runs each item at the top-level (n, k), so none takes a
