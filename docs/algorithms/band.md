@@ -1,6 +1,6 @@
 # pbtrf, gbtrf and their solves: batched band matrices {#algo_band}
 
-> **Status:** current · tested and timed on an RTX 4090 2026-12-27, see @ref band-timing; not run on Metal yet.
+> **Status:** current · tested and timed on an RTX 4090 and an M5 Max (Metal) 2026-12-27, see @ref band-timing.
 
 `pbtrf` factors a Hermitian positive definite band matrix (LAPACK `?pbtrf` [1]) and `gbtrf` a general
 one with partial pivoting (`?gbtrf`, square matrices [2]); `pbtrs` and `gbtrs` solve with the factors.
@@ -53,6 +53,9 @@ time, 2026-12-27 (kernels of `17fc5762`). Each cell is one lane per item / 32 la
 - **The batch rule**, applied to these timings at \f$k\f$ from 1 to 16 and batches from 128 to 32768, costs
   0.0 to 0.8% on average over always picking the faster team, and 11% at worst. It was fitted to them, on
   this GPU only; complex types were not timed.
+- **Metal** (M5 Max, 32 compute units, float, same shapes): the same rule costs 1.2% (`gbtrf`) and 3.1%
+  (`pbtrf`) on average, 42% at worst (`pbtrf`, \f$k = 2\f$, batch 512). With 24 KB of local memory the
+  windows fit up to \f$k = 2\f$ and \f$4\f$; there one lane per item is 2.8 to 6.3 times faster at batch 8192.
 - **16 cells per run of loads** in the window's copies beat 8 by 2 to 11%; 32 is mixed.
 - **Runs in the arithmetic** help only in place: at \f$k = 16\f$ `pbtrf` got 2.1 to 2.6 times faster, while
   in local memory they were slower.
