@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <batchlas/backend_config.h>
+#include <batchlas/blas/extensions.hh>
 #include <batchlas/blas/functions.hh>
 #include <batchlas/blas/matrix.hh>
 #include <batchlas/blas/queue-dispatch.hh>
@@ -9,7 +10,11 @@
 #include <batchlas/util/sycl-device-queue.hh>
 #include <batchlas/util/sycl-vector.hh>
 
+#include <tests/test_utils.hh>
+
 #include <complex>
+#include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -78,8 +83,7 @@ static_assert(requires(Queue& q, M A, M B, M C) {
 // hard error rather than something a requires-expression absorbs. The negative
 // direction is covered by the fact that this file compiles at all.
 
-// hemm is complex-only: BLAS has no real ?hemm. Both directions are assertable here
-// because inside a concept the call is dependent, so a mismatch is false, not an error.
+// hemm takes real operands too and runs symm on them (RealHermitianNamesRunTheSymmetricOp).
 template <typename Scalar>
 concept HemmTakesOptions = requires(Queue& q, MatrixView<Scalar, MatrixFormat::Dense> A) {
     hemm(q, A, A, A, HemmOptions<Scalar>{});
@@ -93,8 +97,8 @@ concept HemmTakesPositional = requires(Queue& q, MatrixView<Scalar, MatrixFormat
 static_assert(HemmTakesOptions<std::complex<float>>, "hemm should accept an option struct");
 static_assert(HemmTakesPositional<std::complex<float>>,
               "hemm's positional spelling should deduce its backend from the queue");
-static_assert(!HemmTakesOptions<float>, "hemm must not accept real operands");
-static_assert(!HemmTakesPositional<float>, "hemm must not accept real operands");
+static_assert(HemmTakesOptions<float>, "hemm should forward real operands to symm");
+static_assert(HemmTakesPositional<float>, "hemm should forward real operands to symm");
 
 // herk and her2k keep complex operands but take a real alpha (herk) or real beta
 // (both); giving alpha type Scalar compiles and computes something that is not Hermitian.
@@ -123,11 +127,11 @@ concept Her2kTakesComplexAlphaRealBeta = requires(Queue& q, MatrixView<Scalar, M
 static_assert(HerkTakesOptions<std::complex<float>>, "herk should accept an option struct");
 static_assert(HerkTakesRealScalars<std::complex<float>>,
               "herk's alpha and beta are real, as in cublas?herk");
-static_assert(!HerkTakesOptions<float>, "herk must not accept real operands");
+static_assert(HerkTakesOptions<float>, "herk should forward real operands to syrk");
 static_assert(Her2kTakesOptions<std::complex<float>>, "her2k should accept an option struct");
 static_assert(Her2kTakesComplexAlphaRealBeta<std::complex<float>>,
               "her2k's alpha is complex and its beta real, as in cublas?her2k");
-static_assert(!Her2kTakesOptions<float>, "her2k must not accept real operands");
+static_assert(Her2kTakesOptions<float>, "her2k should forward real operands to syr2k");
 
 }  // namespace resolution
 
@@ -884,4 +888,375 @@ TEST(OptionsApi, BufferSizeAcceptsANullDataPointer) {
     UnifiedVector<std::byte> scratch(size_t{1} << 22);
     EXPECT_THROW((void)syev(q, null, w_null, JobType::EigenVectors, Uplo::Lower, scratch.to_span()),
                  batchlas::invalid_argument);
+}
+
+// Every operation has a short call that takes an optional options struct and leases its own
+// workspace. The reference is the long spelling, with a caller-owned workspace, on the same input
+// and with no option at its default, so a field that is dropped or crossed shows as a difference.
+namespace {
+
+template <typename T>
+using MV = MatrixView<T, MatrixFormat::Dense>;
+template <typename T>
+using Real = typename base_type<T>::type;
+
+template <typename T>
+class ShortCalls : public ::testing::Test {
+protected:
+    static constexpr int n = 13, nrhs = 3, batch = 5;
+    // Metal has no device fp64: the double cases run on the CPU device there instead.
+    Queue q = test_utils::kNativeGpuLacksFp64 && std::is_same_v<Real<T>, double> ? Queue(Device("cpu")) : Queue();
+
+    template <typename Fill>
+    Matrix<T> make(int cols, Fill fill) {
+        Matrix<T> M(n, cols, batch, n + 3, (n + 3) * cols + 5);
+        (void)MV<T>(M.data_ptr(), M.stride() * batch, 1, M.stride() * batch, M.stride() * batch, 1).fill(q, T(7));
+        fill(M);
+        q.wait();
+        return M;
+    }
+    Matrix<T> spd(unsigned seed) { return make(n, [&](Matrix<T>& M) { (void)M.fill_random_spd(q, seed); }); }
+    Matrix<T> general(int cols, unsigned seed) {
+        return make(cols, [&](Matrix<T>& M) { (void)M.fill_random(q, false, seed); });
+    }
+    Matrix<T> pivoted(unsigned seed) { return make(n, [&](Matrix<T>& M) { (void)M.fill_random_pivoted(q, seed); }); }
+
+    // Outputs of one call; both spellings of an op start from equal copies.
+    struct Out {
+        Matrix<T> A, B;
+        UnifiedVector<int64_t> piv{std::size_t(n) * batch, -7};
+        UnifiedVector<Real<T>> W{std::size_t(n) * batch, Real<T>(-7)};
+        UnifiedVector<int32_t> info{std::size_t(batch), -7};
+    };
+
+    template <typename Long, typename Short, typename Defaulted>
+    void compare(const char* what, const Matrix<T>& A, const Matrix<T>& B, Long long_call, Short short_call,
+                 Defaulted defaulted) {
+        Out want{A.clone(), B.clone()}, got{A.clone(), B.clone()}, plain{A.clone(), B.clone()};
+        with_backend_for<T>(q, what, [&](auto Back) { long_call(Back, want); });
+        q.wait();
+        short_call(got);
+        q.wait();
+        const auto bytes_equal = [](const auto& x, const auto& y) {
+            return x.size() == y.size() && std::memcmp(x.data(), y.data(), x.size() * sizeof(x[0])) == 0;
+        };
+        EXPECT_TRUE(bytes_equal(want.A.data(), got.A.data())) << what << ": A differs";
+        EXPECT_TRUE(bytes_equal(want.B.data(), got.B.data())) << what << ": B differs";
+        EXPECT_TRUE(bytes_equal(want.piv, got.piv)) << what << ": pivots differ";
+        EXPECT_TRUE(bytes_equal(want.W, got.W)) << what << ": eigenvalues differ";
+        EXPECT_TRUE(bytes_equal(want.info, got.info)) << what << ": info differs";
+        EXPECT_NO_THROW(defaulted(plain)) << what << " with no options";
+        q.wait();
+        for (int32_t i : plain.info) EXPECT_EQ(i, -7) << what << ": info was not requested";
+    }
+};
+using ShortCallTypes = ::testing::Types<float, double, std::complex<float>, std::complex<double>>;
+TYPED_TEST_SUITE(ShortCalls, ShortCallTypes);
+
+}  // namespace
+
+TYPED_TEST(ShortCalls, FactorisationsAndSolves) {
+    using T = TypeParam;
+    Queue& q = this->q;
+    const auto S = this->spd(1), G = this->pivoted(2), B = this->general(this->nrhs, 3);
+    constexpr Uplo U = Uplo::Upper;
+    using Out = typename TestFixture::Out;
+
+    this->compare("gesv", G, B,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(gesv_buffer_size<Bk, T>(q, o.A, o.B));
+            (void)gesv<Bk, T>(q, o.A, o.B, o.piv.to_span(), ws.span(), o.info.to_span());
+        },
+        [&](Out& o) { (void)gesv(q, o.A, o.B, o.piv.to_span(), {.info = o.info.to_span()}); },
+        [&](Out& o) { (void)gesv(q, o.A, o.B, o.piv.to_span()); });
+    this->compare("posv", S, B,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(posv_buffer_size<Bk, T>(q, o.A, o.B, U));
+            (void)posv<Bk, T>(q, o.A, o.B, U, ws.span(), o.info.to_span());
+        },
+        [&](Out& o) { (void)posv(q, o.A, o.B, {.uplo = U, .info = o.info.to_span()}); },
+        [&](Out& o) { (void)posv(q, o.A, o.B); });
+    this->compare("potrs", S, B,
+        [&](auto Back, Out& o) { (void)potrs<Back.value, T>(q, o.A, o.B, U); },
+        [&](Out& o) { (void)potrs(q, o.A, o.B, {.uplo = U}); },
+        [&](Out& o) { (void)potrs(q, o.A, o.B); });
+    this->compare("potri", S, B,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(potri_buffer_size<Bk, T>(q, o.A, U));
+            (void)potri<Bk, T>(q, o.A, U, true, ws.span(), o.info.to_span());
+        },
+        [&](Out& o) { (void)potri(q, o.A, {.uplo = U, .full = true, .info = o.info.to_span()}); },
+        [&](Out& o) { (void)potri(q, o.A); });
+    this->compare("sytrf and sytrs", S, B,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(sytrf_buffer_size<Bk, T>(q, o.A, U));
+            (void)sytrf<Bk, T>(q, o.A, U, o.piv.to_span(), ws.span(), o.info.to_span());
+            auto ws2 = q.workspace(sytrs_buffer_size<Bk, T>(q, o.A, o.B, U));
+            (void)sytrs<Bk, T>(q, o.A, o.B, U, o.piv.to_span(), ws2.span());
+        },
+        [&](Out& o) {
+            (void)sytrf(q, o.A, o.piv.to_span(), {.uplo = U, .info = o.info.to_span()});
+            (void)sytrs(q, o.A, o.B, o.piv.to_span(), {.uplo = U});
+        },
+        [&](Out& o) {
+            (void)sytrf(q, o.A, o.piv.to_span());
+            (void)sytrs(q, o.A, o.B, o.piv.to_span());
+        });
+    this->compare("sysv", S, B,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(sysv_buffer_size<Bk, T>(q, o.A, o.B, U));
+            (void)sysv<Bk, T>(q, o.A, o.B, U, o.piv.to_span(), ws.span(), o.info.to_span());
+        },
+        [&](Out& o) { (void)sysv(q, o.A, o.B, o.piv.to_span(), {.uplo = U, .info = o.info.to_span()}); },
+        [&](Out& o) { (void)sysv(q, o.A, o.B, o.piv.to_span()); });
+    this->compare("inv", G, G,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(inv_buffer_size<Bk>(q, MV<T>(o.A)));
+            (void)inv<Bk>(q, MV<T>(o.A), MV<T>(o.B), ws.span());
+        },
+        [&](Out& o) { (void)inv(q, o.A, o.B); },
+        [&](Out& o) { (void)inv(q, o.A, o.B); });
+}
+
+TYPED_TEST(ShortCalls, Eigenproblems) {
+    using T = TypeParam;
+    Queue& q = this->q;
+    const auto S = this->spd(1), M = this->spd(2), G = this->general(this->n, 3);
+    constexpr Uplo U = Uplo::Upper;
+    constexpr int neigs = 4;
+    using Out = typename TestFixture::Out;
+
+    this->compare("sygst", S, M,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(sygst_buffer_size<Bk, T>(q, o.A, o.B, 2, U));
+            (void)sygst<Bk, T>(q, o.A, o.B, 2, U, ws.span());
+        },
+        [&](Out& o) { (void)sygst(q, o.A, o.B, {.itype = 2, .uplo = U}); },
+        [&](Out& o) { (void)sygst(q, o.A, o.B); });
+    this->compare("sygvd", S, M,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(sygvd_buffer_size<Bk, T>(q, o.A, o.B, o.W.to_span(), 2, JobType::NoEigenVectors, U));
+            (void)sygvd<Bk, T>(q, o.A, o.B, o.W.to_span(), 2, JobType::NoEigenVectors, U, ws.span(), o.info.to_span());
+        },
+        [&](Out& o) {
+            (void)sygvd(q, o.A, o.B, o.W.to_span(),
+                        {.itype = 2, .jobz = JobType::NoEigenVectors, .uplo = U, .info = o.info.to_span()});
+        },
+        [&](Out& o) { (void)sygvd(q, o.A, o.B, o.W.to_span()); });
+    const auto fn = SyfnFunction<Real<T>>::inv_sqrt();
+    this->compare("syfn", S, G,
+        [&](auto Back, Out& o) {
+            constexpr Backend Bk = Back.value;
+            auto ws = q.workspace(syfn_buffer_size<Bk, T>(q, o.A, o.B, fn, U));
+            (void)syfn<Bk, T>(q, o.A, o.B, fn, U, ws.span(), o.info.to_span());
+        },
+        [&](Out& o) { (void)syfn(q, o.A, o.B, fn, {.uplo = U, .info = o.info.to_span()}); },
+        [&](Out& o) { (void)syfn(q, o.A, o.B, fn); });
+    SyevxParams<T> params;
+    params.method = SyevxAlgorithm::Direct;
+    params.find_largest = true;
+    for (bool vectors : {false, true}) {
+        const JobType jobz = vectors ? JobType::EigenVectors : JobType::NoEigenVectors;
+        const auto V = [&](Out& o) { return vectors ? MV<T>(o.B)(Slice(), Slice(0, neigs)) : MV<T>(); };
+        this->compare(vectors ? "syevx with vectors" : "syevx", S, G,
+            [&](auto Back, Out& o) {
+                constexpr Backend Bk = Back.value;
+                auto ws = q.workspace(syevx_buffer_size<Bk>(q, MV<T>(o.A), o.W.to_span(), neigs, jobz, V(o), params));
+                (void)syevx<Bk>(q, MV<T>(o.A), o.W.to_span(), neigs, ws.span(), jobz, V(o), params, o.info.to_span());
+            },
+            [&](Out& o) {
+                const SyevxOptions<T> opts{.params = params, .info = o.info.to_span()};
+                if (vectors) (void)syevx(q, o.A, o.W.to_span(), neigs, V(o), opts);
+                else (void)syevx(q, o.A, o.W.to_span(), neigs, opts);
+            },
+            [&](Out& o) {
+                if (vectors) (void)syevx(q, o.A, o.W.to_span(), neigs, V(o));
+                else (void)syevx(q, o.A, o.W.to_span(), neigs);
+            });
+    }
+}
+
+// Omitting a BLAS call's options is the same as passing an empty struct.
+TYPED_TEST(ShortCalls, BlasOptionsCanBeOmitted) {
+    using T = TypeParam;
+    Queue& q = this->q;
+    constexpr int n = TestFixture::n;
+    const auto A = this->spd(1), B = this->general(n, 2);
+    const auto check = [&](const char* what, auto omitted, auto empty) {
+        auto C1 = this->general(n, 3), C2 = C1.clone();
+        omitted(C1);
+        empty(C2);
+        q.wait();
+        EXPECT_EQ(std::memcmp(C1.data().data(), C2.data().data(), C1.data().size() * sizeof(T)), 0) << what;
+        bool wrote = false;
+        const auto before = this->general(n, 3);
+        for (int b = 0; b < this->batch; ++b) wrote = wrote || C1(n - 1, 0, b) != before(n - 1, 0, b);
+        EXPECT_TRUE(wrote) << what << " left C as it was";
+    };
+    check("gemm", [&](auto& C) { (void)gemm(q, A, B, C); }, [&](auto& C) { (void)gemm(q, A, B, C, GemmOptions<T>{}); });
+    check("symm", [&](auto& C) { (void)symm(q, A, B, C); }, [&](auto& C) { (void)symm(q, A, B, C, SymmOptions<T>{}); });
+    check("hemm", [&](auto& C) { (void)hemm(q, A, B, C); }, [&](auto& C) { (void)hemm(q, A, B, C, HemmOptions<T>{}); });
+    check("syrk", [&](auto& C) { (void)syrk(q, B, C); }, [&](auto& C) { (void)syrk(q, B, C, SyrkOptions<T>{}); });
+    check("herk", [&](auto& C) { (void)herk(q, B, C); }, [&](auto& C) { (void)herk(q, B, C, HerkOptions<T>{}); });
+    // Without a vendor library, complex syr2k has no kernel on some devices (Metal); both spellings say so.
+    bool routed = true;
+    try {
+        auto C = this->general(n, 3);
+        (void)syr2k(q, A, B, C, Syr2kOptions<T>{});
+    } catch (const batchlas::NoRouteError&) {
+        routed = false;
+        auto C = this->general(n, 3);
+        EXPECT_TRUE(ComplexScalar<T>) << "real syr2k has a native kernel";
+        EXPECT_THROW((void)syr2k(q, A, B, C), batchlas::NoRouteError);
+    }
+    if (routed) check("syr2k", [&](auto& C) { (void)syr2k(q, A, B, C); }, [&](auto& C) { (void)syr2k(q, A, B, C, Syr2kOptions<T>{}); });
+    check("her2k", [&](auto& C) { (void)her2k(q, A, B, C); }, [&](auto& C) { (void)her2k(q, A, B, C, Her2kOptions<T>{}); });
+    check("trmm", [&](auto& C) { (void)trmm(q, A, B, C); }, [&](auto& C) { (void)trmm(q, A, B, C, TrmmOptions<T>{}); });
+    check("trsm", [&](auto& C) { (void)trsm(q, A, C); }, [&](auto& C) { (void)trsm(q, A, C, TrsmOptions<T>{}); });
+}
+
+// spmm's short call, options included, against the dense product.
+TYPED_TEST(ShortCalls, SpmmMatchesTheDenseProduct) {
+    using T = TypeParam;
+    Queue& q = this->q;
+    constexpr int n = TestFixture::n, batch = TestFixture::batch;
+    const auto D = Matrix<T>::TriDiagToeplitz(n, T(3), T(-1), T(2), batch);
+    const auto S = D.template convert_to<MatrixFormat::CSR>();
+    const auto B = this->general(this->nrhs, 4);
+    for (const bool defaults : {true, false}) {
+        auto C = this->general(this->nrhs, 5);
+        const auto C0 = C.clone();
+        const T alpha = defaults ? T(1) : T(2), beta = defaults ? T(0) : T(-3);
+        if (defaults) (void)spmm(q, S, B, C);
+        else (void)spmm(q, S, B, C, {.alpha = alpha, .beta = beta, .transA = Transpose::Trans});
+        q.wait();
+        EXPECT_VERIFY(T, verify::Check::blas, n,
+                      MV<T>::gemm_backward_error(q, D, defaults ? Transpose::NoTrans : Transpose::Trans, B,
+                                                 Transpose::NoTrans, C0, C, alpha, beta, C.all_items()));
+    }
+    Matrix<T> wrong(n + 1, this->nrhs, batch);
+    EXPECT_THROW((void)spmm(q, S, B, wrong), batchlas::invalid_argument);
+}
+
+// On real operands the Hermitian names run the symmetric op, ConjTrans meaning Trans.
+TEST(OptionsApi, RealHermitianNamesRunTheSymmetricOp) {
+    Queue q;
+    constexpr int n = 11, k = 6, batch = 3;
+    Matrix<float> A(n, k, batch), At(k, n, batch), B(n, k, batch), S(n, n, batch), C0(n, n, batch), D0(n, k, batch);
+    unsigned seed = 1;
+    for (auto* M : {&A, &At, &B, &C0, &D0}) (void)M->fill_random(q, false, seed++);
+    (void)S.fill_random(q, true, seed);
+    q.wait();
+    const auto same = [&](const char* what, const Matrix<float>& init, auto hermitian, auto symmetric) {
+        auto got = init.clone(), want = init.clone();
+        hermitian(got);
+        symmetric(want);
+        q.wait();
+        EXPECT_EQ(std::memcmp(got.data().data(), want.data().data(), got.data().size() * sizeof(float)), 0) << what;
+        EXPECT_NE(std::memcmp(got.data().data(), init.data().data(), got.data().size() * sizeof(float)), 0)
+            << what << " did nothing";
+    };
+    same("herk N", C0, [&](auto& C) { (void)herk(q, A, C, {.alpha = 2.0, .beta = -1.0, .uplo = Uplo::Upper}); },
+         [&](auto& C) { (void)syrk(q, A, C, {.alpha = 2.0, .beta = -1.0, .uplo = Uplo::Upper}); });
+    same("herk C", C0, [&](auto& C) { (void)herk(q, At, C, {.trans = Transpose::ConjTrans}); },
+         [&](auto& C) { (void)syrk(q, At, C, {.trans = Transpose::Trans}); });
+    same("her2k", C0, [&](auto& C) { (void)her2k(q, A, B, C, {.alpha = 2.0, .beta = 0.5}); },
+         [&](auto& C) { (void)syr2k(q, A, B, C, {.alpha = 2.0, .beta = 0.5}); });
+    same("hemm", D0, [&](auto& C) { (void)hemm(q, S, B, C, {.alpha = 2.0, .beta = 0.5, .uplo = Uplo::Upper}); },
+         [&](auto& C) { (void)symm(q, S, B, C, {.alpha = 2.0, .beta = 0.5, .uplo = Uplo::Upper}); });
+}
+
+// n = 0 is a no-op in every operation on square problems, and a requested info reads 0. With
+// n > 0 and no right-hand side, the factoring solvers still factor.
+TYPED_TEST(ShortCalls, EmptyProblemsAreNoOps) {
+    using T = TypeParam;
+    Queue& q = this->q;
+    constexpr int batch = TestFixture::batch, n = TestFixture::n;
+    Matrix<T> A(0, 0, batch), B(0, 2, batch), F(0, 0, batch);
+    UnifiedVector<int64_t> piv(batch, -7);
+    UnifiedVector<Real<T>> W(batch, Real<T>(-7));
+    UnifiedVector<T> tau(batch, T(-7));
+    const auto run = [&](const char* what, bool has_info, auto call) {
+        UnifiedVector<int32_t> info(batch, 7);
+        try {
+            call(info.to_span());
+            q.wait();
+        } catch (const std::exception& e) {
+            ADD_FAILURE() << what << ": " << e.what();
+        }
+        if (has_info)
+            for (int b = 0; b < batch; ++b) EXPECT_EQ(info[b], 0) << what << ", item " << b;
+    };
+    run("gemm", false, [&](auto) { (void)gemm(q, A, B, B.clone()); });
+    run("trsm", false, [&](auto) { (void)trsm(q, A, B); });
+    run("trmm", false, [&](auto) { (void)trmm(q, A, B, B.clone()); });
+    run("symm", false, [&](auto) { (void)symm(q, A, B, B.clone()); });
+    run("hemm", false, [&](auto) { (void)hemm(q, A, B, B.clone()); });
+    run("syrk", false, [&](auto) { (void)syrk(q, B, A); });
+    run("herk", false, [&](auto) { (void)herk(q, B, A); });
+    run("syr2k", false, [&](auto) { (void)syr2k(q, B, B, A); });
+    run("her2k", false, [&](auto) { (void)her2k(q, B, B, A); });
+    run("potrf", true, [&](auto i) { (void)potrf(q, A, {.info = i}); });
+    run("potrs", false, [&](auto) { (void)potrs(q, A, B); });
+    run("posv", true, [&](auto i) { (void)posv(q, A, B, {.info = i}); });
+    run("potri", true, [&](auto i) { (void)potri(q, A, {.info = i}); });
+    run("getrf", true, [&](auto i) { (void)getrf(q, A, piv.to_span(), i); });
+    run("getrs", false, [&](auto) { (void)getrs(q, A, B, piv.to_span()); });
+    run("getri", false, [&](auto) { (void)getri(q, A, F, piv.to_span()); });
+    run("gesv", true, [&](auto i) { (void)gesv(q, A, B, piv.to_span(), {.info = i}); });
+    run("inv", true, [&](auto i) { (void)inv(q, A, F, i); });
+    run("sytrf", true, [&](auto i) { (void)sytrf(q, A, piv.to_span(), {.info = i}); });
+    run("sytrs", false, [&](auto) { (void)sytrs(q, A, B, piv.to_span()); });
+    run("sysv", true, [&](auto i) { (void)sysv(q, A, B, piv.to_span(), {.info = i}); });
+    run("geqrf", false, [&](auto) { (void)geqrf(q, A, tau.to_span()); });
+    run("orgqr", false, [&](auto) { (void)orgqr(q, A, tau.to_span()); });
+    run("ormqr", false, [&](auto) { (void)ormqr(q, A, B, tau.to_span()); });
+    run("syev", true, [&](auto i) { (void)syev(q, A, W.to_span(), {.info = i}); });
+    run("sygst", false, [&](auto) { (void)sygst(q, A, F); });
+    run("sygvd", true, [&](auto i) { (void)sygvd(q, A, F, W.to_span(), {.info = i}); });
+    run("syfn", true, [&](auto i) { (void)syfn(q, A, F, SyfnFunction<Real<T>>::sqrt(), {.info = i}); });
+    run("syevx", true, [&](auto i) { (void)syevx(q, A, W.to_span(), 0, {.info = i}); });
+
+    const auto S = this->spd(1), G = this->pivoted(2);
+    Matrix<T> none(n, 0, batch);
+    const auto same = [&](const char* what, const Matrix<T>& in, auto solve, auto factor) {
+        auto got = in.clone(), want = in.clone();
+        solve(got);
+        factor(want);
+        q.wait();
+        EXPECT_EQ(std::memcmp(got.data().data(), want.data().data(), got.data().size() * sizeof(T)), 0) << what;
+    };
+    UnifiedVector<int64_t> p1(std::size_t(n) * batch), p2(std::size_t(n) * batch);
+    same("gesv, nrhs = 0", G, [&](auto& M) { (void)gesv(q, M, none, p1.to_span()); },
+         [&](auto& M) { (void)getrf(q, M, p2.to_span()); });
+    EXPECT_EQ(std::memcmp(p1.data(), p2.data(), p1.size() * sizeof(int64_t)), 0) << "gesv, nrhs = 0: pivots";
+    same("posv, nrhs = 0", S, [&](auto& M) { (void)posv(q, M, none); }, [&](auto& M) { (void)potrf(q, M); });
+}
+
+// Caller input an operation cannot serve is an invalid_argument, never an internal_error.
+TYPED_TEST(ShortCalls, HeterogeneousBatchesAreInvalidArguments) {
+    using T = TypeParam;
+    Queue& q = this->q;
+    constexpr int batch = TestFixture::batch, n = TestFixture::n;
+    auto S = this->spd(1), B = this->general(this->nrhs, 2);
+    UnifiedVector<int> act(batch);
+    for (int b = 0; b < batch; ++b) act[b] = n - b;
+    const MV<T> het = MV<T>(S).with_active_dims(act.to_span(), act.to_span());
+    UnifiedVector<int64_t> piv(std::size_t(n) * batch);
+    const auto before = S.clone();
+    EXPECT_THROW((void)gesv(q, het, B, piv.to_span()), batchlas::invalid_argument);
+    EXPECT_THROW((void)posv(q, het, B), batchlas::invalid_argument);
+    EXPECT_THROW((void)potrs(q, het, B), batchlas::invalid_argument);
+    EXPECT_THROW((void)potri(q, het), batchlas::invalid_argument);
+    EXPECT_THROW((void)sysv(q, het, B, piv.to_span()), batchlas::invalid_argument);
+    q.wait();
+    EXPECT_EQ(std::memcmp(S.data().data(), before.data().data(), S.data().size() * sizeof(T)), 0);
 }

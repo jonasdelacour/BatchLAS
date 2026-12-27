@@ -276,13 +276,13 @@ protected:
 TYPED_TEST_SUITE(OrgqrCandidates, Types);
 
 // §8.1: each candidate across the n <= m diagonal (24/24, 24/25), the native block sizes
-// (16/32), the old 512 window on both extents, and a degenerate extent. Accepted shapes run and
+// (16/32), and the old 512 window on both extents. Accepted shapes run and
 // produce Q; refused ones throw from the pin. The vendor is never launched above the diagonal.
 TYPED_TEST(OrgqrCandidates, PinnedCandidatesStraddleTheirLimits) {
     int ran = 0, refused = 0;
     const std::tuple<int, int, int> shapes[] = {{1, 1, 3},   {16, 16, 3},  {33, 17, 2}, {24, 24, 3}, {24, 25, 2},
                                                 {40, 24, 3}, {7, 40, 2},   {512, 64, 1}, {513, 33, 1},
-                                                {300, 300, 1}, {16, 0, 2}};
+                                                {300, 300, 1}};
     for (const C& c : oq::candidates<typename TestFixture::T>())
         for (auto [m, n, batch] : shapes) {
             const std::string what = name(c, m, n, batch);
@@ -334,15 +334,13 @@ TYPED_TEST(OrgqrCandidates, SaturatingBatchIsBitIdenticalToItsRepresentative) {
 }
 
 // R3: can_run equals launch. For every candidate and shape, the pin is accepted exactly when the
-// direct driver launches, and both agree with the oracle (the diagonal, degenerate extents and a
-// heterogeneous batch). The vendor is compared below the diagonal only.
+// direct driver launches, and both agree with the oracle (the diagonal and a heterogeneous batch). The vendor is compared below the diagonal only.
 TYPED_TEST(OrgqrCandidates, CanRunEqualsLaunch) {
     using T = typename TestFixture::T;
     int disagreements = 0;
     for (const C& c : oq::candidates<T>())
         for (auto [m, n, batch, het] : {std::tuple{8, 8, 2, false}, std::tuple{8, 9, 2, false}, std::tuple{30, 1, 2, false},
-                                        std::tuple{1, 30, 2, false}, std::tuple{24, 16, 4, true}, std::tuple{8, 0, 2, false},
-                                        std::tuple{0, 0, 2, false}}) {
+                                        std::tuple{1, 30, 2, false}, std::tuple{24, 16, 4, true}}) {
             if (TestFixture::vendor_word_falls_back(c)) continue;
             if (std::holds_alternative<oq::Vendor>(c) && (n > m || n < 1 || batch < 1 || het)) continue;
             auto a = this->prob(m, n, batch, 61u + m);
@@ -435,17 +433,15 @@ TYPED_TEST(OrgqrCandidates, UnknownPinsThrow) {
     }
 }
 
-// The can_run-false cases, including the ones orgqr inherits from ormqr: n > m, an empty extent
-// and a heterogeneous batch refuse a blocked pin from both orgqr and orgqr_buffer_size (batch 0
-// returns before selection); batch 1 and 8192 x 8192 are not correctness gates.
+// The can_run-false cases, including the ones orgqr inherits from ormqr: n > m and a heterogeneous
+// batch refuse a blocked pin from both orgqr and orgqr_buffer_size (batch 0 and an empty extent
+// return before selection); batch 1 and 8192 x 8192 are not correctness gates.
 TYPED_TEST(OrgqrCandidates, CanRunFalsePinsThrow) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     const C blocked{oq::Blocked{}};
     struct Case { const char* what; int m, n, batch; bool het; };
-    for (const Case& k : {Case{"n > m", 128, 256, 2, false}, Case{"n = 0", 16, 0, 2, false},
-                          Case{"m = n = 0", 0, 0, 2, false},
-                          Case{"heterogeneous", 32, 16, 4, true}}) {
+    for (const Case& k : {Case{"n > m", 128, 256, 2, false}, Case{"heterogeneous", 32, 16, 4, true}}) {
         UnifiedVector<T> a(std::size_t(std::max(1, k.m)) * std::max(1, k.n) * std::max(1, k.batch), T(1));
         UnifiedVector<T> tau(std::size_t(std::max(1, std::min(k.m, k.n))) * std::max(1, k.batch), T(0));
         MVof<T> A(a.data(), k.m, k.n, std::max(1, k.m), std::max(1, k.m * k.n), k.batch);
@@ -465,9 +461,10 @@ TYPED_TEST(OrgqrCandidates, CanRunFalsePinsThrow) {
             }
         }
     }
-    for (auto [m, n, batch] : {std::tuple{64, 64, 1}, std::tuple{8192, 8192, 1}, std::tuple{8, 8, 8192}}) {
-        UnifiedVector<T> tau(std::size_t(n) * batch, T(0));
-        const MVof<T> A(nullptr, m, n, m, m * n, batch);
+    for (auto [m, n, batch] : {std::tuple{64, 64, 1}, std::tuple{8192, 8192, 1}, std::tuple{8, 8, 8192},
+                                std::tuple{16, 0, 2}, std::tuple{0, 0, 2}}) {
+        UnifiedVector<T> tau(std::size_t(std::max(1, n)) * batch, T(0));
+        const MVof<T> A(nullptr, m, n, std::max(1, m), std::max(1, m * n), batch);
         EXPECT_TRUE(this->pin_accepted(blocked, A, tau.to_span())) << label(m, n, batch);
     }
 }

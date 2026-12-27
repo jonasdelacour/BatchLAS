@@ -7,6 +7,7 @@
 #include <src/linalg-impl.hh>
 #include <batchlas/util/sycl-span.hh>
 #include <src/queue.hh>
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/syevx/syevx.hh>
 #include <src/util/internal-api.hh>
 #include <src/util/batch_mask.hh>
@@ -374,6 +375,10 @@ Event syevx(Queue& ctx,
             throw batchlas::invalid_argument("syevx: m must cover every batch item");
         }
     }
+    if (A.rows() == 0) {  // no eigenpair: both counts and statuses read 0
+        batchlas::detail::info_clear(ctx, m, A.batch_size(), mask);
+        return batchlas::detail::empty_problem(ctx, info, A.batch_size(), mask);
+    }
     const auto rr = syevx_resolve_range(A.rows(), neigs, params);
     const auto chosen = syevx_select_algorithm(MFormat, A.rows(),
                                               static_cast<size_t>(std::max<int64_t>(rr.max_count, 0)),
@@ -441,6 +446,7 @@ size_t syevx_buffer_size(Queue& ctx,
     validate_syevx_preconditioner_params<Scalar, MFormat>(params);
     validate_syevx_range_params<Scalar, MFormat>(params, A.rows(), neigs,
                                                  /*value_range_reportable=*/true);
+    if (A.rows() == 0) return 0;
     // Selector arguments must be identical to the solve's, or the workspace is
     // sized for a different algorithm than the one that runs.
     const auto rr = syevx_resolve_range(A.rows(), neigs, params);

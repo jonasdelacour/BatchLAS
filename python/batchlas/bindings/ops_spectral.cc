@@ -122,8 +122,11 @@ py::object sparse_iterative_eigensolver(const Matrix<Scalar, MF>& matrix,
         [&](auto backend_tag, Span<std::byte> workspace) {
             constexpr Backend B = decltype(backend_tag)::value;
             if (use_lanczos) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"  // removed in 3.0, supported until then
                 batchlas::lanczos<B, Scalar, MF>(queue, matrix.view(), values.data(), workspace, jobz, vectors->view(),
                                                  parse_lanczos_params<Scalar>(options));
+#pragma GCC diagnostic pop
             } else {
                 // Always the `m`-taking overload: SyevxSelect::Value REQUIRES it
                 // (the m-less form throws for a value range, by design, because it

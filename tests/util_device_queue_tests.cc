@@ -258,14 +258,21 @@ TEST(EnvHelpers, TruthyAndFalsyAreNotComplements) {
     EXPECT_FALSE(batchlas::env_truthy(nullptr));
     EXPECT_FALSE(batchlas::env_falsy(nullptr));
 
-    EXPECT_TRUE(batchlas::env_truthy("1"));
-    EXPECT_TRUE(batchlas::env_truthy("true"));
-    EXPECT_TRUE(batchlas::env_truthy("ON"));
-    EXPECT_FALSE(batchlas::env_truthy("True"));  // exact spellings only
-
-    EXPECT_TRUE(batchlas::env_falsy("0"));
-    EXPECT_TRUE(batchlas::env_falsy("off"));
-    EXPECT_FALSE(batchlas::env_falsy("False"));  // exact spellings only
+    for (const char* on : {"1", "2", "-1", "true", "TRUE", "True", "t", "on", "ON", "yes", "Y", "enable", "Enabled"}) {
+        EXPECT_EQ(batchlas::env_flag(on), std::optional<bool>(true)) << on;
+        EXPECT_TRUE(batchlas::env_truthy(on)) << on;
+        EXPECT_FALSE(batchlas::env_falsy(on)) << on;
+    }
+    for (const char* off : {"0", "00", "false", "FALSE", "False", "f", "off", "Off", "no", "N", "disable", "DISABLED"}) {
+        EXPECT_EQ(batchlas::env_flag(off), std::optional<bool>(false)) << off;
+        EXPECT_FALSE(batchlas::env_truthy(off)) << off;
+        EXPECT_TRUE(batchlas::env_falsy(off)) << off;
+    }
+    for (const char* neither : {"", " ", "auto", "nope", "1x", "tru", "offf"}) {
+        EXPECT_EQ(batchlas::env_flag(neither), std::nullopt) << '"' << neither << '"';
+        EXPECT_FALSE(batchlas::env_truthy(neither)) << neither;
+        EXPECT_FALSE(batchlas::env_falsy(neither)) << neither;
+    }
 }
 
 // Per-architecture routing keys on this value, and 0 must mean "not CUDA" so every

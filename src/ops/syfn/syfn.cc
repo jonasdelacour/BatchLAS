@@ -14,6 +14,7 @@
 #include <batchlas/util/mempool.hh>
 
 #include <src/util/batch_mask.hh>
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/syfn/syfn_native.hh>
 #include <src/queue.hh>
 #include <src/select/vendor.hh>
@@ -136,7 +137,8 @@ Event syfn(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const M
     syfn_validate_params<Scalar>(A, F, fn, uplo);
     ops::syfn::check_call(ctx, "syfn", info, A.batch_size(), fn);
     const int64_t n = A.rows(), batch = A.batch_size();
-    if (batch == 0 || n == 0) return ctx.create_event_after_external_work();
+    if (batch == 0) return ctx.create_event_after_external_work();
+    if (n == 0) return detail::empty_problem(ctx, info, batch, mask);
     // The copy, syev and the core chain through the workspace: they need an in-order queue.
     return detail::on_in_order_queue(ctx, [&](Queue& q) {
         BumpAllocator pool(workspace);
@@ -175,7 +177,8 @@ Event syfn_from_eigen(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>&
     syfn_from_eigen_validate_params<Scalar>(V, eigenvalues, F, fn);
     ops::syfn::check_call(ctx, "syfn_from_eigen", info, V.batch_size(), fn);
     const int64_t n = V.rows(), m = V.cols(), batch = V.batch_size();
-    if (batch == 0 || n == 0) return ctx.create_event_after_external_work();
+    if (batch == 0) return ctx.create_event_after_external_work();
+    if (n == 0) return detail::empty_problem(ctx, info, batch, mask);
     return detail::on_in_order_queue(ctx, [&](Queue& q) {
         BumpAllocator pool(workspace);
         const ops::syfn::Core<Scalar> ws = ops::syfn::carve_core<Scalar>(q.device(), pool, n, m, batch);

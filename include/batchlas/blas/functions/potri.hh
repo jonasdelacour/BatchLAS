@@ -84,8 +84,7 @@ inline void potri_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 ///                         otherwise at least one entry per item.
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if potri_validate_params() rejects the call, or if @p info
-///         is neither empty nor at least the batch size
-/// @throws batchlas::internal_error for \f$n < 1\f$ (batch 0 is a no-op) and for a heterogeneous batch
+///         is neither empty nor at least the batch size, or for a heterogeneous batch
 /// @throws batchlas::workspace_error if @p work_space is smaller than potri_buffer_size()
 /// @ingroup api_factorizations
 template <Backend Back, typename Scalar>

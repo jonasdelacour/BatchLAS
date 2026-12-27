@@ -90,8 +90,7 @@ inline void potrs_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 /// @param[in,out] B     batch of \f$n \times \mathit{nrhs}\f$ right-hand sides; overwritten with the solution \f$X\f$
 /// @param[in]     uplo  triangle of A that holds the factor
 /// @return event of the last enqueued kernel
-/// @throws batchlas::invalid_argument if potrs_validate_params() rejects the call
-/// @throws batchlas::internal_error for \f$n < 1\f$ or \f$\mathit{nrhs} < 1\f$ in a non-empty batch (a batch of 0 is a no-op) and for a heterogeneous batch
+/// @throws batchlas::invalid_argument if potrs_validate_params() rejects the call, or for a heterogeneous batch
 /// @ingroup api_factorizations
 template <Backend Back, typename Scalar>
 BATCHLAS_API Event potrs(Queue& ctx,

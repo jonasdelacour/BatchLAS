@@ -152,6 +152,9 @@ d_{\mathrm{cap}} = \left\lfloor \frac{-\tfrac14 \ln \varepsilon}{\operatorname{a
 
 ## lanczos: full tridiagonalisation by the Lanczos recurrence
 
+> **Deprecated since 2.1, removed in 3.0.** It computes the whole spectrum, reports no convergence
+> status and has no test for breakdown. Use `syevx` for part of the spectrum, or `syev` for all of it.
+
 For real symmetric \f$A\f$ and a unit \f$v_0\f$, the Lanczos recurrence [6, §10.1], [5, §6.3] builds
 an orthonormal basis \f$V_j = [v_0, \dots, v_{j-1}]\f$ of the Krylov space
 \f$\mathcal{K}_j(A, v_0)\f$ with

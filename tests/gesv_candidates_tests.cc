@@ -695,20 +695,18 @@ TYPED_TEST(GesvCandidates, CoverageRowCarriesNativeFlags) {
     EXPECT_EQ(rows["8 9"][10], "blocked");
 }
 
-// n or nrhs 0 has no kernel: an explicit throw before choose(), never a silent no-op. An empty
-// batch is the one empty shape that is a no-op (WP3 batch policy): 0 bytes under any pin.
-TYPED_TEST(GesvCandidates, EmptyShapesThrowBeforeChoose) {
+// n = 0 and an empty batch are no-ops that need 0 bytes under any pin; nrhs = 0 leaves the
+// factorisation, so it needs what getrf needs.
+TYPED_TEST(GesvCandidates, EmptyShapesNeverReachChoose) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
-    for (auto [n, nrhs, batch] : {std::tuple{0, 1, 1}, std::tuple{4, 0, 1}}) {
-        Matrix<T, MatrixFormat::Dense> A(n, n, batch), Bm(n, nrhs, batch);
-        const Pin pin("gesv", C{gs::Blocked{}});
-        EXPECT_THROW(((void)gesv_buffer_size<B, T>(*this->ctx, A, Bm)), batchlas::invalid_argument)
-            << n << " " << nrhs << " " << batch;
-    }
-    Matrix<T, MatrixFormat::Dense> A(4, 4, 0), Bm(4, 1, 0);
     const Pin pin("gesv", C{gs::Blocked{}});
-    EXPECT_EQ((gesv_buffer_size<B, T>(*this->ctx, A, Bm)), 0u);
+    for (auto [n, nrhs, batch] : {std::tuple{0, 1, 1}, std::tuple{4, 1, 0}}) {
+        Matrix<T, MatrixFormat::Dense> A(n, n, batch), Bm(n, nrhs, batch);
+        EXPECT_EQ((gesv_buffer_size<B, T>(*this->ctx, A, Bm)), 0u) << n << " " << nrhs << " " << batch;
+    }
+    Matrix<T, MatrixFormat::Dense> A(4, 4, 1), Bm(4, 0, 1);
+    EXPECT_EQ((gesv_buffer_size<B, T>(*this->ctx, A, Bm)), (getrf_buffer_size<B, T>(*this->ctx, A)));
 }
 
 // The sm_89 transcribed rows, read with Table::nearest directly so every device checks them: the

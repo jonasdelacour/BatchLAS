@@ -13,14 +13,18 @@ initialiser. The reference lives for the process, but its contents change under 
 `detail::reload_settings()`: read `settings().group.field` at the point of use, never latch it in a
 function-local static.
 
-## Move the string, not the parser {#environment-move-the-string-not-the-parser}
+## One parser for on/off variables {#environment-move-the-string-not-the-parser}
 
-Knobs keep their historical boolean dialects: `env_truthy` (exactly `1`, `true`, `TRUE`, `on`,
-`ON`), a case-folding variant that adds `yes`, first character `1tTyY` (`on` fails), inverted first
-character (on unless `0nNfF`), `atoi != 0` (`true` is false), first character `0`/`1` only, and the
-wider disable set of `SB2ST_BACK_WAVE`. A knob with a shared parser gets a typed field; one with a
-bespoke parser gets an `EnvValue` holding the raw string, whose `get()` is `nullptr` when unset, so
-`std::getenv("X")` becomes `settings().group.x.get()`. Unset and set-but-empty stay distinct.
+Every on/off variable is read by `env_flag` (`<batchlas/util/env.hh>`): `1`, `true`, `t`, `on`, `yes`,
+`y`, `enable`, `enabled` and any other non-zero integer mean on; `0`, `false`, `f`, `off`, `no`, `n`,
+`disable` and `disabled` mean off; letter case is ignored. An empty or unrecognised value means "use
+the default". Until 2.1 each variable kept its historical dialect, seven in all, so `=off` turned
+some switches on and `=on` did nothing for others. Do not add another: a new switch reads `env_flag`.
+
+A plain switch gets a typed field. One whose default depends on the call, and one with values of its
+own, gets an `EnvValue` holding the raw string, whose `get()` is `nullptr` when unset, so
+`std::getenv("X")` becomes `settings().group.x.get()`. For a variable with values of its own, unset
+and set-but-empty stay distinct.
 
 ## Routing and selection variables
 
@@ -35,19 +39,19 @@ bespoke parser gets an `EnvValue` holding the raw string, whose `get()` is `null
 | `BATCHLAS_GETRF_LEAF`, `BATCHLAS_GEQRF_LEAF` | `slm`, `reg` (`reg`); `auto`, `reg` (`auto`) | Re-read. |
 | `BATCHLAS_GETRF_LASWP` | `inloop`, `defer_walk`, `defer_gather` (`defer_gather`) | Presence latched, value re-read. |
 | `BATCHLAS_GETRF_RIGHT_LASWP`, `BATCHLAS_GETRS_LASWP` | `walk`, `gather` (measured crossover; unset) | getrs re-read. |
-| `BATCHLAS_ILUK_DEVICE` | first character `0`/`1` (batch >= 32) | `true`, `on`, `yes` fall through to the default. |
+| `BATCHLAS_ILUK_DEVICE` | on / off (batch >= 32) | On factorises on the device. |
 | `BATCHLAS_LATRD_IMPL` | `legacy`, `grid` (unset) | Re-read. |
 | `BATCHLAS_ORTHO_GRAM` | `gemm` (unset) | Only that value has an effect. |
 | `BATCHLAS_ORMQR_WY` | `gemm`, `trmm`, `measured` (measured gate) | |
-| `BATCHLAS_SB2ST_BACK_WAVE` | on | [Fails open](#environment-sb2st-back-wave-fails-open). |
+| `BATCHLAS_SB2ST_BACK_WAVE` | on / off (on) | [Fails open](#environment-sb2st-back-wave-fails-open). |
 | `BATCHLAS_SB2ST_SUBGROUP` | `auto`, `on`, `off` (`auto`) | `on` throws when kd > 32 or no sub-group of 32. |
 | `BATCHLAS_SYEVX_ALGORITHM` | method name (`SyevxParams::method`) | Overrides the argument; unrecognised parses to `Auto`. |
 | `BATCHLAS_SYEVX_PRECONDITIONER` | name (unset) | Loses to an explicit request and to a configured ILU(k). |
 | `BATCHLAS_SYEVX_FILTER_DEGREE_AUTO` | `atoi` nonzero (off) | [evidence](../perf/syevx.md#syevx-automatic-chebyshev-filter-degree) |
-| `BATCHLAS_SYEVX_INSTR_HOST`, `BATCHLAS_SYEVX_PROJECTED_VENDOR` | first character `1tTyY` (off) | The latter changes the workspace size. |
-| `BATCHLAS_SYEVX_SOFT_LOCK` | inverted first character (on) | `=off` and empty read as on. |
-| `BATCHLAS_SYTRD_FORCE_LOCAL_SMALL` | truthy (off) | Cannot force an unschedulable launch. |
-| `BATCHLAS_SYTRD_FUSE_PANEL_UPDATE` | truthy / falsy (tuning rule) | Tri-state; unrecognised counts as unset. |
+| `BATCHLAS_SYEVX_INSTR_HOST`, `BATCHLAS_SYEVX_PROJECTED_VENDOR` | on / off (off) | The latter changes the workspace size. |
+| `BATCHLAS_SYEVX_SOFT_LOCK` | on / off (off) | |
+| `BATCHLAS_SYTRD_FORCE_LOCAL_SMALL` | on / off (off) | Cannot force an unschedulable launch. |
+| `BATCHLAS_SYTRD_FUSE_PANEL_UPDATE` | on / off (tuning rule) | |
 | `BATCHLAS_SYTRD_TRAILING_UPDATE` | `gemm`, `syr2k`, `her2k`, `rank2k`, either case (unset) | `syr2k` and `her2k` are one route. |
 
 ## Geometry variables
@@ -78,20 +82,20 @@ Group `geometry`. A default that depends on \f$n\f$, type, argument or device st
 
 ## Diagnostic variables
 
-Group `diagnostics`; truthy is `env_truthy`.
+Group `diagnostics`.
 
 | Variable | Values (default) | Note |
 | --- | --- | --- |
-| `BATCHLAS_QUEUE_PROFILING`, `BATCHLAS_BENCH_PROFILING` | truthy (off) | ORed; kernel trace implies profiling. |
-| `BATCHLAS_KERNEL_TRACE`, `BATCHLAS_TRACE_KERNELS` | truthy (off) | ORed. |
+| `BATCHLAS_QUEUE_PROFILING`, `BATCHLAS_BENCH_PROFILING` | on / off (off) | ORed; kernel trace implies profiling. |
+| `BATCHLAS_KERNEL_TRACE`, `BATCHLAS_TRACE_KERNELS` | on / off (off) | ORed. |
 | `BATCHLAS_KERNEL_TRACE_PATH`, `BATCHLAS_TRACE_PATH` | path (`batchlas_kernels.trace.json`) | First non-empty wins; written at exit. |
-| `BATCHLAS_METAL_FLUSH_EACH_OP` | truthy (off) | One command buffer per operation, to attribute a GPU fault; profiling implies it. |
+| `BATCHLAS_METAL_FLUSH_EACH_OP` | on / off (off) | One command buffer per operation, to attribute a GPU fault; profiling implies it. |
 | `BATCHLAS_COVERAGE_OUT` | path prefix (off) | Written at exit as `<value>.<pid>`. |
-| `BATCHLAS_SELECT_TRACE` | truthy (off) | One stderr line per selection. |
-| `BATCHLAS_DEBUG_FILTER_DEGREE` | presence (off) | Empty enables it. |
-| `BATCHLAS_DEBUG_SYTRD_SMALL`, `BATCHLAS_SYEVX_TRACE` | truthy (off) | |
-| `BATCHLAS_GESVD_PROFILE`, `BATCHLAS_CTA_DEBUG_SYNC` | truthy (off) | Drain per stage. |
-| `BATCHLAS_STEQR_CTA_CHECK` | first character `1tTyY` (off) | Throws if an item did not converge. |
+| `BATCHLAS_SELECT_TRACE` | on / off (off) | One stderr line per selection. |
+| `BATCHLAS_DEBUG_FILTER_DEGREE` | on / off (off) | |
+| `BATCHLAS_DEBUG_SYTRD_SMALL`, `BATCHLAS_SYEVX_TRACE` | on / off (off) | |
+| `BATCHLAS_GESVD_PROFILE`, `BATCHLAS_CTA_DEBUG_SYNC` | on / off (off) | Drain per stage. |
+| `BATCHLAS_STEQR_CTA_CHECK` | on / off (off) | Throws if an item did not converge. |
 | `BATCHLAS_DUMP_BANDR1_STEP` (enable), `_ABW_ONLY`, `_DIR` (`output/bandr1_dumps`), `_STEP_INDEX`, `_SWEEP_INDEX`, `_STEP_IN_SWEEP`, `_BATCH` (`-1` = no filter) | | Band-reduction dumps. |
 
 ## Unsafe variables
@@ -100,8 +104,8 @@ Group `unsafe`, [gated](#environment-the-unsafe-group-and-its-gate).
 
 | Variable | Values (default) | Note |
 | --- | --- | --- |
-| `BATCHLAS_SKIP_POINTER_CHECKS` | non-empty, first character not `0` (checks on) | `false`, `off`, `no` also disable the checks. |
-| `BATCHLAS_LATRD_GRID_FORCE_UNSAFE` | truthy (off) | Forces `LATRD_GRID_GROUPS`; can deadlock. |
+| `BATCHLAS_SKIP_POINTER_CHECKS` | on / off (off: checks on) | |
+| `BATCHLAS_LATRD_GRID_FORCE_UNSAFE` | on / off (off) | Forces `LATRD_GRID_GROUPS`; can deadlock. |
 | `BATCHLAS_BLAS_HEALTH` | `off`, `warn`, `error` (`warn`) | Only `off` is gated. |
 
 ## Route pins are raw strings {#environment-route-pins-are-raw-strings}
@@ -142,18 +146,15 @@ an unmeasured geometry.
 
 ## sb2st back wave fails open {#environment-sb2st-back-wave-fails-open}
 
-`BATCHLAS_SB2ST_BACK_WAVE` is on unless set to one of `{0, false, off, no, n, disable, disabled}`,
-case-insensitive. Do not route it through `env_falsy`, which would turn the wave on for `False`,
-`Off` and `no`.
+`BATCHLAS_SB2ST_BACK_WAVE` is on unless `env_flag` reads it as off, so an unrecognised value keeps the
+wave path.
 
 ## Parser defects, recorded not fixed {#environment-parser-defects-recorded-not-fixed}
 
 Each fix changes behaviour and belongs in its own commit:
 
-- `BATCHLAS_SYEVX_SOFT_LOCK` is inverted: `=off` and an empty value enable it.
 - `BATCHLAS_GESVD_BLOCKED_GEBRD_MIN` uses bare `atoi`: garbage gives 0, which widens the blocked
   gebrd path to every \f$n\f$ (`env_int_or` would give 1).
-- `BATCHLAS_SKIP_POINTER_CHECKS` disables the checks for any non-empty value not starting with `0`.
 - `BATCHLAS_TUNE_STEDC_MERGE_VARIANT` is cast to `StedcMergeVariant` unchecked: variant 0 is
   unreachable from the environment, and one variant deadlocks on some hardware.
 
@@ -203,10 +204,10 @@ caller's workspace. The reload is not thread-safe against concurrent `settings()
 
 ## Shared parsers in env.hh {#environment-the-shared-parsers-in-envhh}
 
-`<batchlas/util/env.hh>` holds `env_truthy`, `env_falsy`, `env_int_or` and `env_positive_int_or`.
-Their accepted spellings are the contract: do not widen them; a knob that wants `Off` or `No`
-case-folds its own value. `env_positive_int_or` is the reader for kernel-geometry knobs; zero and
-negative fall back to the default.
+`<batchlas/util/env.hh>` holds `env_flag`, its two shorthands `env_truthy` (on) and `env_falsy` (off),
+`env_int_or` and `env_positive_int_or`. An unset, empty or unrecognised value is neither truthy nor
+falsy. `env_positive_int_or` is the reader for kernel-geometry knobs; zero and negative fall back to
+the default.
 
 ## ScopedEnvVar {#environment-scopedenvvar}
 

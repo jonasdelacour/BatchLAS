@@ -505,11 +505,8 @@ template <class Scalar> IlukA<Scalar> make_iluk_a(int pad, int zero_pivot_row = 
     return d;
 }
 
-// BATCHLAS_ILUK_DEVICE pins the host route's numeric path: '0' the CPU path, '1' the device kernels.
-char iluk_pin() {
-    const char* v = std::getenv("BATCHLAS_ILUK_DEVICE");
-    return v != nullptr ? v[0] : '\0';
-}
+// BATCHLAS_ILUK_DEVICE pins the host route's numeric path: off the CPU path, on the device kernels.
+std::optional<bool> iluk_pin() { return env_flag(std::getenv("BATCHLAS_ILUK_DEVICE")); }
 
 // device iluk_factorize of every item in a user-style kernel: M at item stride mst, the value
 // every work-item returned at info[b * WG + lid].
@@ -618,7 +615,7 @@ template <class Scalar> void expect_iluk_factorize_thin(Dev& dev, const char* wh
 TYPED_TEST(DeviceApiSparse, IlukFactorizeIsTheHostFactorBitForBit) {
     using T = TypeParam;
     using R = real_of<T>;
-    if (iluk_pin() == '0') GTEST_SKIP() << "BATCHLAS_ILUK_DEVICE=0 pins the host route to its CPU path";
+    if (iluk_pin() == false) GTEST_SKIP() << "BATCHLAS_ILUK_DEVICE=0 pins the host route to its CPU path";
     ILUKParams<T> drop;
     drop.levels_of_fill = 1;
     drop.drop_tolerance = R(0.005);  // ~0.03 against the row scale ~6: fill and l = a / u are ~0.04
@@ -670,7 +667,7 @@ TYPED_TEST(DeviceApiSparse, IlukFactorizeMatchesTheCpuPathAndSolvesInOneKernel) 
     const int mst = plan.nnz + 3;
     UnifiedVector<T> m(std::size_t(mst) * kBatch);
     UnifiedVector<int> info(std::size_t(kBatch) * WG);
-    if (iluk_pin() != '1') {
+    if (iluk_pin() != true) {
         // batch kPeriod < 32 takes the host CPU path: row by row with a sorted quota, another implementation.
         const auto cpu = iluk_factorize(*this->dev.ctx, d.view(kPeriod), params);
         for (std::size_t e = 0; e < m.size(); ++e) m[e] = poison_v<T>();
@@ -759,7 +756,7 @@ TYPED_TEST(DeviceApiSparse, IlukFactorizeInfoIsTheFirstUnusablePivot) {
 
 TYPED_TEST(DeviceApiSparse, IlukFactorizeBreakIsSeenByBothComparators) {
     using T = TypeParam;
-    if (iluk_pin() == '0') GTEST_SKIP() << "BATCHLAS_ILUK_DEVICE=0 pins the host route to its CPU path";
+    if (iluk_pin() == false) GTEST_SKIP() << "BATCHLAS_ILUK_DEVICE=0 pins the host route to its CPU path";
     ILUKParams<T> params;
     params.levels_of_fill = 1;
     const IlukA<T> d = make_iluk_a<T>(/*pad=*/5);

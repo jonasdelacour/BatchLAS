@@ -225,12 +225,11 @@ budget heuristic. The local-memory clamp applies to all four.
 
 ## sytrd: the sb2st wave-knob spelling history
 
-`BATCHLAS_SB2ST_BACK_WAVE=0` selects the single-sub-group tiled kernel. Spellings are matched through the
-case-folded disable set `sb2st_wave_disabled`; any other value, including a typo, enables the wave path.
+`BATCHLAS_SB2ST_BACK_WAVE=0` selects the single-sub-group tiled kernel, as does any other spelling
+`env_flag` reads as off. An unrecognised value, including a typo, keeps the wave path.
 
-> **Warning:** do not route this knob through `env_falsy` or `env_int_or`. `env_falsy` matches only
-> {0, false, FALSE, off, OFF}, and `env_int_or` turns an unparseable value into 1. Either way `=False`,
-> `=Off` or `=no` silently enables the wave path, and a wave-versus-tiled A/B compares the wave kernel with itself.
+> **Warning:** check the spelling in a wave-versus-tiled A/B. Before 2.1 the shared parser missed `False`,
+> `Off` and `no`, and an A/B routed through it compared the wave kernel with itself.
 
 ## sytrd: the latrd lower panel on device LA, an accepted miss
 

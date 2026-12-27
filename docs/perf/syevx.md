@@ -138,7 +138,7 @@ instrumentation is set after `syevx_buffer_size` there is no staging room and th
 
 ## LOBPCG: soft locking by column masking
 
-Off by default; `BATCHLAS_SYEVX_SOFT_LOCK` enables it (inverted parser, see `include/batchlas/settings.hh`).
+Off by default; `BATCHLAS_SYEVX_SOFT_LOCK=1` enables it.
 A column locks when `residual_j <= BATCHLAS_SYEVX_LOCK_FACTOR * tol` (0.1); locking at exactly `tol`
 oscillates. Because `ortho` mixes columns (\f$R\,U^{-1}\f$), both sides are masked: before `ortho` a locked
 column gets a deterministic pseudo-random vector scaled to the largest live residual (else \f$R^TR\f$ is

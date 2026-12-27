@@ -58,8 +58,8 @@ using sysv_buffer_size = size_t(Queue&, const MatrixView<Scalar, MatrixFormat::D
 ///                            entries (including an empty one) = not requested.
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if sytrs_validate_params() rejects the call, or if @p A and
-///         @p B carry different batch masks (or a broadcast operand is masked)
-/// @throws batchlas::internal_error for a heterogeneous batch
+///         @p B carry different batch masks (or a broadcast operand is masked), or for a
+///         heterogeneous batch
 /// @ingroup api_factorizations
 template <Backend Back, typename Scalar>
 BATCHLAS_API Event sysv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
@@ -77,8 +77,8 @@ BATCHLAS_API Event sysv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
 ///                  batch mask are used
 /// @param[in] uplo  triangle of \f$A\f$ that sysv() will factor
 /// @return the workspace size in bytes for the `work_space` argument of sysv()
-/// @throws batchlas::invalid_argument if sytrs_validate_params() rejects the operands or their batch masks differ
-/// @throws batchlas::internal_error for a heterogeneous batch
+/// @throws batchlas::invalid_argument if sytrs_validate_params() rejects the operands or their batch masks differ,
+///         or for a heterogeneous batch
 /// @ingroup api_factorizations_lowlevel
 template <Backend Back, typename Scalar>
 BATCHLAS_API size_t sysv_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,

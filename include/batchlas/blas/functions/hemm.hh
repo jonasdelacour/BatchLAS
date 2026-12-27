@@ -5,6 +5,7 @@
 #include <batchlas/util/sycl-device-queue.hh>
 #include <batchlas/blas/matrix.hh>
 #include <batchlas/blas/enums.hh>
+#include <batchlas/blas/functions/symm.hh>
 #include <batchlas/blas/queue-dispatch.hh>
 
 namespace batchlas {
@@ -42,8 +43,8 @@ using hemm_vendor = Event(Queue&,
 /// diagonal is taken to be zero whatever is stored there. `B` and `C` are \f$m \times n\f$;
 /// `A` is \f$m \times m\f$ (Left) or \f$n \times n\f$ (Right).
 ///
-/// Constrained to complex `T`: for a real matrix Hermitian and symmetric are the
-/// same statement, and the real spelling is symm. Also callable as
+/// For real `T`, where Hermitian and symmetric are the same statement, the overload
+/// below forwards to symm(). Also callable as
 /// `hemm(ctx, A, B, C, HemmOptions<T>{...})`, with owning `Matrix` arguments,
 /// and without `Ba` (taken from `ctx.backend()`).
 ///
@@ -83,6 +84,33 @@ BATCHLAS_API Event hemm(Queue& ctx,
                         T beta,
                         Side side,
                         Uplo uplo);
+
+/// @brief hemm() for real `T`, where it is symm().
+/// @tparam Ba  backend the call is compiled for; must match `ctx`'s device
+/// @tparam T   `float` or `double`
+/// @param[in]     ctx    queue the work is enqueued on
+/// @param[in]     A      batch of symmetric matrices, \f$m \times m\f$ (`Left`) or \f$n \times n\f$
+///                       (`Right`); only the `uplo` triangle is read
+/// @param[in]     B      batch of \f$m \times n\f$ matrices; not modified
+/// @param[in,out] C      batch of \f$m \times n\f$ matrices; scaled by \f$\beta\f$, then overwritten
+/// @param[in]     alpha  scale \f$\alpha\f$ of the product
+/// @param[in]     beta   scale \f$\beta\f$ of the input `C`
+/// @param[in]     side   which side of `B` the matrix `A` multiplies from
+/// @param[in]     uplo   which triangle of `A` is read
+/// @return event of the last enqueued kernel; `C` is valid once it completes
+/// @note Selected, traced and pinned as `symm`: `BATCHLAS_HEMM_ROUTE` does not apply.
+/// @ingroup api_blas3
+template <Backend Ba, RealScalar T>
+inline Event hemm(Queue& ctx,
+                  const MatrixView<T, MatrixFormat::Dense>& A,
+                  const MatrixView<T, MatrixFormat::Dense>& B,
+                  const MatrixView<T, MatrixFormat::Dense>& C,
+                  float_t<T> alpha,
+                  float_t<T> beta,
+                  Side side,
+                  Uplo uplo) {
+    return symm<Ba, T>(ctx, A, B, C, alpha, beta, side, uplo);
+}
 
 }  // namespace batchlas
 

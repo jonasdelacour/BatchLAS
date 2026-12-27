@@ -56,8 +56,7 @@ constexpr bool kResidualTeamPerColumn = false;
 // BATCHLAS_SYEVX_PROJECTED_VENDOR: the tiny projected solves (XtAX, StAS) go to the vendor syev.
 // The run path and the buffer size must both read it, or vendor-free sizing throws.
 bool projected_vendor_opted_in() {
-    const char* v = batchlas::settings().selection.syevx_projected_vendor.get();
-    return v && (v[0] == '1' || v[0] == 't' || v[0] == 'T' || v[0] == 'y' || v[0] == 'Y');
+    return env_truthy(batchlas::settings().selection.syevx_projected_vendor.get());
 }
 
 // Block power-iteration steps applied to the random start; meaningful only when
@@ -121,11 +120,9 @@ struct LobpcgInstrumentationPlan {
     }
 };
 
-// A/B escape hatch for tests/syevx_tests.cc. Trap: first-CHARACTER truthiness
-// ("true" works, "on" does not), unlike env_truthy; kept deliberately.
+// A/B escape hatch for tests/syevx_tests.cc.
 inline bool lobpcg_instrumentation_force_host() {
-    const char* v = batchlas::settings().selection.syevx_instr_host.get();
-    return v && (v[0] == '1' || v[0] == 't' || v[0] == 'T' || v[0] == 'y' || v[0] == 'Y');
+    return env_truthy(batchlas::settings().selection.syevx_instr_host.get());
 }
 
 template <typename Scalar>
@@ -148,14 +145,7 @@ LobpcgInstrumentationPlan lobpcg_instrumentation_plan(const SyevxParams<Scalar>&
 
 // Soft locking: OFF by default (no flops saved, no measured benefit).
 // evidence: docs/perf/syevx.md#lobpcg-soft-locking-by-column-masking
-// Trap: the test is INVERTED -- "=off" and an empty value both turn it ON.
-// Preserved deliberately: normalising would flip it for existing spellings.
-inline bool lobpcg_soft_locking() {
-    if (const char* v = batchlas::settings().selection.syevx_soft_lock.get()) {
-        return !(v[0] == '0' || v[0] == 'n' || v[0] == 'N' || v[0] == 'f' || v[0] == 'F');
-    }
-    return false;
-}
+inline bool lobpcg_soft_locking() { return env_truthy(batchlas::settings().selection.syevx_soft_lock.get()); }
 
 // Lock at factor * tol, not tol: a masked column is still recombined, so locking
 // exactly at tol oscillates.

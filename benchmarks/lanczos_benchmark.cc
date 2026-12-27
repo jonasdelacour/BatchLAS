@@ -4,6 +4,9 @@
 #include <batchlas/blas/extensions.hh>
 #include <batchlas/backend_config.h>
 #include <benchmarks/bench_utils.hh>
+
+// lanczos is deprecated until 3.0; it stays measured until then.
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 using namespace batchlas;
 
 namespace {

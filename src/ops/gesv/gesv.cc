@@ -10,6 +10,7 @@
 #include <batchlas/blas/functions/getrf.hh>
 #include <batchlas/blas/functions/getrs.hh>
 
+#include <src/kernels/common/info_span.hh>
 #include <src/ops/gesv/choice.hh>
 #include <src/select/select.hh>
 #include <src/util/batch_mask.hh>
@@ -83,17 +84,12 @@ std::size_t workspace(Queue& q, const GesvChoice& c, const MV<Scalar>& A, const 
     }, c);
 }
 
-// n or nrhs 0 (batch 0 returned earlier, a no-op) or a heterogeneous batch has no kernel, so
-// both throw before choose(): neither Auto nor a pin can take them.
+// A heterogeneous batch has no kernel, so it throws before choose(): neither Auto nor a pin can take it.
 template <typename Scalar>
 void throw_if_unservable(const MV<Scalar>& A, const MV<Scalar>& Bm, const char* who) {
     if (A.is_heterogeneous() || Bm.is_heterogeneous())
         throw batchlas::invalid_argument(std::string(who) + ": a heterogeneous batch (per-item active dims on " +
                                        (A.is_heterogeneous() ? "A" : "B") + "), which no gesv kernel serves.");
-    if (A.rows() >= 1 && Bm.cols() >= 1 && A.batch_size() >= 1) return;
-    throw batchlas::invalid_argument(std::string(who) + ": n = " + std::to_string(A.rows()) + ", nrhs = " +
-                                   std::to_string(Bm.cols()) + ", batch = " + std::to_string(A.batch_size()) +
-                                   " is an empty problem, which no gesv kernel serves.");
 }
 
 // Both operands carry the call's mask whichever brought it: Blocked's getrf sees A alone.
@@ -117,6 +113,9 @@ Event gesv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A_, const 
     // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
     ops::gesv::throw_if_unservable<Scalar>(A, B, "gesv");
+    // Empty problems, under any pin: n = 0 is a no-op, and nrhs = 0 leaves only the factorisation.
+    if (A.rows() == 0) return detail::empty_problem(ctx, info, A.batch_size(), A.batch_mask());
+    if (B.cols() == 0) return getrf<Back, Scalar>(ctx, A, pivots, workspace, info);
     // The coverage row's key: m = k = order, n = nrhs.
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size()};
     return select::run<Back, Scalar>(
@@ -135,6 +134,8 @@ size_t gesv_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
     const auto& B = views.second;
     if (A.batch_size() == 0) return 0;
     ops::gesv::throw_if_unservable<Scalar>(A, B, "gesv_buffer_size");
+    if (A.rows() == 0) return 0;
+    if (B.cols() == 0) return getrf_buffer_size<Back, Scalar>(ctx, A);
     const auto c = select::pick<Back, Scalar>(
         ops::gesv::spec, ctx, ops::gesv::key_of<Scalar>(A, B), ops::gesv::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::gesv::can_run<Back, Scalar>(k, d, A, B); });

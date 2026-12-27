@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import warnings
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -1603,6 +1604,17 @@ def lanczos(
     backend: str = "auto",
     device: str | None = None,
 ):
+    """Every eigenvalue, and optionally eigenvector, of a real symmetric matrix by Lanczos.
+
+    Deprecated since 2.1 and removed in 3.0: use :func:`syevx` for part of the spectrum, or
+    :func:`syev` for all of it.
+    """
+    warnings.warn(
+        "batchlas.lanczos is deprecated and will be removed in 3.0; use syevx for part of the "
+        "spectrum, or syev for all of it",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     if _is_complex_dtype_name(_input_dtype_name(a)):
         raise NotImplementedError("lanczos only supports float32 and float64")
     normalized = _normalize_options(options)

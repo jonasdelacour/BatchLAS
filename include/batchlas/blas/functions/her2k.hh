@@ -5,6 +5,7 @@
 #include <batchlas/util/sycl-device-queue.hh>
 #include <batchlas/blas/matrix.hh>
 #include <batchlas/blas/enums.hh>
+#include <batchlas/blas/functions/syr2k.hh>
 #include <batchlas/blas/queue-dispatch.hh>
 
 namespace batchlas {
@@ -85,6 +86,34 @@ BATCHLAS_API Event her2k(Queue& ctx,
                          float_t<T> beta,
                          Uplo uplo,
                          Transpose transA);
+
+/// @brief her2k() for real `T`, where it is syr2k(): `ConjTrans` means `Trans`.
+/// @tparam Ba  backend the call is compiled for; must match `ctx`'s device
+/// @tparam T   `float` or `double`
+/// @param[in]     ctx     queue the work is enqueued on
+/// @param[in]     A       batch of \f$n \times k\f$ (`NoTrans`) or \f$k \times n\f$ matrices; not modified
+/// @param[in]     B       same shape as `A`; not modified
+/// @param[in,out] C       batch of symmetric \f$n \times n\f$ matrices; only the `uplo` triangle is
+///                        read (scaled by \f$\beta\f$) and written
+/// @param[in]     alpha   scale \f$\alpha\f$ of the product pair
+/// @param[in]     beta    scale \f$\beta\f$ of the input `C`
+/// @param[in]     uplo    which triangle of `C` is read and written
+/// @param[in]     transA  `NoTrans`, or `ConjTrans` / `Trans` for \f$A^T B + B^T A\f$
+/// @return event of the last enqueued kernel; `C` is valid once it completes
+/// @note Selected, traced and pinned as `syr2k`: `BATCHLAS_HER2K_ROUTE` does not apply.
+/// @ingroup api_blas3
+template <Backend Ba, RealScalar T>
+inline Event her2k(Queue& ctx,
+                   const MatrixView<T, MatrixFormat::Dense>& A,
+                   const MatrixView<T, MatrixFormat::Dense>& B,
+                   const MatrixView<T, MatrixFormat::Dense>& C,
+                   T alpha,
+                   T beta,
+                   Uplo uplo,
+                   Transpose transA) {
+    return syr2k<Ba, T>(ctx, A, B, C, alpha, beta, uplo,
+                        transA == Transpose::ConjTrans ? Transpose::Trans : transA);
+}
 
 }  // namespace batchlas
 

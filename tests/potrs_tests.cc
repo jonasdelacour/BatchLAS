@@ -431,8 +431,8 @@ TYPED_TEST(PotrsTest, SaturatingBatchOfIdenticalItemsIsBitIdentical) {
             }
 }
 
-// An empty batch is a no-op under any pin (it never reaches selection); an empty problem and a non-square
-// A are refused before selection.
+// An empty batch and an empty problem are no-ops under any pin (they never reach selection); a
+// non-square A and a heterogeneous batch are refused before selection.
 TYPED_TEST(PotrsTest, DegenerateCallsAreRefusedOrNoOps) {
     using T = typename TestFixture::T;
     auto p = this->sys(12, 2, 3, Uplo::Lower, 3u);
@@ -441,9 +441,15 @@ TYPED_TEST(PotrsTest, DegenerateCallsAreRefusedOrNoOps) {
     {
         const Pin pin("potrs", std::string_view("no_such_family"));
         EXPECT_NO_THROW(([&] { (void)potrs<TestFixture::BK, T>(this->q(), empty_a, empty_b, Uplo::Lower).wait(); }()));
+        MV<T> zero_rhs(p.b.data_ptr(), 12, 0, p.b.ld(), p.b.stride(), 3, nullptr);
+        EXPECT_NO_THROW(([&] { (void)potrs<TestFixture::BK, T>(this->q(), p.a, zero_rhs, Uplo::Lower).wait(); }()));
+        MV<T> zero_a(p.a.data_ptr(), 0, 0, 1, 1, 3, nullptr), zero_b(p.b.data_ptr(), 0, 2, 1, 2, 3, nullptr);
+        EXPECT_NO_THROW(([&] { (void)potrs<TestFixture::BK, T>(this->q(), zero_a, zero_b, Uplo::Lower).wait(); }()));
     }
-    MV<T> zero_rhs(p.b.data_ptr(), 12, 0, p.b.ld(), p.b.stride(), 3, nullptr);
-    EXPECT_THROW(([&] { (void)potrs<TestFixture::BK, T>(this->q(), p.a, zero_rhs, Uplo::Lower); }()), batchlas::internal_error);
+    UnifiedVector<int> act(3);
+    for (int b = 0; b < 3; ++b) act[b] = 12 - b;
+    const auto het = MV<T>(p.a).with_active_dims(act.to_span(), act.to_span());
+    EXPECT_THROW(([&] { (void)potrs<TestFixture::BK, T>(this->q(), het, p.b, Uplo::Lower); }()), batchlas::invalid_argument);
     MV<T> nonsquare(p.a.data_ptr(), 12, 11, p.a.ld(), p.a.stride(), 3, nullptr);
     EXPECT_THROW(([&] { (void)potrs<TestFixture::BK, T>(this->q(), nonsquare, p.b, Uplo::Lower); }()), batchlas::invalid_argument);
 }

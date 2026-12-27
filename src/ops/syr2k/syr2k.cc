@@ -103,8 +103,8 @@ Event syr2k(Queue& ctx, const MatrixView<T, MatrixFormat::Dense>& A, const Matri
     backend::shape::validate_rank_2k<batchlas::invalid_argument>("syr2k", A, B, C, transA, /*hermitian=*/false);
     if (ComplexScalar<T> && transA == Transpose::ConjTrans)
         throw batchlas::invalid_argument("syr2k: ConjTrans with a complex T is her2k's, not a symmetric update");
-    // An empty batch launches nothing under any pin, as syrk's does (the cuBLAS loop faults on one).
-    if (C.batch_size() == 0) return ctx.create_event_after_external_work();
+    // An empty batch or C launches nothing under any pin, as syrk's does (the cuBLAS loop faults on one).
+    if (C.batch_size() == 0 || C.rows() == 0) return ctx.create_event_after_external_work();
     // The coverage row's key: m = n = C's order, k = op(A)'s inner extent.
     const coverage::Shape shape{.m = C.rows(), .n = C.rows(), .k = ops::syr2k::inner<T>(A, transA),
                                 .batch = C.batch_size(), .transA = transA, .uplo = uplo};

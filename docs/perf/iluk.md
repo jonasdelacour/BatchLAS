@@ -9,9 +9,9 @@ or `BATCHLAS_ILUK_ROUTE` (see [flat kernel selection](../design/flat-kernel-sele
 
 ## iluk: the host-versus-device crossover
 
-`iluk_prefer_device(batch_size)` returns `batch_size >= 32`. `BATCHLAS_ILUK_DEVICE` reads only the
-first character (`0` host, `1` device; anything else falls through); `iluk_tests` uses it to compare
-the paths. The device path pays one launch per dependency level; the host path scales with the batch.
+`iluk_prefer_device(batch_size)` returns `batch_size >= 32`. `BATCHLAS_ILUK_DEVICE` pins one
+path (an off word for the host, an on word for the device; anything else falls through); `iluk_tests`
+uses it to compare the paths. The device path pays one launch per dependency level; the host path scales with the batch.
 On a 2D Laplacian they cross near 32 items. Re-measure before moving the threshold.
 
 ## iluk: host numeric-phase cost findings

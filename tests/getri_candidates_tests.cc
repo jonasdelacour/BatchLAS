@@ -386,8 +386,8 @@ TYPED_TEST(GetriCandidates, CanRunEqualsLaunch) {
             EXPECT_EQ(accepted, this->expect_runs(c, s.n, s.n, s.batch)) << name(c, s);
         }
     }
-    // The degenerate and non-square shapes: Blocked's driver throws, so the pin must refuse (an
-    // empty batch returns before selection, so no pin sees it).
+    // The degenerate and non-square shapes: Blocked's driver throws, so the pin must refuse; an
+    // empty batch or matrix returns before selection, so every pin takes it.
     for (const auto& [r, cc, batch] : {std::tuple{0, 0, 2}, std::tuple{8, 6, 2}}) {
         UnifiedVector<T> a(std::max(1, r * cc * std::max(batch, 1)) + 64, T(1)), cm(a.size(), T(0));
         const MVof<T> A(a.data(), r, cc, std::max(r, 1), std::max(r * cc, 1), batch);
@@ -406,7 +406,7 @@ TYPED_TEST(GetriCandidates, CanRunEqualsLaunch) {
             launched = false;
         }
         EXPECT_FALSE(launched) << r << "x" << cc << " batch " << batch;
-        EXPECT_EQ(this->pin_accepted(C{gi::Blocked{}}, A), launched) << r << "x" << cc << " batch " << batch;
+        EXPECT_EQ(this->pin_accepted(C{gi::Blocked{}}, A), r == 0) << r << "x" << cc << " batch " << batch;
     }
 }
 
@@ -471,13 +471,12 @@ TYPED_TEST(GetriCandidates, UnknownPinsThrow) {
         << "a typo in the environment must be reported, not silently Auto";
 }
 
-// The named can_run-false cases, the ones inherited from trsm included: order 0 and a non-square
-// A, each with its message (batch 0 returns before selection); batch 1 and 2, n = 32 at a
-// saturating batch and a huge order are NOT gates.
+// The named can_run-false case, a non-square A, with its message (order 0 and batch 0 return
+// before selection); batch 1 and 2, n = 32 at a saturating batch and a huge order are NOT gates.
 TYPED_TEST(GetriCandidates, CanRunFalsePinsThrow) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
-    for (const auto& [r, c, batch] : {std::tuple{0, 0, 4}, std::tuple{64, 1024, 4}}) {
+    for (const auto& [r, c, batch] : {std::tuple{64, 1024, 4}}) {
         const Pin pin("getri", C{gi::Blocked{}});
         try {
             (void)getri_buffer_size<B, T>(*this->ctx, meta_view<T>(r, c, batch));

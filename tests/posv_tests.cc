@@ -473,7 +473,7 @@ TYPED_TEST(PosvTest, LinalgSolveSpdLeavesItsInputsAlone) {
         EXPECT_VERIFY(T, verify::Check::solve, n, solve_residual(*this->ctx, p, item, Uplo::Lower));
 }
 
-// A heterogeneous batch and an empty n or nrhs are caller errors: invalid_argument, the message
+// A heterogeneous batch is a caller error: invalid_argument, the message
 // opening with the op name, on every backend (the candidate suite runs only on a GPU).
 TYPED_TEST(PosvTest, UnservableShapesAreInvalidArgument) {
     using T = typename TestFixture::T;
@@ -482,12 +482,9 @@ TYPED_TEST(PosvTest, UnservableShapesAreInvalidArgument) {
     Matrix<T, MatrixFormat::Dense> A(n, n, batch), Bm(n, nrhs, batch);
     UnifiedVector<int> act(batch), cols(batch);
     for (int b = 0; b < batch; ++b) act[b] = n - b, cols[b] = nrhs - (b % 2);
-    Matrix<T, MatrixFormat::Dense> A0(0, 0, 1), B0(0, 1, 1), A4(4, 4, 1), B4(4, 0, 1);
     struct Case { const char* what; MatrixView<T, MatrixFormat::Dense> a, b; };
     const Case cases[] = {{"A heterogeneous", A.with_active_dims(act.to_span(), act.to_span()), Bm.view()},
-                          {"B heterogeneous", A.view(), Bm.with_active_dims(act.to_span(), cols.to_span())},
-                          {"n = 0", A0.view(), B0.view()},
-                          {"nrhs = 0", A4.view(), B4.view()}};
+                          {"B heterogeneous", A.view(), Bm.with_active_dims(act.to_span(), cols.to_span())}};
     UnifiedVector<std::byte> ws(1 << 16);
     UnifiedVector<int32_t> info(batch);
     for (const auto& k : cases) {

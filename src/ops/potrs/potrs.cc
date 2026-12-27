@@ -41,17 +41,13 @@ bool can_run(const PotrsChoice& c, const select::Device& d, const MV<Scalar>& A,
     }, c);
 }
 
-// n or nrhs below 1 (batch 0 returned earlier, a no-op) or a heterogeneous batch has no kernel, so
-// both throw before selection: neither Auto nor a pin can take them.
+// A heterogeneous batch has no kernel, so it throws before selection: neither Auto nor a pin can take it.
 template <class Scalar>
 void throw_if_unservable(const MV<Scalar>& A, const MV<Scalar>& B) {
     // The kernels have no per-item extents: a heterogeneous batch would be solved at the storage order.
     if (A.is_heterogeneous() || B.is_heterogeneous())
-        throw batchlas::internal_error("potrs: a heterogeneous batch (per-item active dims on " +
-                                       std::string(A.is_heterogeneous() ? "A" : "B") + "), which no potrs kernel serves.");
-    if (A.rows() < 1 || B.cols() < 1)
-        throw batchlas::internal_error("potrs: n = " + std::to_string(A.rows()) + ", nrhs = " +
-                                       std::to_string(B.cols()) + " is an empty problem, which no potrs kernel serves.");
+        throw batchlas::invalid_argument("potrs: a heterogeneous batch (per-item active dims on " +
+                                         std::string(A.is_heterogeneous() ? "A" : "B") + "), which no potrs kernel serves.");
 }
 
 }  // namespace ops::potrs
@@ -62,7 +58,7 @@ Event potrs(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const 
             Uplo uplo) {
     potrs_validate_params<Scalar>(A, B, uplo);
     (void)detail::call_mask("potrs", A, B);
-    if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    if (A.batch_size() == 0 || A.rows() == 0 || B.cols() == 0) return ctx.create_event_after_external_work();
     ops::potrs::throw_if_unservable<Scalar>(A, B);
     // The coverage row's key: m = k = order, n = nrhs, and uplo (the field separating rows).
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};

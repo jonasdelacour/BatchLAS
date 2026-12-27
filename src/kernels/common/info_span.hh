@@ -41,6 +41,12 @@ inline void info_clear(Queue& ctx, Span<int32_t> info, int64_t batch, Span<const
     });
 }
 
+// The whole call for n = 0: nothing to compute, every item reports success.
+inline Event empty_problem(Queue& ctx, Span<int32_t> info, int64_t batch, Span<const std::uint8_t> mask) {
+    info_clear(ctx, info, batch, mask);
+    return ctx.create_event_after_external_work();
+}
+
 // fetch_max, not a store: several producers share an item and the answer is "did ANY fail".
 inline void info_report(int32_t* info, int64_t item, int32_t status) {
     if (!info || status <= 0) return;

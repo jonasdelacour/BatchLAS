@@ -11,6 +11,7 @@
 #include <string>
 
 #include <batchlas/blas/enums.hh>
+#include <batchlas/blas/functions/syfn.hh>
 #include <batchlas/blas/matrix.hh>
 #include <batchlas/blas/queue-dispatch.hh>
 #include <batchlas/util/sycl-device-queue.hh>
@@ -34,8 +35,11 @@
  * it at compile time. `T` is always deduced from the matrix arguments, never from
  * the option struct. Matrix arguments may be `Matrix` or `MatrixView`.
  *
- * The LAPACK-style calls (`potrf`, `getrf`, `getrs`, `getri`, `geqrf`, `orgqr`,
- * `syev`, `ormqr`, `gesvd`) come with and without a `Span<std::byte> ws` argument.
+ * The solve calls (`gesv`, `posv`, `potrs`, `potri`, `sytrf`, `sytrs`, `sysv`), `sygst`,
+ * `sygvd`, `syfn` and `spmm` lease their scratch from the Queue's arena; to pass your own,
+ * use the positional call. The other LAPACK-style calls (`potrf`, `getrf`, `getrs`,
+ * `getri`, `geqrf`, `orgqr`, `syev`, `ormqr`, `gesvd`) come with and without a
+ * `Span<std::byte> ws` argument.
  * Without it, scratch is leased from the Queue's arena, sized by the matching
  * `*_buffer_size`; on an out-of-order queue releasing the lease drains the queue,
  * so pass your own span there to stay asynchronous. Every option overload, both
@@ -319,7 +323,7 @@ concept DenseMatrixLike = requires { typename dense_scalar<std::remove_cvref_t<M
 /// @return        event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           detail::DenseMatrixLike MC, typename Scalar = detail::dense_scalar_t<MA>>
-inline Event gemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const GemmOptions<Scalar>& opts) {
+inline Event gemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const GemmOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return gemm<Back, Scalar>(ctx, V(A), V(B), V(C), opts.alpha, opts.beta, opts.transA, opts.transB,
                               opts.precision);
@@ -339,7 +343,7 @@ inline Event gemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const GemmO
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-inline Event gemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const GemmOptions<Scalar>& opts) {
+inline Event gemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const GemmOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "gemm", A, B, C);
     return with_backend_for<Scalar>(ctx, "gemm",
                                     [&](auto Back) { return gemm<Back.value>(ctx, A, B, C, opts); });
@@ -356,7 +360,7 @@ inline Event gemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const GemmO
 /// @return        event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event gemv(Queue& ctx, const MA& A, const VectorView<Scalar>& x, const VectorView<Scalar>& y,
-                  const GemvOptions<Scalar>& opts) {
+                  const GemvOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return gemv<Back, Scalar>(ctx, V(A), x, y, opts.alpha, opts.beta, opts.transA);
 }
@@ -371,7 +375,7 @@ inline Event gemv(Queue& ctx, const MA& A, const VectorView<Scalar>& x, const Ve
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event gemv(Queue& ctx, const MA& A, const VectorView<Scalar>& x, const VectorView<Scalar>& y,
-                  const GemvOptions<Scalar>& opts) {
+                  const GemvOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "gemv", A, x, y);
     return with_backend_for<Scalar>(ctx, "gemv",
                                     [&](auto Back) { return gemv<Back.value>(ctx, A, x, y, opts); });
@@ -388,7 +392,7 @@ inline Event gemv(Queue& ctx, const MA& A, const VectorView<Scalar>& x, const Ve
 /// @return        event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           detail::DenseMatrixLike MC, typename Scalar = detail::dense_scalar_t<MA>>
-inline Event symm(Queue& ctx, const MA& A, const MB& B, const MC& C, const SymmOptions<Scalar>& opts) {
+inline Event symm(Queue& ctx, const MA& A, const MB& B, const MC& C, const SymmOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return symm<Back, Scalar>(ctx, V(A), V(B), V(C), opts.alpha, opts.beta, opts.side, opts.uplo);
 }
@@ -404,7 +408,7 @@ inline Event symm(Queue& ctx, const MA& A, const MB& B, const MC& C, const SymmO
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-inline Event symm(Queue& ctx, const MA& A, const MB& B, const MC& C, const SymmOptions<Scalar>& opts) {
+inline Event symm(Queue& ctx, const MA& A, const MB& B, const MC& C, const SymmOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "symm", A, B, C);
     return with_backend_for<Scalar>(ctx, "symm",
                                     [&](auto Back) { return symm<Back.value>(ctx, A, B, C, opts); });
@@ -421,8 +425,7 @@ inline Event symm(Queue& ctx, const MA& A, const MB& B, const MC& C, const SymmO
 /// @return        event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           detail::DenseMatrixLike MC, typename Scalar = detail::dense_scalar_t<MA>>
-    requires ComplexScalar<Scalar>
-inline Event hemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const HemmOptions<Scalar>& opts) {
+inline Event hemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const HemmOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return hemm<Back, Scalar>(ctx, V(A), V(B), V(C), opts.alpha, opts.beta, opts.side, opts.uplo);
 }
@@ -437,12 +440,11 @@ inline Event hemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const HemmO
 /// @param[in,out] C     \f$m \times n\f$ per item; input scaled by \f$\beta\f$, overwritten
 /// @param[in]     opts  alpha, beta, side, uplo
 /// @return        event of the last enqueued kernel
-/// @note  Complex `Scalar` only.
+/// @note  For real `Scalar` this is the symmetric op (symm, syrk or syr2k).
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-    requires ComplexScalar<Scalar>
-inline Event hemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const HemmOptions<Scalar>& opts) {
+inline Event hemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const HemmOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "hemm", A, B, C);
     return with_backend_for<Scalar>(ctx, "hemm",
                                     [&](auto Back) { return hemm<Back.value>(ctx, A, B, C, opts); });
@@ -458,8 +460,7 @@ inline Event hemm(Queue& ctx, const MA& A, const MB& B, const MC& C, const HemmO
 /// @return        event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-    requires ComplexScalar<Scalar>
-inline Event herk(Queue& ctx, const MA& A, const MC& C, const HerkOptions<Scalar>& opts) {
+inline Event herk(Queue& ctx, const MA& A, const MC& C, const HerkOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return herk<Back, Scalar>(ctx, V(A), V(C), opts.alpha, opts.beta, opts.uplo, opts.trans);
 }
@@ -471,12 +472,11 @@ inline Event herk(Queue& ctx, const MA& A, const MC& C, const HerkOptions<Scalar
 ///                      left exactly as it was (mirror it with `hermitize` if needed)
 /// @param[in]     opts  real alpha and beta, uplo, trans
 /// @return        event of the last enqueued kernel
-/// @note  Complex `Scalar` only.
+/// @note  For real `Scalar` this is the symmetric op (symm, syrk or syr2k).
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-    requires ComplexScalar<Scalar>
-inline Event herk(Queue& ctx, const MA& A, const MC& C, const HerkOptions<Scalar>& opts) {
+inline Event herk(Queue& ctx, const MA& A, const MC& C, const HerkOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "herk", A, C);
     return with_backend_for<Scalar>(ctx, "herk",
                                     [&](auto Back) { return herk<Back.value>(ctx, A, C, opts); });
@@ -492,9 +492,8 @@ inline Event herk(Queue& ctx, const MA& A, const MC& C, const HerkOptions<Scalar
 /// @return        event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           detail::DenseMatrixLike MC, typename Scalar = detail::dense_scalar_t<MA>>
-    requires ComplexScalar<Scalar>
 inline Event her2k(Queue& ctx, const MA& A, const MB& B, const MC& C,
-                   const Her2kOptions<Scalar>& opts) {
+                   const Her2kOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return her2k<Back, Scalar>(ctx, V(A), V(B), V(C), opts.alpha, opts.beta, opts.uplo, opts.trans);
 }
@@ -505,13 +504,12 @@ inline Event her2k(Queue& ctx, const MA& A, const MB& B, const MC& C,
 /// @param[in,out] C     \f$n \times n\f$ per item; only the `uplo` triangle is written, real diagonal
 /// @param[in]     opts  complex alpha, real beta, uplo, trans
 /// @return        event of the last enqueued kernel
-/// @note  Complex `Scalar` only.
+/// @note  For real `Scalar` this is the symmetric op (symm, syrk or syr2k).
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-    requires ComplexScalar<Scalar>
 inline Event her2k(Queue& ctx, const MA& A, const MB& B, const MC& C,
-                   const Her2kOptions<Scalar>& opts) {
+                   const Her2kOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "her2k", A, B, C);
     return with_backend_for<Scalar>(ctx, "her2k",
                                     [&](auto Back) { return her2k<Back.value>(ctx, A, B, C, opts); });
@@ -527,7 +525,7 @@ inline Event her2k(Queue& ctx, const MA& A, const MB& B, const MC& C,
 /// @return        event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-inline Event syrk(Queue& ctx, const MA& A, const MC& C, const SyrkOptions<Scalar>& opts) {
+inline Event syrk(Queue& ctx, const MA& A, const MC& C, const SyrkOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return syrk<Back, Scalar>(ctx, V(A), V(C), opts.alpha, opts.beta, opts.uplo, opts.trans);
 }
@@ -543,7 +541,7 @@ inline Event syrk(Queue& ctx, const MA& A, const MC& C, const SyrkOptions<Scalar
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-inline Event syrk(Queue& ctx, const MA& A, const MC& C, const SyrkOptions<Scalar>& opts) {
+inline Event syrk(Queue& ctx, const MA& A, const MC& C, const SyrkOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "syrk", A, C);
     return with_backend_for<Scalar>(ctx, "syrk",
                                     [&](auto Back) { return syrk<Back.value>(ctx, A, C, opts); });
@@ -560,7 +558,7 @@ inline Event syrk(Queue& ctx, const MA& A, const MC& C, const SyrkOptions<Scalar
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           detail::DenseMatrixLike MC, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event syr2k(Queue& ctx, const MA& A, const MB& B, const MC& C,
-                   const Syr2kOptions<Scalar>& opts) {
+                   const Syr2kOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return syr2k<Back, Scalar>(ctx, V(A), V(B), V(C), opts.alpha, opts.beta, opts.uplo, opts.trans);
 }
@@ -576,7 +574,7 @@ inline Event syr2k(Queue& ctx, const MA& A, const MB& B, const MC& C,
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
 inline Event syr2k(Queue& ctx, const MA& A, const MB& B, const MC& C,
-                   const Syr2kOptions<Scalar>& opts) {
+                   const Syr2kOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "syr2k", A, B, C);
     return with_backend_for<Scalar>(ctx, "syr2k",
                                     [&](auto Back) { return syr2k<Back.value>(ctx, A, B, C, opts); });
@@ -593,7 +591,7 @@ inline Event syr2k(Queue& ctx, const MA& A, const MB& B, const MC& C,
 /// @return     event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           detail::DenseMatrixLike MC, typename Scalar = detail::dense_scalar_t<MA>>
-inline Event trmm(Queue& ctx, const MA& A, const MB& B, const MC& C, const TrmmOptions<Scalar>& opts) {
+inline Event trmm(Queue& ctx, const MA& A, const MB& B, const MC& C, const TrmmOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return trmm<Back, Scalar>(ctx, V(A), V(B), V(C), opts.alpha, opts.side, opts.uplo, opts.trans,
                               opts.diag);
@@ -611,7 +609,7 @@ inline Event trmm(Queue& ctx, const MA& A, const MB& B, const MC& C, const TrmmO
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
-inline Event trmm(Queue& ctx, const MA& A, const MB& B, const MC& C, const TrmmOptions<Scalar>& opts) {
+inline Event trmm(Queue& ctx, const MA& A, const MB& B, const MC& C, const TrmmOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "trmm", A, B, C);
     return with_backend_for<Scalar>(ctx, "trmm",
                                     [&](auto Back) { return trmm<Back.value>(ctx, A, B, C, opts); });
@@ -627,7 +625,7 @@ inline Event trmm(Queue& ctx, const MA& A, const MB& B, const MC& C, const TrmmO
 /// @return        event of the last enqueued kernel
 template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           typename Scalar = detail::dense_scalar_t<MA>>
-inline Event trsm(Queue& ctx, const MA& A, const MB& B, const TrsmOptions<Scalar>& opts) {
+inline Event trsm(Queue& ctx, const MA& A, const MB& B, const TrsmOptions<Scalar>& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     return trsm<Back, Scalar>(ctx, V(A), V(B), opts.alpha, opts.side, opts.uplo, opts.trans, opts.diag);
 }
@@ -641,7 +639,7 @@ inline Event trsm(Queue& ctx, const MA& A, const MB& B, const TrsmOptions<Scalar
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           typename Scalar = detail::dense_scalar_t<MA>>
-inline Event trsm(Queue& ctx, const MA& A, const MB& B, const TrsmOptions<Scalar>& opts) {
+inline Event trsm(Queue& ctx, const MA& A, const MB& B, const TrsmOptions<Scalar>& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "trsm", A, B);
     return with_backend_for<Scalar>(ctx, "trsm",
                                     [&](auto Back) { return trsm<Back.value>(ctx, A, B, opts); });
@@ -700,7 +698,7 @@ inline Event potrf(Queue& ctx, const MA& A, const PotrfOptions& opts, Span<std::
 /// @return        event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if `A` is not square or `opts.info` is non-empty and short
 template <Backend B, detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
-inline Event potrf(Queue& ctx, const MA& A, const PotrfOptions& opts) {
+inline Event potrf(Queue& ctx, const MA& A, const PotrfOptions& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     detail::require_square("potrf", "A", A);
     detail::require_info_span("potrf", opts.info.size(), static_cast<size_t>(A.batch_size()));
@@ -855,7 +853,7 @@ inline Event getrs(Queue& ctx, const MA& A, const MB& B_, Span<int64_t> pivots,
 template <Backend B, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
           typename Scalar = detail::dense_scalar_t<MA>>
 inline Event getrs(Queue& ctx, const MA& A, const MB& B_, Span<int64_t> pivots,
-                   const GetrsOptions& opts) {
+                   const GetrsOptions& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     detail::require_square("getrs", "A", A);
     detail::require_same_rows("getrs", "A", A, "B", B_);
@@ -1078,7 +1076,7 @@ inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type
 /// @throws batchlas::invalid_argument as the Queue-deducing overload
 template <Backend B, detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type> W,
-                  const SyevOptions& opts) {
+                  const SyevOptions& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     detail::require_square("syev", "A", A);
     detail::require_span_at_least("syev", "W", W.size(),
@@ -1181,7 +1179,7 @@ inline Event ormqr(Queue& ctx, const MA& A, const MC& C, Span<Scalar> tau,
 template <Backend B, detail::DenseMatrixLike MA, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
 inline Event ormqr(Queue& ctx, const MA& A, const MC& C, Span<Scalar> tau,
-                   const OrmqrOptions& opts) {
+                   const OrmqrOptions& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     detail::require_same_batch("ormqr", "A", A, "C", C);
     detail::require_span_at_least("ormqr", "tau", tau.size(),
@@ -1296,7 +1294,7 @@ inline Event gesvd(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::typ
 template <Backend B, detail::DenseMatrixLike MA, detail::DenseMatrixLike MU,
           detail::DenseMatrixLike MV, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event gesvd(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type> singular_values,
-                   const MU& U, const MV& Vh, const GesvdOptions& opts) {
+                   const MU& U, const MV& Vh, const GesvdOptions& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     if (opts.hermitian_uplo) detail::require_square("gesvd", "A", A);
     detail::require_span_at_least("gesvd", "singular_values", singular_values.size(),
@@ -1371,6 +1369,508 @@ inline Event gesvd(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::typ
                                   static_cast<size_t>(std::min(A.rows(), A.cols())) * A.batch_size());
     return with_backend_for<Scalar>(
         ctx, "gesvd", [&](auto Back) { return gesvd<Back.value>(ctx, A, singular_values, U, Vh, opts); });
+}
+
+// ---- solves, symmetric-indefinite, generalized eigen, sparse -----------------
+// Arena spelling only: the positional call is the one that takes a workspace.
+
+/// @brief Options for gesv(): solve \f$AX = B\f$ by LU with partial pivoting.
+struct GesvOptions {
+    /// Per-item status, one int32 per batch item: 0, or \f$i > 0\f$ if
+    /// \f$U_{ii}\f$ is exactly zero (that item's X is not meaningful). Empty
+    /// (the default) reports nothing; otherwise device-accessible and at least `batch_size` long.
+    Span<int32_t> info = {};
+};
+
+/// @brief Options for posv(): solve \f$AX = B\f$ for Hermitian positive-definite A.
+struct PosvOptions {
+    Uplo uplo = Uplo::Lower;  ///< triangle of A that is read and receives the factor
+    /// Per-item status, one int32 per batch item: 0, or \f$i > 0\f$ if
+    /// the leading minor of order \f$i\f$ is not positive definite. Empty
+    /// (the default) reports nothing; otherwise device-accessible and at least `batch_size` long.
+    Span<int32_t> info = {};
+};
+
+/// @brief Options for potrs(): solve \f$AX = B\f$ with potrf's factor.
+struct PotrsOptions {
+    Uplo uplo = Uplo::Lower;  ///< triangle of A that holds the factor
+};
+
+/// @brief Options for potri(): \f$A^{-1}\f$ from potrf's factor.
+struct PotriOptions {
+    Uplo uplo = Uplo::Lower;  ///< triangle that holds the factor and receives the inverse
+    bool full = false;        ///< also fill the other triangle
+    /// Per-item status, one int32 per batch item: 0, or \f$i > 0\f$ if
+    /// the factor's diagonal entry \f$i\f$ is exactly zero. Empty
+    /// (the default) reports nothing; otherwise device-accessible and at least `batch_size` long.
+    Span<int32_t> info = {};
+};
+
+/// @brief Options for sytrf(): Bunch-Kaufman factorisation of a symmetric indefinite A.
+struct SytrfOptions {
+    Uplo uplo = Uplo::Lower;  ///< triangle of A that is read and receives the factor
+    /// Per-item status, one int32 per batch item: 0, or \f$i > 0\f$ if
+    /// \f$D_{ii}\f$ is exactly zero. Empty
+    /// (the default) reports nothing; otherwise device-accessible and at least `batch_size` long.
+    Span<int32_t> info = {};
+};
+
+/// @brief Options for sytrs(): solve \f$AX = B\f$ with sytrf's factor.
+struct SytrsOptions {
+    Uplo uplo = Uplo::Lower;  ///< triangle of A that holds the factor
+};
+
+/// @brief Options for sysv(): solve \f$AX = B\f$ for symmetric indefinite A.
+struct SysvOptions {
+    Uplo uplo = Uplo::Lower;  ///< triangle of A that is read and receives the factor
+    /// Per-item status, one int32 per batch item: 0, or \f$i > 0\f$ if
+    /// \f$D_{ii}\f$ is exactly zero (that item's B is left as it was). Empty
+    /// (the default) reports nothing; otherwise device-accessible and at least `batch_size` long.
+    Span<int32_t> info = {};
+};
+
+/// @brief Options for sygst(): reduce a generalized problem to a standard one.
+struct SygstOptions {
+    int itype = 1;            ///< problem type 1, 2 or 3, as the positional sygst()
+    Uplo uplo = Uplo::Lower;  ///< triangle of A and B that holds the data
+};
+
+/// @brief Options for sygvd(): generalized Hermitian-definite eigenproblem.
+struct SygvdOptions {
+    int itype = 1;                         ///< 1: \f$Ax = \lambda Bx\f$; 2: \f$ABx = \lambda x\f$; 3: \f$BAx = \lambda x\f$
+    JobType jobz = JobType::EigenVectors;  ///< eigenvectors too, or eigenvalues only
+    Uplo uplo = Uplo::Lower;               ///< triangle of A and B that holds the data
+    /// Per-item status, one int32 per batch item: 0; \f$1..n\f$ syev did
+    /// not converge; \f$n + i\f$ the leading minor of order \f$i\f$ of B is not positive definite. Empty
+    /// (the default) reports nothing; otherwise device-accessible and at least `batch_size` long.
+    Span<int32_t> info = {};
+};
+
+/// @brief Options for syfn(): a function of a symmetric/Hermitian matrix.
+struct SyfnOptions {
+    Uplo uplo = Uplo::Lower;  ///< triangle of A that is read
+    /// Per-item status, one int32 per batch item: as the positional
+    /// syfn()'s `info`, 0 on success. Empty
+    /// (the default) reports nothing; otherwise device-accessible and at least `batch_size` long.
+    Span<int32_t> info = {};
+};
+
+/// @brief Options for spmm(): \f$C := \alpha\,\mathrm{op}(A)\,\mathrm{op}(B) + \beta C\f$, A sparse.
+template <typename Scalar>
+struct SpmmOptions {
+    Scalar alpha = Scalar(1);               ///< scale of the product
+    Scalar beta = Scalar(0);                ///< scale of the incoming C
+    Transpose transA = Transpose::NoTrans;  ///< \f$\mathrm{op}(A)\f$
+    Transpose transB = Transpose::NoTrans;  ///< \f$\mathrm{op}(B)\f$
+};
+
+/// @brief gesv with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx     queue the kernels are enqueued on; supplies the arena
+/// @param[in,out] A       \f$n \times n\f$ per item; overwritten with getrf()'s factors
+/// @param[in,out] B       \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[out]    pivots  at least `n * batch_size` entries, in getrf()'s format
+/// @param[in]     opts    an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event gesv(Queue& ctx, const MA& A, const MB& B, Span<int64_t> pivots,
+                  const GesvOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    detail::require_span_at_least("gesv", "pivots", pivots.size(),
+                                  static_cast<size_t>(A.rows()) * A.batch_size());
+    detail::require_info_span("gesv", opts.info.size(), static_cast<size_t>(A.batch_size()));
+    auto lease = ctx.workspace(gesv_buffer_size<Back, Scalar>(ctx, V(A), V(B)));
+    return gesv<Back, Scalar>(ctx, V(A), V(B), pivots, lease.span(), opts.info);
+}
+
+/// @brief Batched solve \f$A_iX_i = B_i\f$ by LU with partial pivoting; workspace from the arena.
+/// @param[in]     ctx     queue; supplies the backend and the workspace arena
+/// @param[in,out] A       \f$n \times n\f$ per item; overwritten with getrf()'s factors
+/// @param[in,out] B       \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[out]    pivots  at least `n * batch_size` entries, in getrf()'s format
+/// @param[in]     opts    an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event gesv(Queue& ctx, const MA& A, const MB& B, Span<int64_t> pivots,
+                  const GesvOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "gesv", A, B, pivots, opts.info);
+    return with_backend_for<Scalar>(ctx, "gesv",
+                                    [&](auto Back) { return gesv<Back.value>(ctx, A, B, pivots, opts); });
+}
+
+/// @brief `gesv<Back>(ctx, A, B, pivots, {})`: the arena call with default options.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx     queue the kernels are enqueued on; supplies the arena
+/// @param[in,out] A       as gesv()
+/// @param[in,out] B       as gesv()
+/// @param[out]    pivots  as gesv()
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event gesv(Queue& ctx, const MA& A, const MB& B, Span<int64_t> pivots, detail::EmptyBraces) {
+    return gesv<Back>(ctx, A, B, pivots, GesvOptions{});
+}
+
+/// @brief posv with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx   queue the kernels are enqueued on; supplies the arena
+/// @param[in,out] A     \f$n \times n\f$ per item; the `uplo` triangle is overwritten with the Cholesky factor
+/// @param[in,out] B     \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[in]     opts  uplo (default Lower) and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event posv(Queue& ctx, const MA& A, const MB& B, const PosvOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    detail::require_info_span("posv", opts.info.size(), static_cast<size_t>(A.batch_size()));
+    auto lease = ctx.workspace(posv_buffer_size<Back, Scalar>(ctx, V(A), V(B), opts.uplo));
+    return posv<Back, Scalar>(ctx, V(A), V(B), opts.uplo, lease.span(), opts.info);
+}
+
+/// @brief Batched solve \f$A_iX_i = B_i\f$ for Hermitian positive-definite A; workspace from the arena.
+/// @param[in]     ctx   queue; supplies the backend and the workspace arena
+/// @param[in,out] A     \f$n \times n\f$ per item; the `uplo` triangle is overwritten with the Cholesky factor
+/// @param[in,out] B     \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[in]     opts  uplo (default Lower) and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event posv(Queue& ctx, const MA& A, const MB& B, const PosvOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "posv", A, B, opts.info);
+    return with_backend_for<Scalar>(ctx, "posv",
+                                    [&](auto Back) { return posv<Back.value>(ctx, A, B, opts); });
+}
+
+/// @brief potrs with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx   queue the kernels are enqueued on
+/// @param[in]     A     \f$n \times n\f$ per item, already factorised by potrf()
+/// @param[in,out] B     \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[in]     opts  uplo (default Lower)
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event potrs(Queue& ctx, const MA& A, const MB& B, const PotrsOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    return potrs<Back, Scalar>(ctx, V(A), V(B), opts.uplo);
+}
+
+/// @brief Batched solve \f$A_iX_i = B_i\f$ from potrf()'s factor; needs no workspace.
+/// @param[in]     ctx   queue; supplies the backend
+/// @param[in]     A     \f$n \times n\f$ per item, already factorised by potrf()
+/// @param[in,out] B     \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[in]     opts  uplo (default Lower)
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event potrs(Queue& ctx, const MA& A, const MB& B, const PotrsOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "potrs", A, B);
+    return with_backend_for<Scalar>(ctx, "potrs",
+                                    [&](auto Back) { return potrs<Back.value>(ctx, A, B, opts); });
+}
+
+/// @brief potri with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx   queue the kernels are enqueued on; supplies the arena
+/// @param[in,out] A     \f$n \times n\f$ Cholesky factor per item; overwritten with the inverse
+/// @param[in]     opts  uplo (default Lower), full, and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event potri(Queue& ctx, const MA& A, const PotriOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    detail::require_info_span("potri", opts.info.size(), static_cast<size_t>(A.batch_size()));
+    auto lease = ctx.workspace(potri_buffer_size<Back, Scalar>(ctx, V(A), opts.uplo));
+    return potri<Back, Scalar>(ctx, V(A), opts.uplo, opts.full, lease.span(), opts.info);
+}
+
+/// @brief Batched inverse from potrf()'s factor, in place; workspace from the arena.
+/// @param[in]     ctx   queue; supplies the backend and the workspace arena
+/// @param[in,out] A     \f$n \times n\f$ Cholesky factor per item; overwritten with the inverse
+/// @param[in]     opts  uplo (default Lower), full, and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event potri(Queue& ctx, const MA& A, const PotriOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "potri", A, opts.info);
+    return with_backend_for<Scalar>(ctx, "potri",
+                                    [&](auto Back) { return potri<Back.value>(ctx, A, opts); });
+}
+
+/// @brief sytrf with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx     queue the kernels are enqueued on; supplies the arena
+/// @param[in,out] A       \f$n \times n\f$ per item; the `uplo` triangle is overwritten with the factor
+/// @param[out]    pivots  at least `n * batch_size` entries, in the positional sytrf()'s format
+/// @param[in]     opts    uplo (default Lower) and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sytrf(Queue& ctx, const MA& A, Span<int64_t> pivots, const SytrfOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    detail::require_span_at_least("sytrf", "pivots", pivots.size(),
+                                  static_cast<size_t>(A.rows()) * A.batch_size());
+    detail::require_info_span("sytrf", opts.info.size(), static_cast<size_t>(A.batch_size()));
+    auto lease = ctx.workspace(sytrf_buffer_size<Back, Scalar>(ctx, V(A), opts.uplo));
+    return sytrf<Back, Scalar>(ctx, V(A), opts.uplo, pivots, lease.span(), opts.info);
+}
+
+/// @brief Batched Bunch-Kaufman factorisation of symmetric indefinite A; workspace from the arena.
+/// @param[in]     ctx     queue; supplies the backend and the workspace arena
+/// @param[in,out] A       \f$n \times n\f$ per item; the `uplo` triangle is overwritten with the factor
+/// @param[out]    pivots  at least `n * batch_size` entries, in the positional sytrf()'s format
+/// @param[in]     opts    uplo (default Lower) and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sytrf(Queue& ctx, const MA& A, Span<int64_t> pivots, const SytrfOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "sytrf", A, pivots, opts.info);
+    return with_backend_for<Scalar>(ctx, "sytrf",
+                                    [&](auto Back) { return sytrf<Back.value>(ctx, A, pivots, opts); });
+}
+
+/// @brief sytrs with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx     queue the kernels are enqueued on; supplies the arena
+/// @param[in]     A       \f$n \times n\f$ per item, already factorised by sytrf()
+/// @param[in,out] B       \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[in]     pivots  sytrf()'s pivots, at least `n * batch_size` entries
+/// @param[in]     opts    uplo (default Lower)
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sytrs(Queue& ctx, const MA& A, const MB& B, Span<int64_t> pivots,
+                   const SytrsOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    detail::require_span_at_least("sytrs", "pivots", pivots.size(),
+                                  static_cast<size_t>(A.rows()) * A.batch_size());
+    auto lease = ctx.workspace(sytrs_buffer_size<Back, Scalar>(ctx, V(A), V(B), opts.uplo));
+    return sytrs<Back, Scalar>(ctx, V(A), V(B), opts.uplo, pivots, lease.span());
+}
+
+/// @brief Batched solve \f$A_iX_i = B_i\f$ from sytrf()'s factor; workspace from the arena.
+/// @param[in]     ctx     queue; supplies the backend and the workspace arena
+/// @param[in]     A       \f$n \times n\f$ per item, already factorised by sytrf()
+/// @param[in,out] B       \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[in]     pivots  sytrf()'s pivots, at least `n * batch_size` entries
+/// @param[in]     opts    uplo (default Lower)
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sytrs(Queue& ctx, const MA& A, const MB& B, Span<int64_t> pivots,
+                   const SytrsOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "sytrs", A, B, pivots);
+    return with_backend_for<Scalar>(ctx, "sytrs",
+                                    [&](auto Back) { return sytrs<Back.value>(ctx, A, B, pivots, opts); });
+}
+
+/// @brief sysv with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx     queue the kernels are enqueued on; supplies the arena
+/// @param[in,out] A       \f$n \times n\f$ per item; the `uplo` triangle is overwritten with sytrf()'s factor
+/// @param[in,out] B       \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[out]    pivots  at least `n * batch_size` entries, in sytrf()'s format
+/// @param[in]     opts    uplo (default Lower) and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sysv(Queue& ctx, const MA& A, const MB& B, Span<int64_t> pivots,
+                  const SysvOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    detail::require_span_at_least("sysv", "pivots", pivots.size(),
+                                  static_cast<size_t>(A.rows()) * A.batch_size());
+    detail::require_info_span("sysv", opts.info.size(), static_cast<size_t>(A.batch_size()));
+    auto lease = ctx.workspace(sysv_buffer_size<Back, Scalar>(ctx, V(A), V(B), opts.uplo));
+    return sysv<Back, Scalar>(ctx, V(A), V(B), opts.uplo, pivots, lease.span(), opts.info);
+}
+
+/// @brief Batched solve \f$A_iX_i = B_i\f$ for symmetric indefinite A; workspace from the arena.
+/// @param[in]     ctx     queue; supplies the backend and the workspace arena
+/// @param[in,out] A       \f$n \times n\f$ per item; the `uplo` triangle is overwritten with sytrf()'s factor
+/// @param[in,out] B       \f$n \times n_{\mathrm{rhs}}\f$ per item; overwritten with \f$X\f$
+/// @param[out]    pivots  at least `n * batch_size` entries, in sytrf()'s format
+/// @param[in]     opts    uplo (default Lower) and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sysv(Queue& ctx, const MA& A, const MB& B, Span<int64_t> pivots,
+                  const SysvOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "sysv", A, B, pivots, opts.info);
+    return with_backend_for<Scalar>(ctx, "sysv",
+                                    [&](auto Back) { return sysv<Back.value>(ctx, A, B, pivots, opts); });
+}
+
+/// @brief sygst with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx   queue the kernels are enqueued on; supplies the arena
+/// @param[in,out] A     \f$n \times n\f$ per item; the `uplo` triangle is overwritten with the reduced matrix
+/// @param[in]     B     \f$n \times n\f$ per item, already factorised by potrf()
+/// @param[in]     opts  itype (default 1) and uplo (default Lower)
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sygst(Queue& ctx, const MA& A, const MB& B, const SygstOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    auto lease = ctx.workspace(sygst_buffer_size<Back, Scalar>(ctx, V(A), V(B), opts.itype, opts.uplo));
+    return sygst<Back, Scalar>(ctx, V(A), V(B), opts.itype, opts.uplo, lease.span());
+}
+
+/// @brief Batched reduction of a generalized eigenproblem to a standard one; workspace from the arena.
+/// @param[in]     ctx   queue; supplies the backend and the workspace arena
+/// @param[in,out] A     \f$n \times n\f$ per item; the `uplo` triangle is overwritten with the reduced matrix
+/// @param[in]     B     \f$n \times n\f$ per item, already factorised by potrf()
+/// @param[in]     opts  itype (default 1) and uplo (default Lower)
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sygst(Queue& ctx, const MA& A, const MB& B, const SygstOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "sygst", A, B);
+    return with_backend_for<Scalar>(ctx, "sygst",
+                                    [&](auto Back) { return sygst<Back.value>(ctx, A, B, opts); });
+}
+
+/// @brief sygvd with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx   queue the kernels are enqueued on; supplies the arena
+/// @param[in,out] A     \f$n \times n\f$ per item; overwritten with the eigenvectors, or destroyed without them
+/// @param[in,out] B     \f$n \times n\f$ positive definite per item; overwritten with its Cholesky factor
+/// @param[out]    W     real, at least `n * batch_size`; ascending per item
+/// @param[in]     opts  itype, jobz (eigenvectors by default), uplo and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sygvd(Queue& ctx, const MA& A, const MB& B, Span<typename base_type<Scalar>::type> W,
+                   const SygvdOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    detail::require_span_at_least("sygvd", "W", W.size(), static_cast<size_t>(A.rows()) * A.batch_size());
+    detail::require_info_span("sygvd", opts.info.size(), static_cast<size_t>(A.batch_size()));
+    auto lease = ctx.workspace(sygvd_buffer_size<Back, Scalar>(ctx, V(A), V(B), W, opts.itype, opts.jobz, opts.uplo));
+    return sygvd<Back, Scalar>(ctx, V(A), V(B), W, opts.itype, opts.jobz, opts.uplo, lease.span(), opts.info);
+}
+
+/// @brief Batched generalized eigenproblem, by default \f$A_ix = \lambda B_ix\f$; workspace from the arena.
+/// @param[in]     ctx   queue; supplies the backend and the workspace arena
+/// @param[in,out] A     \f$n \times n\f$ per item; overwritten with the eigenvectors, or destroyed without them
+/// @param[in,out] B     \f$n \times n\f$ positive definite per item; overwritten with its Cholesky factor
+/// @param[out]    W     real, at least `n * batch_size`; ascending per item
+/// @param[in]     opts  itype, jobz (eigenvectors by default), uplo and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MB,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event sygvd(Queue& ctx, const MA& A, const MB& B, Span<typename base_type<Scalar>::type> W,
+                   const SygvdOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "sygvd", A, B, W, opts.info);
+    return with_backend_for<Scalar>(ctx, "sygvd",
+                                    [&](auto Back) { return sygvd<Back.value>(ctx, A, B, W, opts); });
+}
+
+/// @brief syfn with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx   queue the kernels are enqueued on; supplies the arena
+/// @param[in]     A     \f$n \times n\f$ per item, as the positional syfn()
+/// @param[out]    F     \f$n \times n\f$ per item; receives \f$f(A)\f$
+/// @param[in]     fn    the function, e.g. `SyfnFunction<Real>::inv_sqrt()`
+/// @param[in]     opts  uplo (default Lower) and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA, detail::DenseMatrixLike MF,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event syfn(Queue& ctx, const MA& A, const MF& F, SyfnFunction<typename base_type<Scalar>::type> fn,
+                  const SyfnOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    detail::require_info_span("syfn", opts.info.size(), static_cast<size_t>(A.batch_size()));
+    auto lease = ctx.workspace(syfn_buffer_size<Back, Scalar>(ctx, V(A), V(F), fn, opts.uplo));
+    return syfn<Back, Scalar>(ctx, V(A), V(F), fn, opts.uplo, lease.span(), opts.info);
+}
+
+/// @brief Batched \f$F_i := f(A_i)\f$ for symmetric/Hermitian A; workspace from the arena.
+/// @param[in]     ctx   queue; supplies the backend and the workspace arena
+/// @param[in]     A     \f$n \times n\f$ per item, as the positional syfn()
+/// @param[out]    F     \f$n \times n\f$ per item; receives \f$f(A)\f$
+/// @param[in]     fn    the function, e.g. `SyfnFunction<Real>::inv_sqrt()`
+/// @param[in]     opts  uplo (default Lower) and an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MF,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event syfn(Queue& ctx, const MA& A, const MF& F, SyfnFunction<typename base_type<Scalar>::type> fn,
+                  const SyfnOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "syfn", A, F, opts.info);
+    return with_backend_for<Scalar>(ctx, "syfn",
+                                    [&](auto Back) { return syfn<Back.value>(ctx, A, F, fn, opts); });
+}
+
+/// @brief spmm with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx   queue the kernels are enqueued on; supplies the arena
+/// @param[in]     A     sparse (CSR); \f$\mathrm{op}(A)\f$ is \f$m \times k\f$ per item
+/// @param[in]     B     dense; \f$\mathrm{op}(B)\f$ is \f$k \times n\f$ per item
+/// @param[in,out] C     \f$m \times n\f$ per item; read when \f$\beta \ne 0\f$, overwritten
+/// @param[in]     opts  alpha, beta, transA, transB
+/// @return        event of the last enqueued kernel
+template <Backend Back, typename Scalar, MatrixFormat MFormat>
+inline Event spmm(Queue& ctx, const MatrixView<Scalar, MFormat>& A,
+                  const MatrixView<Scalar, MatrixFormat::Dense>& B,
+                  const MatrixView<Scalar, MatrixFormat::Dense>& C, const SpmmOptions<Scalar>& opts = {}) {
+    // The positional spmm checks no shapes, so this spelling does.
+    const bool ta = opts.transA != Transpose::NoTrans, tb = opts.transB != Transpose::NoTrans;
+    detail::require_same_batch("spmm", "A", A, "B", B);
+    detail::require_same_batch("spmm", "A", A, "C", C);
+    if ((ta ? A.rows() : A.cols()) != (tb ? B.cols() : B.rows()) || (ta ? A.cols() : A.rows()) != C.rows() ||
+        (tb ? B.rows() : B.cols()) != C.cols())
+        throw batchlas::invalid_argument("spmm: op(A) op(B) does not conform to C");
+    auto lease = ctx.workspace(
+        spmm_buffer_size<Back, Scalar>(ctx, A, B, C, opts.alpha, opts.beta, opts.transA, opts.transB));
+    return spmm<Back, Scalar>(ctx, A, B, C, opts.alpha, opts.beta, opts.transA, opts.transB, lease.span());
+}
+
+/// @brief Batched sparse times dense \f$C_i := \alpha\,\mathrm{op}(A_i)\,\mathrm{op}(B_i) + \beta C_i\f$; workspace from the arena.
+/// @param[in]     ctx   queue; supplies the backend and the workspace arena
+/// @param[in]     A     sparse (CSR); \f$\mathrm{op}(A)\f$ is \f$m \times k\f$ per item
+/// @param[in]     B     dense; \f$\mathrm{op}(B)\f$ is \f$k \times n\f$ per item
+/// @param[in,out] C     \f$m \times n\f$ per item; read when \f$\beta \ne 0\f$, overwritten
+/// @param[in]     opts  alpha, beta, transA, transB
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if the shapes do not conform, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <typename Scalar, MatrixFormat MFormat>
+inline Event spmm(Queue& ctx, const MatrixView<Scalar, MFormat>& A,
+                  const MatrixView<Scalar, MatrixFormat::Dense>& B,
+                  const MatrixView<Scalar, MatrixFormat::Dense>& C, const SpmmOptions<Scalar>& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "spmm", A, B, C);
+    return with_backend_for<Scalar>(ctx, "spmm",
+                                    [&](auto Back) { return spmm<Back.value>(ctx, A, B, C, opts); });
 }
 
 /// @}

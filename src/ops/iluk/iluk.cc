@@ -273,13 +273,7 @@ LevelSchedule build_level_schedule(const std::vector<int>& row_offsets,
 // Host or device numeric path; BATCHLAS_ILUK_DEVICE pins either (tests compare the two).
 // evidence: docs/perf/iluk.md#iluk-the-host-versus-device-crossover
 bool iluk_prefer_device(int batch_size) {
-    // First-character '0'/'1' only: "true"/"on"/"yes" all fall through to the
-    // shape default. Narrower than env_truthy, and left that way.
-    if (const char* v = batchlas::settings().selection.iluk_device.get()) {
-        if (v[0] == '0') return false;
-        if (v[0] == '1') return true;
-    }
-    return batch_size >= 32;
+    return env_flag(batchlas::settings().selection.iluk_device.get()).value_or(batch_size >= 32);
 }
 
 // Everything ILU(k) computes on the host, in a storage-agnostic form. The

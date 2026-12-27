@@ -78,8 +78,8 @@ template <Backend Back, typename Scalar>
 Event geqrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<Scalar> tau, Span<std::byte> workspace) {
     geqrf_validate_params<Scalar>(A);
     (void)detail::call_mask("geqrf", A);
-    // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
-    if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    // An empty batch or matrix is a no-op under any pin, as gemm's is: it never reaches selection.
+    if (A.batch_size() == 0 || A.rows() == 0 || A.cols() == 0) return ctx.create_event_after_external_work();
     // The coverage row's key: m, n and k = min(m, n).
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = std::min(A.rows(), A.cols()),
                                 .batch = A.batch_size()};
@@ -94,7 +94,7 @@ template <Backend Back, typename Scalar>
 size_t geqrf_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<Scalar> tau) {
     geqrf_validate_params<Scalar>(A);
     (void)detail::call_mask("geqrf_buffer_size", A);
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || A.rows() == 0 || A.cols() == 0) return 0;
     const auto c = select::pick<Back, Scalar>(
         ops::geqrf::spec, ctx, ops::geqrf::key_of<Scalar>(A), ops::geqrf::candidates<Scalar>(),
         [&](const auto& k, const auto& d) { return ops::geqrf::can_run<Back, Scalar>(k, d, A); });
@@ -105,7 +105,7 @@ template <Backend Back, typename Scalar>
 std::size_t geqrf_buffer_size_bound(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<Scalar> tau) {
     geqrf_validate_params<Scalar>(A);
     (void)detail::call_mask("geqrf_buffer_size", A);
-    if (A.batch_size() == 0) return 0;
+    if (A.batch_size() == 0 || A.rows() == 0 || A.cols() == 0) return 0;
     const select::Device& d = select::device_of<Back>(ctx, ops::geqrf::spec.vendor);
     std::size_t need = 0;
     for (const auto& c : ops::geqrf::candidates<Scalar>()) {

@@ -443,7 +443,6 @@ TYPED_TEST(PotrfCandidates, CanRunEqualsLaunch) {
     using R = typename TestFixture::R;
     std::vector<std::pair<int, int>> shapes;  // (n, batch)
     for (int n : this->straddle_orders()) shapes.push_back({n, 1});
-    shapes.push_back({0, 2});
     shapes.push_back({16, 5});
     int disagreements = 0;
     for (const C& c : pc::candidates<T>()) {
@@ -459,6 +458,8 @@ TYPED_TEST(PotrfCandidates, CanRunEqualsLaunch) {
                                     << pin << ", the driver " << (run ? "launches" : "refuses: " + why);
                 disagreements += pin != run;
             }
+            // n = 0 returns before selection, so every pin takes it.
+            EXPECT_TRUE(this->pin_accepted(c, make_prob<T>(0, 2, uplo, 61u).view(), uplo)) << this->name(c, uplo, 0);
             // A heterogeneous batch: the natives would silently factor the full order.
             const int n = 16;
             Matrix<T, MatrixFormat::Dense> A(n, n, 4);

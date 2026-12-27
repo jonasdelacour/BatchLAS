@@ -93,22 +93,20 @@ Event launch(Queue& q, const TrsmChoice& c, const MV<Scalar>& A, const MV<Scalar
 
 }  // namespace ops::trsm
 
-// trsm takes no workspace (no trsm_buffer_size), so R5 has nothing to size.
 template <Backend Back, typename Scalar>
 Event trsm(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const MatrixView<Scalar,
            MatrixFormat::Dense>& B,
            Scalar alpha, Side side, Uplo uplo, Transpose transA, Diag diag) {
     const auto mask = batchlas::detail::call_mask("trsm", A, B);
     trsm_validate_params(A, B, side, uplo, transA, diag);
-    // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
-    if (A.batch_size() == 0) return ctx.create_event_after_external_work();
+    // An empty batch or matrix is a no-op under any pin, as gemm's is: it never reaches selection.
+    if (A.batch_size() == 0 || B.rows() == 0 || B.cols() == 0) return ctx.create_event_after_external_work();
     // alpha == 0 is B := 0 reading neither A nor B (reference BLAS): one masked fill, no solve, since
     // the kernels form alpha * B. Where no native runs (natives_run_on) the mask is refused; a
     // heterogeneous batch has no route.
     if (alpha == Scalar(0) && !A.is_heterogeneous() && !B.is_heterogeneous()) {
         if (!mask.empty() && !select::natives_run_on(select::device_of<Back>(ctx, ops::trsm::spec.vendor)))
             batchlas::detail::refuse_batch_mask<Scalar>(Op::trsm, "trsm", Back, A, B);
-        if (B.rows() == 0 || B.cols() == 0) return ctx.create_event_after_external_work();
         return (mask.empty() ? B : B.with_batch_mask(mask)).fill_zeros(ctx);
     }
     // The coverage row's key: m, n are B's extents and k the triangular order, as before.

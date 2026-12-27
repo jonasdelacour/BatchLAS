@@ -17,7 +17,6 @@
 #include <src/ops/syev/sytrd/sytrd_sb2st_cta.hh>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -528,15 +527,10 @@ Event sytrd_sb2st(Queue& ctx,
     };
 
     auto parse_mode = []() -> Sb2stSubgroupMode {
-        const char* p = batchlas::settings().selection.sb2st_subgroup.get();
-        if (!p || !*p) return Sb2stSubgroupMode::Auto;
-        std::string v(p);
-        for (char& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        if (v == "1" || v == "true" || v == "on") return Sb2stSubgroupMode::ForceOn;
-        if (v == "0" || v == "false" || v == "off") return Sb2stSubgroupMode::ForceOff;
-        if (v == "auto") return Sb2stSubgroupMode::Auto;
-        // Unknown value: keep behavior unchanged.
-        return Sb2stSubgroupMode::Auto;
+        // "auto", like any other spelling that is neither on nor off, keeps the automatic choice.
+        const auto flag = env_flag(batchlas::settings().selection.sb2st_subgroup.get());
+        if (!flag) return Sb2stSubgroupMode::Auto;
+        return *flag ? Sb2stSubgroupMode::ForceOn : Sb2stSubgroupMode::ForceOff;
     };
 
     const Sb2stSubgroupMode mode = parse_mode();
