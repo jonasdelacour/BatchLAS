@@ -360,15 +360,15 @@ def reconcile(junit_results, gtest_results, gtest_binaries):
     for r in junit_results:
         if r.outcome == FAILED and r.ident in failing_binaries:
             continue  # already accounted for, case by case
-        # A route-pinned rerun (<exe>_native) writes its XML as <exe>.xml or <exe>_1.xml, so
+        # A rerun of a whole suite (<exe>_native, <exe>_race) writes its XML as <exe>.xml or <exe>_1.xml, so
         # its failing cases are already there under those names. A process death is not. Only
         # when every failing run left its own failing file: two concurrent runs can write one
         # <exe>.xml, and the surviving file then holds only the other run's cases.
-        if r.outcome == FAILED and r.ident.endswith("_native") and not _is_process_death(r.detail):
-            stem = r.ident[:-len("_native")]
+        if r.outcome == FAILED and r.ident.endswith(("_native", "_race")) and not _is_process_death(r.detail):
+            stem = r.ident.rsplit("_", 1)[0]
             files = set(b for b in gtest_binaries
                         if b == stem or (RERUN_SUFFIX.match(b) and RERUN_SUFFIX.match(b).group(1) == stem))
-            runs_failed = sum(1 for j in junit_results if j.outcome == FAILED and j.ident in (stem, r.ident))
+            runs_failed = sum(1 for j in junit_results if j.outcome == FAILED and j.ident in (stem, stem + "_native", stem + "_race"))
             if len(files & failing_binaries) >= runs_failed:
                 continue
         if r.outcome in (PASSED, SKIPPED, DISABLED) and r.ident in gtest_binaries:

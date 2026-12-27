@@ -5,6 +5,7 @@
 // U11^{-H} A12 (Left/Upper/ConjTrans) and A22 -= U12^H U12, touching only the upper triangle.
 // See docs/perf/potrf.md#the-blocked-driver and #the-blocked-upper-driver
 
+#include <src/select/race.hh>
 #include <src/ops/potrf/potrf_native.hh>
 #include <src/kernels/common/launch.hh>
 #include <src/ops/potrf/kernels/symmetric_product_fold.hh>
@@ -301,6 +302,7 @@ Event potrf_blocked_dispatch(Queue& ctx,
         128, std::max<int>(32, static_cast<int>(
                                    dev.get_property(DeviceProperty::MAX_WORK_GROUP_SIZE))));
 
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;
         Scalar* const a_ptr = A.data_ptr() + static_cast<std::ptrdiff_t>(b0) * stride;

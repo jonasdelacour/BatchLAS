@@ -592,6 +592,10 @@ function(batchlas_add_test_target test_name)
     # No test calls LAPACKE_* directly: references go through batchlas::verify (reference.hh), and
     # geqrf_tests and getrf_tests use it as an independent oracle (rationale below).
     target_link_libraries(${test_name} PRIVATE batchlas::verify)
+    get_target_property(_links ${test_name} LINK_LIBRARIES)
+    if("batchlas::batchlas" IN_LIST _links OR "batchlas" IN_LIST _links)
+        target_sources(${test_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/test_support/select_mode.cc")
+    endif()
     # geqrf_tests compares tau ELEMENTWISE against LAPACKE. NOT because the residual and
     # orthogonality probes are blind to tau -- that was the original rationale and it is
     # measured FALSE: v(j) = 1 is implicit in LAPACK's storage, so for a given stored
@@ -791,13 +795,27 @@ set(BATCHLAS_ROUTE_PINNED_TESTS
     # in every row (tuned_tables_tests TrmmTrsmRowsRankANativeFirstOnSm89AndAppleM5Max).
 )
 
-function(batchlas_add_route_pinned_test test_name env)
+# Reruns with every op racing, the default on a GPU queue; the plain entries choose by the tables
+# (tests/test_support/select_mode.cc). Pairs of a suite and the cases left out: they compare the bits
+# of two calls, or of items that parts of a batch may solve with different kernels while a race runs.
+set(BATCHLAS_RACE_TESTS
+    gemm_tests   "-"
+    trsm_tests   "-TrsmNativeCta.*"  # direct kernel calls, nothing to race
+    posv_tests   "-"
+    gesv_tests   "-"
+    sytrf_tests  "-*.SaturatingBatchIsBitIdenticalToItemZero"
+    syev_tests   "-*.EmptyInfoSpanChangesNeitherAnswerNorWorkspace"
+    sygvd_tests  "-*.FactoredEntryReusesTheFactorAndMatchesCompose"
+)
+
+# <test_name>_<suffix>: the suite again under `env`; further arguments go to the binary.
+function(batchlas_add_rerun test_name suffix label env)
     if(NOT TARGET ${test_name})
         return()
     endif()
-    set(_pinned "${test_name}_native")
+    set(_pinned "${test_name}_${suffix}")
     batchlas_gpu_test_command(_cmd ${test_name})
-    add_test(NAME ${_pinned} COMMAND ${_cmd})
+    add_test(NAME ${_pinned} COMMAND ${_cmd} ${ARGN})
     batchlas_test_needs_gpu(${_pinned})
     batchlas_test_component(_component ${test_name})
     string(REPLACE "|" ";" _env "${env}")
@@ -805,7 +823,7 @@ function(batchlas_add_route_pinned_test test_name env)
         list(APPEND _env "OPENBLAS_CORETYPE=${BATCHLAS_OPENBLAS_CORETYPE}")
     endif()
     set_tests_properties(${_pinned} PROPERTIES
-        LABELS "${_component};route-native"
+        LABELS "${_component};${label}"
         ENVIRONMENT "${_env}")
     # gtest picks the twin's XML name (<name>_1.xml) by looking for the first one's file, so under
     # a parallel ctest the two must not overlap or one overwrites the other's report.
@@ -823,7 +841,17 @@ foreach(_i RANGE ${_rp_last})
     math(EXPR _env_i "${_i} * 2 + 1")
     list(GET BATCHLAS_ROUTE_PINNED_TESTS ${_name_i} _rp_name)
     list(GET BATCHLAS_ROUTE_PINNED_TESTS ${_env_i} _rp_env)
-    batchlas_add_route_pinned_test(${_rp_name} "${_rp_env}")
+    batchlas_add_rerun(${_rp_name} native route-native "${_rp_env}")
+endforeach()
+
+set(_race_name "")
+foreach(_word IN LISTS BATCHLAS_RACE_TESTS)
+    if(_race_name)
+        batchlas_add_rerun(${_race_name} race race "BATCHLAS_SELECT=race|BATCHLAS_RACE_CACHE=off" "--gtest_filter=${_word}")
+        set(_race_name "")
+    else()
+        set(_race_name ${_word})
+    endif()
 endforeach()
 
 # An AdaptiveCpp Metal tree: ACPP_ADAPTIVITY_LEVEL=0 must make a GPU Queue throw (it would JIT

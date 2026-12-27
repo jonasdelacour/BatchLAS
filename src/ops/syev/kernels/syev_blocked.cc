@@ -436,6 +436,7 @@ Event syev_blocked(Queue& ctx,
     // one part-sized workspace on the in-order queue syev_blocked_part requires.
     const int chunk = syev_blocked_chunk<B, Scalar>(ctx, a_in, jobz, uplo, stedc_params);
     const bool info_requested = info.size() >= static_cast<std::size_t>(batch);
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;   // the last part takes the remainder
         (void)syev_blocked_part<B, Scalar>(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <batchlas/blas/extensions.hh>
+#include <src/select/race.hh>
 #include <src/ops/syev/uplo_mirror.hh>
 #include <src/ops/syev/kernels/chunk_budget.hh>
 #include <batchlas/blas/functions.hh>
@@ -530,6 +531,7 @@ Event syev_two_stage(Queue& ctx,
     BumpAllocator tail(ws.subspan(part_bytes));
     Scalar** ptrs = tail.allocate<Scalar*>(ctx, static_cast<std::size_t>(largest)).data();
     const bool info_requested = info.size() >= static_cast<std::size_t>(batch);
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;   // the last part takes the remainder
         const auto sub = a_in.batch_range(b0, cb);

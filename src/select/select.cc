@@ -7,6 +7,7 @@
 #include <batchlas/settings.hh>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -109,6 +110,7 @@ std::mutex& state_mutex() {
 
 struct TableState {
     std::optional<std::vector<std::pair<std::string, std::string>>> test_builtin;
+    std::atomic<bool> replaced{false};  // test_builtin is set; race::mode() asks on every call, unlocked
     int generation = 0;
     std::size_t parses = 0;  // parse_tables calls, for testing::parse_count
     std::map<std::string, std::vector<const Table*>> cache;  // op|dtype|dir|generation -> tables
@@ -561,6 +563,8 @@ namespace detail {
 
 bool trace_enabled() noexcept { return settings().diagnostics.select_trace; }
 
+bool tables_replaced() noexcept { return tables_state().replaced; }
+
 void note_decision(std::string_view op, std::string spelling, std::string detail, std::string tag) {
     Decision dec{std::string(op), std::move(spelling), std::move(detail), std::move(tag)};
     for (auto& d : t_decisions)
@@ -680,12 +684,14 @@ namespace testing {
 void set_builtin_tables(std::vector<std::pair<std::string, std::string>> files) {
     std::lock_guard<std::mutex> lock(state_mutex());
     tables_state().test_builtin = std::move(files);
+    tables_state().replaced = true;
     ++tables_state().generation;
 }
 
 void use_embedded_tables() {
     std::lock_guard<std::mutex> lock(state_mutex());
     tables_state().test_builtin.reset();
+    tables_state().replaced = false;
     ++tables_state().generation;
 }
 

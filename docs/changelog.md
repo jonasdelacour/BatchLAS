@@ -36,13 +36,16 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - The `linalg` layer accepts a batch mask, which it refused before. An inactive item is not computed
   and reads 0 in every result.
 - `env_flag` (`<batchlas/util/env.hh>`), the parser behind every on/off variable.
-- An off-by-default way to choose kernels without tuned tables, for every op that has them:
-  `BATCHLAS_SELECT=rules` uses a short built-in rule list, and `BATCHLAS_SELECT=race` also times the
-  likeliest kernels during a program's own calls and remembers the winner
-  (@ref design_rules_and_race).
+- Ways to choose kernels without tuned tables, for every op that has them: `BATCHLAS_SELECT=rules`
+  uses a short built-in rule list, and `race` also times the likeliest kernels during a program's own
+  calls and remembers the winner (@ref design_rules_and_race).
 
 ### Changed {#changelog-unreleased-changed}
 
+- **GPU queues choose kernels by racing them** (@ref design_rules_and_race) instead of by the tuned
+  tables. The first tens of calls of a new shape run different kernels, wait for the queue, and can
+  differ in the last bits. Winners are kept in `~/.cache/batchlas`. Set `BATCHLAS_SELECT=tables` for the
+  old choice, or `rules` for a choice that never varies. CPU queues are unchanged.
 - \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,
   `posv`, `potrs`, `potri` and `trsm` threw; `sytrf`, `sysv`, `sygvd` and `syfn` left `info` unwritten;
   on the CPU `potrf`, `getrf`, `syev` and `syevx` reported a negative `info`, because LAPACK refuses a

@@ -1,13 +1,14 @@
 # Rules and race: selection without tuned tables {#design_rules_and_race}
 
-> **Status:** off by default · every op with a tuned table. gemm, trsm and syev are timed on an RTX 4090 and an M5 Max; the other 26 ops on the M5 Max and the RTX 4090.
+> **Status:** `race` is the default on GPU queues · every op with a tuned table. gemm, trsm and syev are timed on an RTX 4090 and an M5 Max; the other 26 ops on the M5 Max and the RTX 4090.
 
 The tuned tables (@ref design_tuning_data) hold only on the device that produced them, and a new
 device needs a tuning run. This alternative uses a short rule list per op, compiled into the
 library, and lets the caller's device settle the close calls while the program runs.
 
-`BATCHLAS_SELECT` picks the mode: `tables` (default), `rules` or `race`. A pinned route and
-`can_run` behave the same in all three.
+`BATCHLAS_SELECT` picks the mode: `tables`, `rules` or `race`. Unset, a GPU queue takes `race` and a CPU
+queue `tables`, since no rule was fitted or timed on a CPU. Setting `BATCHLAS_TUNED_DIR` also means
+`tables`. A pinned route and `can_run` behave the same in all three.
 
 ## Rules and race: the rules {#rules-and-race-the-rules}
 
@@ -36,8 +37,9 @@ the cost is that some early calls run a slower kernel.
 - **One timed run is not enough** to drop an arm at 1.5x: on the M5 Max a call after 50 ms of idle
   takes 4x as long as one right after another call, and an arm with races inside is first timed many
   calls after the others.
-- **A timed call blocks** until its work is done. Once a shape is settled its calls are asynchronous
-  again.
+- **A timed call blocks** until its work is done, and first waits for the queue's earlier work. Once a
+  shape is settled its calls are asynchronous again. A program that queues a call behind work it
+  releases only afterwards (a host task waiting for a signal) would hang: use `rules` there.
 - **Nested ops.** syev calls trsm and gemm, which race too. A parent's time is discarded while a
   child inside it is still racing, so children settle first.
 - **Shape.** The batch size is part of the shape for every op, also where the tables ignore it, and so
@@ -63,9 +65,12 @@ After changing a kernel without changing the version, delete the file.
 
 Kernels round differently, so results can change in the last bits while a shape is racing, and
 between two machines whose races ended differently. Within one call, equal matrices can differ
-too (seen in syev, geqrf, getrf, getri, potrf, potrs and sytrs): a large batch is solved in chunks, and
-the gemm and trsm calls of each chunk may still be racing. 27 tests compare bits and fail for this with
-`race`.
+too while a shape is racing (seen in syev, geqrf, getrf, getri, potrf, potrs and sytrs): a large batch is
+solved in parts, and the gemm and trsm calls of each part may still be racing. Once they have settled,
+every part takes the winner of the first (`race::Parts`), also where its own batch size won another arm.
+
+The test suite chooses by the tables unless `BATCHLAS_SELECT` is set, since 27 tests compare bits and
+others name a kernel. The `<name>_race` ctest entries run seven suites with every op racing.
 
 For bitwise-repeatable runs use `tables` or `rules`, pin the route, or start every run from one
 finished cache file. Nothing races inside a pinned call, but its input may

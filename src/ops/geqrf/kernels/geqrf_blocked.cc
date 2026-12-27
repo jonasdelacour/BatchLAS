@@ -215,6 +215,7 @@ Event geqrf_blocked_dispatch(Queue& ctx,
     const int stride = A.stride();
     const auto mask = ::batchlas::detail::call_mask("geqrf_blocked", A);
 
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;   // the last part takes the remainder
         Scalar* const a_ptr = A.data_ptr() + static_cast<std::ptrdiff_t>(b0) * stride;

@@ -15,7 +15,7 @@ syev and the rest. Shared code (Queue, Matrix, mempool, sg_partition, include/ba
 src/select, src/sycl, src/util, cmake/, ...) falls back to the full build and the quick tier
 `ctest -LE 'slow|heavy'`. A changed header (src/ops/**, include/**, tests/*.hh) also selects
 every test whose .cc includes it, directly or through a tests/*.hh. The regex names the quick
-entries and their route-pinned `_native` reruns; --heavy adds the `<name>_heavy` case tiers
+entries and their `_native` and `_race` reruns; --heavy adds the `<name>_heavy` case tiers
 (tests/CMakeLists.txt, BATCHLAS_HEAVY_TESTS). A `<name>_slow` case tier (BATCHLAS_SLOW_CASES_<name>)
 is named when the diff reaches <name> directly, and under --heavy always. Builds go through scripts/b.
 This is an iteration aid: the pre-push gate is still the full run (agent guide section 8).
@@ -66,6 +66,7 @@ def read_registry():
     pinned = [w for w in cmake_list(text, "BATCHLAS_ROUTE_PINNED_TESTS") if not w.startswith('"')]
     return {"targets": sorted(set(targets)), "heavy": set(cmake_list(text, "BATCHLAS_HEAVY_TESTS")),
             "pinned": set(w for w in pinned if w.endswith("_tests")),
+            "raced": set(w for w in cmake_list(text, "BATCHLAS_RACE_TESTS") if w.endswith("_tests")),
             "slow": set(cmake_list(text, "BATCHLAS_SLOW_TESTS")),
             "slow_cases": set(re.findall(r"^\s*set\(\s*BATCHLAS_SLOW_CASES_(\w+)", text, re.M))}
 
@@ -256,6 +257,7 @@ def affected(paths, heavy):
     binaries &= set(targets)
     entries = set(binaries)
     entries |= set(b + "_native" for b in binaries if b in reg["pinned"])
+    entries |= set(b + "_race" for b in binaries if b in reg["raced"])
     if heavy:
         entries |= set(b + "_heavy" for b in binaries if b in reg["heavy"])
     # A <name>_slow case tier (BATCHLAS_SLOW_CASES_<name>) for a binary the diff reaches directly.
