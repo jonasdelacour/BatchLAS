@@ -43,12 +43,12 @@ BATCHLAS_DEVICE_INLINE void factor_column(const T& t, const W& w, int n, int kd,
     d = sycl::sqrt(d);
     t.sync();
     if (t.rank() == 0) w.at(j, 0) = dev_from_real<D>(d);
-    t.template share<D>(1, km + 1, [&](int i) __attribute__((always_inline)) { return dev_div_real(w.at(j, i), d); },
+    t.share(1, km + 1, [&](int i) __attribute__((always_inline)) { return dev_div_real(w.at(j, i), d); },
                         [&](int i, D v) __attribute__((always_inline)) { w.at(j, i) = v; });
     t.sync();
     for (int q = 1 + t.rank(); q <= km; q += P) {
         const D f = dev_sub(D{}, dev_conj(w.at(j, q)));
-        runs<kChunk<D>>(
+        runs<T::template run<D>>(
             q, km + 1, 1,
             [&](int i) __attribute__((always_inline)) {
                 D v = w.at(j + q, i - q);
@@ -78,7 +78,7 @@ Event factor(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& AB, int kd
     std::int32_t* const out = info.data();
     const bool want_info = !info.empty();
     return launch<FactorKernel<Scalar, false>, FactorKernel<Scalar, true>, D>(
-        q, fits(q, ring.cells * sizeof(D)), ring.cells, 0, AB.batch_size(), detail::mask_ptr(mask),
+        q, narrow<D>(q, AB.batch_size(), kd, ring.cells), ring.cells, 0, AB.batch_size(), detail::mask_ptr(mask),
         [=](const auto& t, D* slm, std::int64_t*) __attribute__((always_inline)) {
             using T = std::remove_cvref_t<decltype(t)>;
             int bad = 0;
@@ -99,7 +99,7 @@ Event solve(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& AB, int kd,
     const Sweep down(true, 0, a.h, 0, kd), up(false, 0, a.h, 0, kd);
     const int at_b = down.nc * a.h, cells = at_b + down.rows();
     return launch<SolveKernel<Scalar, false>, SolveKernel<Scalar, true>, D>(
-        q, fits(q, cells * sizeof(D)), cells, 0, AB.batch_size(), detail::mask_ptr(mask),
+        q, narrow<D>(q, AB.batch_size(), kd, cells), cells, 0, AB.batch_size(), detail::mask_ptr(mask),
         [=](const auto& t, D* slm, std::int64_t* piv) __attribute__((always_inline)) {
             constexpr int P = std::remove_cvref_t<decltype(t)>::lanes;
             const SweepMemory<D> mem{slm, slm + at_b * (P == 1 ? kTileLanes : 0), piv};
@@ -108,7 +108,8 @@ Event solve(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& AB, int kd,
                 const D y = dev_div_real(x(j), dev_real(A(0))), f = dev_sub(D{}, y);
                 t.sync();
                 if (t.rank() == 0) x(j) = y;
-                t.axpy(1, sycl::min(kd + 1, n - j), f, [&](int i) __attribute__((always_inline)) { return upper ? dev_conj(A(i)) : A(i); },
+                t.axpy(1, sycl::min(kd + 1, n - j), f,
+                       [&](int i) __attribute__((always_inline)) { return upper ? dev_conj(A(i)) : A(i); },
                        [&](int i) __attribute__((always_inline)) -> D& { return x(j + i); });
                 t.sync();
             });

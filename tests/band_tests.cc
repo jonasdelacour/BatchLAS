@@ -14,6 +14,7 @@
 #include <batchlas/util/sycl-vector.hh>
 #include <batchlas/verify/tolerance.hh>
 
+#include <src/kernels/common/band_window.hh>
 #include <tests/test_support/inputs.hh>
 #include <tests/test_support/storage.hh>
 #include <tests/test_utils.hh>
@@ -22,7 +23,9 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstring>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -144,6 +147,37 @@ std::vector<int64_t> reference_pivots(const Matrix<Scalar>& A, int b) {
     return piv;
 }
 
+/// The batch `copies` times over: a GPU runs narrow bands on one lane per item only in a large batch.
+template <typename Scalar>
+Matrix<Scalar> tiled(const Matrix<Scalar>& M, int copies) {
+    const std::size_t block = std::size_t(M.stride()) * M.batch_size();
+    Matrix<Scalar> R(M.rows(), M.cols(), M.batch_size() * copies, M.ld(), M.stride());
+    for (int c = 0; c < copies; ++c) std::copy_n(M.data_ptr(), block, R.data_ptr() + c * block);
+    return R;
+}
+/// The last copy, and whether all copies hold the same bits.
+template <typename Scalar>
+Matrix<Scalar> last_copy(const Matrix<Scalar>& M, int batch) {
+    const std::size_t block = std::size_t(M.stride()) * batch;
+    Matrix<Scalar> R(M.rows(), M.cols(), batch, M.ld(), M.stride());
+    std::copy_n(M.data_ptr() + (M.batch_size() / batch - 1) * block, block, R.data_ptr());
+    return R;
+}
+template <typename Scalar>
+bool copies_agree(const Matrix<Scalar>& M, int batch) {
+    const std::size_t block = std::size_t(M.stride()) * batch;
+    for (int c = 1; c < M.batch_size() / batch; ++c)
+        if (std::memcmp(M.data_ptr(), M.data_ptr() + c * block, block * sizeof(Scalar)) != 0) return false;
+    return true;
+}
+/// Copies to run a batch at: one, and as many as switch the team, for narrow bands of a few orders.
+template <typename Scalar>
+std::vector<int> tilings(const Queue& q, int n, int k, int batch) {
+    const int need = (int(band_window::narrow_batch(q, k, sizeof(Scalar))) + batch - 1) / batch;
+    if (need == 1 || k > 5 || (n != 3 && n != 16 && n != 33 && n != 61 && n != 70 && n != 97)) return {1};
+    return {1, need};
+}
+
 template <typename Config>
 class BandSolve : public test_utils::BatchLASTest<Config> {
 protected:
@@ -159,7 +193,7 @@ using Types = typename test_utils::backend_types<ts::Config>::type;
 TYPED_TEST_SUITE(BandSolve, Types);
 
 // Orders below, at and above a block, a window and a work-group; batches that fill a group partly and
-// just over. The last bands are wide enough for the in-place team.
+// just over, then enough copies to switch the team. The last bands always take the in-place team.
 const std::vector<int> kOrders{1, 2, 3, 7, 16, 31, 33, 50, 97};
 int batch_for(int n) { return n % 2 ? 35 : 5; }
 
@@ -172,17 +206,22 @@ TYPED_TEST(BandSolve, DefiniteBands) {
                 const int batch = batch_for(n), nrhs = 1 + n % 3;
                 const Shape s = definite(kd, uplo);
                 const Matrix<Scalar> A = random_definite<Scalar>(n, batch, kd), B0 = rhs<Scalar>(n, nrhs, batch);
-                Matrix<Scalar> AB = band_of(A, s), B = B0;
-                UnifiedVector<int32_t> info(batch, -7);
-                pbtrf(q, AB.view(), kd, uplo, info.to_span());
-                pbtrs(q, AB.view(), kd, B.view(), uplo);
-                q.wait();
-                const auto items = B.all_items();
-                for (int b = 0; b < batch; ++b) ASSERT_EQ(info[b], 0) << "n " << n << " kd " << kd;
-                EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), A, B, B0, items))
-                    << "n " << n << " kd " << kd << " " << ts::uplo_name(uplo);
-                EXPECT_TRUE(outside_intact(AB, s)) << "n " << n << " kd " << kd << " " << ts::uplo_name(uplo);
-                EXPECT_TRUE(ts::unwritten_outside<Scalar>(B, ts::Live::block())) << "n " << n;
+                for (int copies : tilings<Scalar>(q, n, kd, batch)) {
+                    const std::string at = "n " + std::to_string(n) + " kd " + std::to_string(kd) + " " +
+                                           ts::uplo_name(uplo) + " copies " + std::to_string(copies);
+                    Matrix<Scalar> ABs = tiled(band_of(A, s), copies), Bs = tiled(B0, copies);
+                    UnifiedVector<int32_t> info(batch * copies, -7);
+                    pbtrf(q, ABs.view(), kd, uplo, info.to_span());
+                    pbtrs(q, ABs.view(), kd, Bs.view(), uplo);
+                    q.wait();
+                    for (int b = 0; b < batch * copies; ++b) ASSERT_EQ(info[b], 0) << at;
+                    EXPECT_TRUE(copies_agree(ABs, batch) && copies_agree(Bs, batch)) << at;
+                    const Matrix<Scalar> AB = last_copy(ABs, batch), B = last_copy(Bs, batch);
+                    EXPECT_VERIFY(Scalar, Check::solve, n,
+                                  MV<Scalar>::solve_residual(this->rq(), A, B, B0, B.all_items())) << at;
+                    EXPECT_TRUE(outside_intact(AB, s)) << at;
+                    EXPECT_TRUE(ts::unwritten_outside<Scalar>(B, ts::Live::block())) << at;
+                }
             }
 }
 
@@ -197,28 +236,33 @@ TYPED_TEST(BandSolve, GeneralBands) {
                 const Shape s = general(kl, ku);
                 const Matrix<Scalar> A = random_band<Scalar>(n, batch, kl, ku, dominant);
                 const Matrix<Scalar> B0 = rhs<Scalar>(n, nrhs, batch);
-                Matrix<Scalar> AB = band_of(A, s);
-                UnifiedVector<int64_t> piv(std::size_t(n) * batch, -7);
-                UnifiedVector<int32_t> info(batch, -7);
-                gbtrf(q, AB.view(), kl, ku, piv.to_span(), info.to_span());
-                q.wait();
-                for (int b = 0; b < batch; ++b) ASSERT_EQ(info[b], 0) << "n " << n << " kl " << kl << " ku " << ku;
-                EXPECT_TRUE(outside_intact(AB, s)) << "n " << n << " kl " << kl << " ku " << ku;
-                for (int b : {0, batch - 1}) {
-                    const std::vector<int64_t> want = reference_pivots(A, b);
-                    for (int j = 0; j < n; ++j)
-                        ASSERT_EQ(piv[std::size_t(b) * n + j], want[j])
-                            << "n " << n << " kl " << kl << " ku " << ku << " row " << j;
-                }
-                for (Transpose t : {Transpose::NoTrans, Transpose::Trans, Transpose::ConjTrans}) {
-                    Matrix<Scalar> B = B0;
-                    gbtrs(q, AB.view(), kl, ku, piv.to_span(), B.view(), t);
+                for (int copies : tilings<Scalar>(q, n, std::max(kl, ku), batch)) {
+                    const std::string at = "n " + std::to_string(n) + " kl " + std::to_string(kl) + " ku " +
+                                           std::to_string(ku) + " dominant " + std::to_string(dominant) + " copies " +
+                                           std::to_string(copies);
+                    Matrix<Scalar> ABs = tiled(band_of(A, s), copies);
+                    UnifiedVector<int64_t> piv(std::size_t(n) * batch * copies, -7);
+                    UnifiedVector<int32_t> info(batch * copies, -7);
+                    gbtrf(q, ABs.view(), kl, ku, piv.to_span(), info.to_span());
                     q.wait();
-                    const auto items = B.all_items();
-                    const double err = MV<Scalar>::solve_residual(this->rq(), op_of(A, t), B, B0, items);
-                    EXPECT_VERIFY(Scalar, Check::solve, n, err)
-                        << "n " << n << " kl " << kl << " ku " << ku << " trans " << int(t) << " dominant " << dominant;
-                    EXPECT_TRUE(ts::unwritten_outside<Scalar>(B, ts::Live::block())) << "n " << n;
+                    for (int b = 0; b < batch * copies; ++b) ASSERT_EQ(info[b], 0) << at;
+                    EXPECT_TRUE(copies_agree(ABs, batch)) << at;
+                    EXPECT_TRUE(outside_intact(last_copy(ABs, batch), s)) << at;
+                    for (int b : {0, batch - 1}) {
+                        const std::vector<int64_t> want = reference_pivots(A, b);
+                        const std::size_t first = std::size_t(b + batch * (copies - 1)) * n;
+                        for (int j = 0; j < n; ++j) ASSERT_EQ(piv[first + j], want[j]) << at << " row " << j;
+                    }
+                    for (Transpose t : {Transpose::NoTrans, Transpose::Trans, Transpose::ConjTrans}) {
+                        Matrix<Scalar> Bs = tiled(B0, copies);
+                        gbtrs(q, ABs.view(), kl, ku, piv.to_span(), Bs.view(), t);
+                        q.wait();
+                        EXPECT_TRUE(copies_agree(Bs, batch)) << at << " trans " << int(t);
+                        const Matrix<Scalar> B = last_copy(Bs, batch);
+                        const double err = MV<Scalar>::solve_residual(this->rq(), op_of(A, t), B, B0, B.all_items());
+                        EXPECT_VERIFY(Scalar, Check::solve, n, err) << at << " trans " << int(t);
+                        EXPECT_TRUE(ts::unwritten_outside<Scalar>(B, ts::Live::block())) << at;
+                    }
                 }
             }
 }
@@ -244,20 +288,25 @@ TYPED_TEST(BandSolve, InfoNamesTheColumn) {
             P(c, c, b) = Scalar(-1);
         }
         const Matrix<Scalar> B0 = rhs<Scalar>(n, 1, batch);
-        Matrix<Scalar> AB = band_of(A, general(k, k)), PB = band_of(P, definite(k, Uplo::Lower)), B = B0, C = B0;
-        UnifiedVector<int64_t> piv(std::size_t(n) * batch, -7);
-        UnifiedVector<int32_t> ig(batch, -7), ip(batch, -7);
-        gbtrf(q, AB.view(), k, k, piv.to_span(), ig.to_span());
-        gbtrs(q, AB.view(), k, k, piv.to_span(), B.view());
-        pbtrf(q, PB.view(), k, Uplo::Lower, ip.to_span());
-        pbtrs(q, PB.view(), k, C.view());
-        q.wait();
-        for (int b = 0; b < batch; ++b) {
-            EXPECT_EQ(ig[b], want[b]) << "gbtrf k " << k << " item " << b;
-            EXPECT_EQ(ip[b], want[b]) << "pbtrf k " << k << " item " << b;
+        for (int copies : tilings<Scalar>(q, n, k, batch)) {
+            const int all = batch * copies;
+            Matrix<Scalar> AB = tiled(band_of(A, general(k, k)), copies), Bs = tiled(B0, copies), Cs = Bs;
+            Matrix<Scalar> PB = tiled(band_of(P, definite(k, Uplo::Lower)), copies);
+            UnifiedVector<int64_t> piv(std::size_t(n) * all, -7);
+            UnifiedVector<int32_t> ig(all, -7), ip(all, -7);
+            gbtrf(q, AB.view(), k, k, piv.to_span(), ig.to_span());
+            gbtrs(q, AB.view(), k, k, piv.to_span(), Bs.view());
+            pbtrf(q, PB.view(), k, Uplo::Lower, ip.to_span());
+            pbtrs(q, PB.view(), k, Cs.view());
+            q.wait();
+            for (int b = 0; b < all; ++b) {
+                EXPECT_EQ(ig[b], want[b % batch]) << "gbtrf k " << k << " item " << b;
+                EXPECT_EQ(ip[b], want[b % batch]) << "pbtrf k " << k << " item " << b;
+            }
+            const Matrix<Scalar> B = last_copy(Bs, batch), C = last_copy(Cs, batch);
+            EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), A, B, B0, good)) << "k " << k;
+            EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), P, C, B0, good)) << "k " << k;
         }
-        EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), A, B, B0, good)) << "k " << k;
-        EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), P, C, B0, good)) << "k " << k;
     }
 }
 
@@ -266,32 +315,38 @@ TYPED_TEST(BandSolve, MaskedItemsAreUntouched) {
     using Scalar = typename TypeParam::ScalarType;
     Queue& q = *this->ctx;
     const int n = 61, batch = 45, nrhs = 2;
-    UnifiedVector<std::uint8_t> mask(batch, 1);
     std::vector<int> on, off;
-    for (int b = 0; b < batch; ++b) ((mask[b] = b % 4 != 1) ? on : off).push_back(b);
+    for (int b = 0; b < batch; ++b) (b % 4 != 1 ? on : off).push_back(b);
     for (int k : {2, 60}) {
         const Matrix<Scalar> A = random_band<Scalar>(n, batch, k, k), P = random_definite<Scalar>(n, batch, k);
         const Matrix<Scalar> B0 = rhs<Scalar>(n, nrhs, batch);
         const Matrix<Scalar> AB0 = band_of(A, general(k, k)), PB0 = band_of(P, definite(k, Uplo::Upper));
-        Matrix<Scalar> AB = AB0, PB = PB0, B = B0, C = B0;
-        UnifiedVector<int64_t> piv(std::size_t(n) * batch, -7);
-        UnifiedVector<int32_t> ig(batch, -7), ip(batch, -7);
-        gbtrf(q, AB.view().with_batch_mask(mask.to_span()), k, k, piv.to_span(), ig.to_span());
-        gbtrs(q, AB.view(), k, k, piv.to_span(), B.view().with_batch_mask(mask.to_span()));
-        pbtrf(q, PB.view().with_batch_mask(mask.to_span()), k, Uplo::Upper, ip.to_span());
-        pbtrs(q, PB.view(), k, C.view().with_batch_mask(mask.to_span()), Uplo::Upper);
-        q.wait();
-        EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), A, B, B0, on)) << "k " << k;
-        EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), P, C, B0, on)) << "k " << k;
-        const ts::Live none{ts::Live::Kind::nothing};
-        EXPECT_TRUE(ts::unwritten_outside<Scalar>(AB, none, AB0, off)) << "k " << k;
-        EXPECT_TRUE(ts::unwritten_outside<Scalar>(PB, none, PB0, off)) << "k " << k;
-        EXPECT_TRUE(ts::unwritten_outside<Scalar>(B, none, B0, off)) << "k " << k;
-        EXPECT_TRUE(ts::unwritten_outside<Scalar>(C, none, B0, off)) << "k " << k;
-        for (int b = 0; b < batch; ++b) {
-            ASSERT_EQ(ig[b], mask[b] ? 0 : -7) << b;
-            ASSERT_EQ(ip[b], mask[b] ? 0 : -7) << b;
-            for (int j = 0; j < n && !mask[b]; ++j) ASSERT_EQ(piv[std::size_t(b) * n + j], -7) << b;
+        for (int copies : tilings<Scalar>(q, n, k, batch)) {
+            const int all = batch * copies;
+            UnifiedVector<std::uint8_t> mask(all, 1);
+            for (int b = 0; b < all; ++b) mask[b] = b % batch % 4 != 1;
+            Matrix<Scalar> ABs = tiled(AB0, copies), PBs = tiled(PB0, copies), Bs = tiled(B0, copies), Cs = Bs;
+            UnifiedVector<int64_t> piv(std::size_t(n) * all, -7);
+            UnifiedVector<int32_t> ig(all, -7), ip(all, -7);
+            gbtrf(q, ABs.view().with_batch_mask(mask.to_span()), k, k, piv.to_span(), ig.to_span());
+            gbtrs(q, ABs.view(), k, k, piv.to_span(), Bs.view().with_batch_mask(mask.to_span()));
+            pbtrf(q, PBs.view().with_batch_mask(mask.to_span()), k, Uplo::Upper, ip.to_span());
+            pbtrs(q, PBs.view(), k, Cs.view().with_batch_mask(mask.to_span()), Uplo::Upper);
+            q.wait();
+            const Matrix<Scalar> AB = last_copy(ABs, batch), PB = last_copy(PBs, batch);
+            const Matrix<Scalar> B = last_copy(Bs, batch), C = last_copy(Cs, batch);
+            EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), A, B, B0, on)) << "k " << k;
+            EXPECT_VERIFY(Scalar, Check::solve, n, MV<Scalar>::solve_residual(this->rq(), P, C, B0, on)) << "k " << k;
+            const ts::Live none{ts::Live::Kind::nothing};
+            EXPECT_TRUE(ts::unwritten_outside<Scalar>(AB, none, AB0, off)) << "k " << k;
+            EXPECT_TRUE(ts::unwritten_outside<Scalar>(PB, none, PB0, off)) << "k " << k;
+            EXPECT_TRUE(ts::unwritten_outside<Scalar>(B, none, B0, off)) << "k " << k;
+            EXPECT_TRUE(ts::unwritten_outside<Scalar>(C, none, B0, off)) << "k " << k;
+            for (int b = 0; b < all; ++b) {
+                ASSERT_EQ(ig[b], mask[b] ? 0 : -7) << b;
+                ASSERT_EQ(ip[b], mask[b] ? 0 : -7) << b;
+                for (int j = 0; j < n && !mask[b]; ++j) ASSERT_EQ(piv[std::size_t(b) * n + j], -7) << b;
+            }
         }
     }
 }

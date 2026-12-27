@@ -57,22 +57,25 @@ struct Team {
     int rank() const { return P == 1 ? 0 : lane(); }
     std::ptrdiff_t item() const { return items.first + (P == 1 ? lane() : 0); }
     bool live() const { return items.live(P == 1 ? lane() : 0); }
+    /// Cells per run down a column: in local memory the longer runs cost more than they hide.
+    template <typename D>
+    static constexpr int run = P == 1 ? 1 : kChunk<D>;
     /// runs() over this lane's share of [lo, hi).
-    template <typename D, typename Get, typename Put>
+    template <typename Get, typename Put>
     BATCHLAS_DEVICE_INLINE void share(int lo, int hi, Get&& get, Put&& put) const {
-        runs<P == 1 ? kChunk<D> : 1>(lo + rank(), hi, P, get, put);
+        runs<1>(lo + rank(), hi, P, get, put);
     }
     /// x(i) += f a(i) for i in [lo, hi).
     template <typename D, typename X, typename A>
     BATCHLAS_DEVICE_INLINE void axpy(int lo, int hi, D f, A&& a, X&& x) const {
-        share<D>(lo, hi, [&](int i) __attribute__((always_inline)) { D v = x(i); sycl_device::fma_acc(v, a(i), f); return v; },
+        share(lo, hi, [&](int i) __attribute__((always_inline)) { D v = x(i); sycl_device::fma_acc(v, a(i), f); return v; },
                  [&](int i, D v) __attribute__((always_inline)) { x(i) = v; });
     }
     /// The sum of a(i) x(i) over [lo, hi), on every lane.
     template <typename D, typename X, typename A>
     BATCHLAS_DEVICE_INLINE D dot(int lo, int hi, A&& a, X&& x) const {
         D s{};
-        share<D>(lo, hi, [&](int i) __attribute__((always_inline)) { return std::pair<D, D>(a(i), x(i)); },
+        share(lo, hi, [&](int i) __attribute__((always_inline)) { return std::pair<D, D>(a(i), x(i)); },
                  [&](int, const std::pair<D, D>& v) __attribute__((always_inline)) { sycl_device::fma_acc(s, v.first, v.second); });
         return sum(s);
     }
@@ -136,9 +139,12 @@ BATCHLAS_DEVICE_INLINE void copy_cells(const Items& items, const Cells<T>& w, in
     }
 }
 
-/// Lanes per item in copy_cells: a power of two that covers the cells, at least one unrolled run.
+/// Cells per run of loads in copy_cells. evidence: docs/algorithms/band.md#band-timing
+inline constexpr int kCopyRun = 16;
+
+/// Lanes per item in copy_cells: a power of two that covers the cells, at least one run.
 inline int copy_split(int count) {
-    return std::clamp(static_cast<int>(std::bit_ceil(static_cast<unsigned>(count))), 8, kTileLanes);
+    return std::clamp(static_cast<int>(std::bit_ceil(static_cast<unsigned>(count))), kCopyRun, kTileLanes);
 }
 
 /// Shape of the circular window a factorization slides over the band: blocks of nb columns, enough to
@@ -149,9 +155,21 @@ struct Ring {
                              split(copy_split(nb * h)) {}
 };
 
-/// True if 32 windows of `bytes` each leave half of local memory free.
-inline bool fits(const Queue& q, std::size_t bytes) {
-    return bytes * kTileLanes <= q.device().get_property(DeviceProperty::LOCAL_MEM_SIZE) / 2;
+/// Batch from which one lane per item is the faster team for a band of k off-diagonals: a lane alone
+/// takes about k + 1 times as long per column as a team, which pays once the batch fills the GPU.
+/// evidence: docs/algorithms/band.md#band-timing
+inline std::size_t narrow_batch(const Queue& q, int k, std::size_t bytes_per_cell) {
+    if (q.device().type != DeviceType::GPU) return 1;
+    return 32 * (static_cast<std::size_t>(k) + 1) * q.device().get_property(DeviceProperty::MAX_COMPUTE_UNITS) / bytes_per_cell;
+}
+
+/// True for one lane per item: the batch is large enough and 32 windows of `cells` cells and `pivots`
+/// pivots leave half of local memory free.
+template <typename D>
+bool narrow(const Queue& q, int batch, int k, int cells, int pivots = 0) {
+    const std::size_t bytes = cells * sizeof(D) + pivots * sizeof(std::int64_t);
+    return bytes * kTileLanes <= q.device().get_property(DeviceProperty::LOCAL_MEM_SIZE) / 2 &&
+           static_cast<std::size_t>(batch) >= narrow_batch(q, k, sizeof(D));
 }
 
 /// at(j, i): band entry i of column j, for columns inside the window.
@@ -177,7 +195,7 @@ BATCHLAS_DEVICE_INLINE void slide(const Team<1>& t, const Band<D>& a, const Ring
     RingWindow<D> w{{slm, t.lane()}, a.h, ring.nb * ring.blocks, 0};
     const auto block = [&](int col) { const int c = col - w.start; return (c >= w.width ? c - w.width : c) * a.h; };
     const auto load = [&](int col) {
-        copy_cells<true, kChunk<D>>(t.items, w.cells, block(col), ring.nb * a.h, ring.split, a.stride, [&](int e) {
+        copy_cells<true, kCopyRun>(t.items, w.cells, block(col), ring.nb * a.h, ring.split, a.stride, [&](int e) {
             const int j = col + e / a.h, i = e % a.h;
             const bool in = a.inside(j, i) && i >= a.fill;
             return std::pair<D*, bool>(in ? a.at(0, j, i) : a.p, in);
@@ -244,7 +262,7 @@ BATCHLAS_DEVICE_INLINE void sweep(const Team<1>& t, const Sweep& s, const Band<D
     for (int k = 0; k <= last; k += nc) {
         const int lo = s.down ? k : last - k, hi = sycl::min(lo + nc, n);
         const int r0 = sycl::max(lo - s.behind, 0), r1 = sycl::min(hi + s.ahead, n);
-        copy_cells<true, kChunk<D>>(t.items, wa, 0, nc * h, s.split_a, a.stride, [&](int e) {
+        copy_cells<true, kCopyRun>(t.items, wa, 0, nc * h, s.split_a, a.stride, [&](int e) {
             const int j = lo + e / h, i = s.i0 + e % h;
             const bool in = a.inside(j, i);
             return std::pair<D*, bool>(in ? a.at(0, j, i) : a.p, in);
@@ -255,7 +273,7 @@ BATCHLAS_DEVICE_INLINE void sweep(const Team<1>& t, const Sweep& s, const Band<D
             });
         for (int c = 0; c < nrhs; ++c) {
             const auto row = [&](int e) { return std::pair<D*, bool>(&b(r0 + e, 0, c), true); };
-            copy_cells<true, kChunk<D>>(t.items, wb, 0, r1 - r0, s.split_b, b.stride, row);
+            copy_cells<true, kCopyRun>(t.items, wb, 0, r1 - r0, s.split_b, b.stride, row);
             t.group_sync();
             if (t.live()) {
                 for (int q = 0; q < hi - lo; ++q) {
