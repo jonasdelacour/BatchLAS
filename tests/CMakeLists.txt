@@ -133,6 +133,7 @@ set(TEST_TARGETS
     potrf_tests
     potri_tests
     potrs_tests
+    race_tests
     resident_capacity_tests
     ritz_values_tests
     select_tests
@@ -279,7 +280,7 @@ set(BATCHLAS_TEST_LABELS_util
     mempool_tests matrix_tests matrix_view_tests batch_mask_view_tests batch_mask_entries_tests masked_contract_tests minibench_cli_tests
     backend_dispatch_tests options_api_tests
     settings_tests error_model_tests
-    linalg_layer_tests select_tests tuned_tables_tests tune_tests verify_tests tune_race_gpu_tests)
+    linalg_layer_tests select_tests race_tests tuned_tables_tests tune_tests verify_tests tune_race_gpu_tests)
 set(BATCHLAS_TEST_LABELS_blas
     cond_tests
     group_collectives_tests

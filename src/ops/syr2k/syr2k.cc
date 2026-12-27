@@ -36,9 +36,11 @@ std::int64_t inner(const MV<Scalar>& A, Transpose transA) {
     return transA == Transpose::NoTrans ? A.cols() : A.rows();
 }
 
+// No table reads `trans`; a race compares calls that do the same work.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {
-    return {{"n", C.rows()}, {"k", inner<Scalar>(A, transA)}, {"batch", C.batch_size()}};
+    return {{"trans", transA == Transpose::NoTrans ? "N" : "T"}, {"n", C.rows()}, {"k", inner<Scalar>(A, transA)},
+            {"batch", C.batch_size()}};
 }
 
 // Correctness only (R3). The kernel is portable SYCL wired for CUDA, SYCL and a vendor-free NETLIB

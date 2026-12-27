@@ -49,11 +49,13 @@ Job canonical(const MV<Scalar>& A, SvdVectors jobu, SvdVectors jobvh, std::optio
     return {canonical_jobu(jobu, A.rows(), k), canonical_jobvh(jobvh, A.cols(), k), herm};
 }
 
+// No table reads `batch`; a race times one batch size.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A, const Job& j) {
     const char* herm = !j.herm ? "N" : (*j.herm == Uplo::Lower ? "L" : "U");
     const char* vec = j.thin() ? "thin" : (j.vectors() ? "all" : "none");
-    return {{"herm", herm}, {"vec", vec}, {"m", A.rows()}, {"n", A.cols()}};
+    return {{"herm", herm}, {"vec", vec}, {"m", A.rows()}, {"n", A.cols()},
+            {"batch", A.batch_size()}};
 }
 
 // A batch whose items sit ld * cols apart: gesvdjBatched takes no stride argument.
@@ -169,17 +171,20 @@ Event run(Queue& ctx, const MV<Scalar>& A, SV<Scalar> s, const MV<Scalar>& U, co
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = std::min<std::int64_t>(A.rows(), A.cols()),
                                 .batch = A.batch_size(), .uplo = herm.value_or(Uplo::Lower)};
     const select::Key key = key_of<Scalar>(A, j);
+    auto fits = select::fits_in<GesvdChoice>(
+        ws.size(), [&](const auto& c) { return workspace<B, Scalar>(ctx, c, A, s, U, Vh, j); });
     return select::run<B, Scalar>(
         spec, ctx, key, candidates<Scalar>(), [&](const auto& c,
                                                   const auto& d) { return can_run<B, Scalar>(c, d, A, U, Vh, j); },
         shape, key, [&](const auto& c) {
-            if (ws.size() < workspace<B, Scalar>(ctx, c, A, s, U, Vh, j))
+            if (!fits(c))
                 throw batchlas::workspace_error("gesvd: insufficient workspace for chosen provider");
             // The native drivers need an in-order queue.
             return select::on_in_order_queue(ctx,
                                              [&](Queue& q) { return launch<B, Scalar>(q, c, A, s, U, Vh, j, ws,
                                                                                       info); });
-        });
+        },
+        fits);
 }
 
 template <Backend B, typename Scalar>
@@ -189,10 +194,10 @@ std::size_t size(Queue& ctx, const MV<Scalar>& A, SV<Scalar> s, const MV<Scalar>
     if (A.batch_size() == 0) return 0;
     (void)detail::call_mask("gesvd", A, U, Vh);
     const Job j = canonical<Scalar>(A, jobu, jobvh, herm);
-    const auto c = select::pick<B, Scalar>(spec, ctx, key_of<Scalar>(A, j), candidates<Scalar>(),
+    return select::workspace_of<B, Scalar>(spec, ctx, key_of<Scalar>(A, j), candidates<Scalar>(),
                                            [&](const auto& k,
-                                               const auto& d) { return can_run<B, Scalar>(k, d, A, U, Vh, j); });
-    return workspace<B, Scalar>(ctx, c, A, s, U, Vh, j);
+                                               const auto& d) { return can_run<B, Scalar>(k, d, A, U, Vh, j); },
+        [&](const auto& c) { return workspace<B, Scalar>(ctx, c, A, s, U, Vh, j); });
 }
 
 }  // namespace ops::gesvd

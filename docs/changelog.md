@@ -36,6 +36,10 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - The `linalg` layer accepts a batch mask, which it refused before. An inactive item is not computed
   and reads 0 in every result.
 - `env_flag` (`<batchlas/util/env.hh>`), the parser behind every on/off variable.
+- An off-by-default way to choose kernels without tuned tables, for every op that has them:
+  `BATCHLAS_SELECT=rules` uses a short built-in rule list, and `BATCHLAS_SELECT=race` also times the
+  likeliest kernels during a program's own calls and remembers the winner
+  (@ref design_rules_and_race).
 
 ### Changed {#changelog-unreleased-changed}
 
@@ -62,6 +66,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - `ortho_buffer_size`, `lanczos_buffer_size`, `ritz_values_buffer_size`, `inv_buffer_size` and the
   routines themselves no longer overflow 32-bit element counts at large batch sizes (1024 x 256 `ortho`
   against an external basis at batch 32768, `lanczos` with n = 2048 at batch 512).
+- `trmm` in single precision on CUDA no longer calls cuBLAS for a left-side matrix of order 64 or more
+  with 2097152 to 4194303 columns, where cuBLAS fails with an error. It takes a native kernel instead.
 
 ## [2.0.1] - 2026-12-26 {#changelog-2-0-1}
 
