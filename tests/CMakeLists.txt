@@ -746,7 +746,6 @@ set(BATCHLAS_ROUTE_PINNED_TESTS
     hemm_tests   "BATCHLAS_HEMM_ROUTE=native"
     herk_tests   "BATCHLAS_HERK_ROUTE=native"
     her2k_tests  "BATCHLAS_HER2K_ROUTE=native"
-    trsm_tests   "BATCHLAS_TRSM_ROUTE=native"
     trmm_tests   "BATCHLAS_TRMM_ROUTE=native"
 )
 
@@ -798,6 +797,8 @@ foreach(_i RANGE ${_rp_last})
     list(GET BATCHLAS_ROUTE_PINNED_TESTS ${_env_i} _rp_env)
     batchlas_add_rerun(${_rp_name} native route-native "${_rp_env}")
 endforeach()
+# The rest of trsm_tests calls one kernel directly, whatever the pin.
+batchlas_add_rerun(trsm_tests native route-native "BATCHLAS_TRSM_ROUTE=native" "--gtest_filter=TrsmOperationsTest*")
 
 set(_race_name "")
 foreach(_word IN LISTS BATCHLAS_RACE_TESTS)
