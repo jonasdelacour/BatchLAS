@@ -1465,6 +1465,7 @@ Event gesvd_blocked(Queue& ctx,
     // refuses any other), so parts reuse one part's workspace. An unwanted factor's view is
     // never read and may have any batch, so only wanted ones are sliced.
     const bool info_requested = info.size() >= static_cast<std::size_t>(batch);
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;   // the last part takes the remainder
         (void)gesvd_native_impl<B, Scalar>(

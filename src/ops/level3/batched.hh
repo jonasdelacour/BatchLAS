@@ -57,6 +57,7 @@ int grid_chunk(const Queue& q) {
 template <typename F>
 Event for_each_chunk(Queue& q, int batch, int chunk, F&& f) {
     if (batch <= chunk) return f(0, batch);
+    const select::race::Parts one_winner(true);
     Event last;
     for (int first = 0; first < batch; first += chunk) {
         last = f(first, std::min(chunk, batch - first));

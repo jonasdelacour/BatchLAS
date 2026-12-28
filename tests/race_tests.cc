@@ -328,9 +328,46 @@ TEST_F(RaceTest, AThrowingArmReleasesTheClock) {
     std::thread([&] { EXPECT_TRUE(race::enter(set, "gpu", "float", syev_key(100, 64), any).timed()); }).join();
 }
 
+TEST(RaceMode, UnsetRacesOnGpusUnlessTheCallerBringsTables) {
+    ScopedEnvVar unset("BATCHLAS_SELECT", nullptr), no_dir("BATCHLAS_TUNED_DIR", nullptr);
+    EXPECT_EQ(race::mode(true), race::Mode::race);
+    EXPECT_EQ(race::mode(false), race::Mode::tables);
+    {
+        ScopedEnvVar dir("BATCHLAS_TUNED_DIR", "/nonexistent");
+        EXPECT_EQ(race::mode(true), race::Mode::tables);
+        ScopedEnvVar asked("BATCHLAS_SELECT", "race");
+        EXPECT_EQ(race::mode(true), race::Mode::race) << "an explicit word wins";
+        EXPECT_EQ(race::mode(false), race::Mode::race);
+    }
+    sel::testing::set_builtin_tables({});
+    EXPECT_EQ(race::mode(true), race::Mode::tables);
+    sel::testing::use_embedded_tables();
+    EXPECT_EQ(race::mode(true), race::Mode::race);
+}
+
+// Two parts of one batch whose sizes settled on different arms.
+TEST_F(RaceTest, LaterPartsKeepTheWinnerOfTheFirst) {
+    const sel::Key part = syev_key(100, 512), rest = syev_key(100, 700);
+    ASSERT_EQ(settle(part, {{"blocked", .5}, {"vendor", 4}}), "blocked");
+    ASSERT_EQ(settle(rest, {{"blocked", 4}, {"vendor", .5}}), "vendor");
+    const std::map<std::string, double> both{{"blocked", .1}, {"vendor", .1}};
+    {
+        const race::Parts parts(true);
+        EXPECT_EQ(call(part, both), "blocked");
+        EXPECT_EQ(call(rest, both), "blocked");
+        EXPECT_EQ(call(rest, {{"vendor", .1}}), "vendor") << "an arm that cannot run is not forced";
+        const race::Parts inner(true);
+        EXPECT_EQ(call(rest, both), "blocked") << "the outer split decides";
+    }
+    EXPECT_EQ(call(rest, both), "vendor") << "forgotten after the call";
+    const race::Parts whole(false);
+    EXPECT_EQ(call(part, both), "blocked");
+    EXPECT_EQ(call(rest, both), "vendor");
+}
+
 TEST(RaceMode, AnUnknownWordThrows) {
     ScopedEnvVar bad("BATCHLAS_SELECT", "fast");
-    EXPECT_THROW((void)race::mode(), batchlas::invalid_argument);
+    EXPECT_THROW((void)race::mode(true), batchlas::invalid_argument);
 }
 
 // select::run and workspace_of on a real queue, with syev's vocabulary and launches that only spin.
@@ -482,6 +519,22 @@ TEST_F(RaceRunTest, NothingRacesInsideAPinnedCall) {
     ScopedEnvVar pin("BATCHLAS_SYEV_ROUTE", "blocked");
     for (int i = 0; i < 4; ++i) run(100);
     EXPECT_EQ(race::open_races(), 0u);
+}
+
+// The run of a pinned call takes the rules inside, so its size must not count on a race's winner.
+TEST_F(RaceRunTest, APinnedCallIsSizedForTheRulesItRunsWith) {
+    for (int i = 0; i < 8; ++i) run(100);
+    ASSERT_EQ(run(100), "vendor");
+    const sel::Key key{{"ta", "N"}, {"tb", "N"}, {"layout", "packed"}, {"m", 9}, {"n", 9}, {"k", 9}, {"batch", 64}};
+    const auto outer = [&] {
+        return sel::workspace_of<B, float>(batchlas::ops::gemm::spec, q_, key, batchlas::ops::gemm::candidates<float>(),
+                                           [](const auto&, const sel::Device&) { return true; },
+                                           [&](const auto&) { return size(100); });
+    };
+    EXPECT_EQ(outer(), 100u);
+    ScopedEnvVar pin("BATCHLAS_GEMM_ROUTE", "direct");
+    EXPECT_EQ(outer(), 7u) << "blocked leads the rules";
+    EXPECT_EQ(size(100), 100u);
 }
 
 }  // namespace

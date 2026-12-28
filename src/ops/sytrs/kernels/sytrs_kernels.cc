@@ -354,6 +354,7 @@ Event sytrs_blocked_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::
     auto sync = [&] { if (!ctx.in_order()) ctx.wait(); };
     using MV = MatrixView<Scalar, MatrixFormat::Dense>;
     const Span<const std::uint8_t> mask = detail::call_mask("sytrs_blocked", A, B);
+    const select::race::Parts one_winner(parts.count > 1);
     for (int i = 0, b0 = 0; i < parts.count; b0 += parts.size(i), ++i) {
         const int cb = parts.size(i);
         const Scalar* const a = A.data_ptr() + static_cast<std::ptrdiff_t>(b0) * A.stride();

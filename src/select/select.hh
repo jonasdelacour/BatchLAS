@@ -304,6 +304,9 @@ BATCHLAS_API std::vector<const Table*> tables_in_borrow_order(std::string_view o
 namespace detail {
 
 BATCHLAS_API bool trace_enabled() noexcept;
+
+/// testing::set_builtin_tables() is in effect.
+BATCHLAS_API bool tables_replaced() noexcept;
 BATCHLAS_API void note_decision(std::string_view op, std::string spelling, std::string detail, std::string tag);
 BATCHLAS_API void note_borrow(std::string_view op, std::string_view dtype, const Device& d, const Table& t);
 // A class-word pin ("native", "vendor") that nothing in its class can serve: once per op and word.
@@ -467,9 +470,9 @@ inline bool pinned(std::string_view op) {
     return pin && *pin != "auto";
 }
 
-/// The op's rules when BATCHLAS_SELECT asks for them and no pin overrides; else nullptr.
-inline const race::RuleSet* active_rules(std::string_view op) {
-    return race::mode() == race::Mode::tables || pinned(op) ? nullptr : race::rules_of(op);
+/// The op's rules when the mode asks for them and no pin overrides; else nullptr.
+inline const race::RuleSet* active_rules(std::string_view op, bool gpu) {
+    return race::mode(gpu) == race::Mode::tables || pinned(op) ? nullptr : race::rules_of(op);
 }
 
 /// The default `fits` of run(): the op takes no caller workspace.
@@ -527,7 +530,7 @@ Choice choose(std::string_view op, std::string_view dtype, const Device& d, cons
                                          detail::pin_strict(op)))
             return *c;
     // The rules were fitted on GPUs; a CPU queue keeps its own table or the last resort.
-    if (const race::RuleSet* set = d.is_gpu ? detail::active_rules(op) : nullptr) {
+    if (const race::RuleSet* set = d.is_gpu ? detail::active_rules(op, true) : nullptr) {
         const auto order = race::shipped_order(*set, dtype, key);
         for (const std::string& s : *order) {
             const auto c = parse<Choice>(s);
@@ -629,7 +632,7 @@ Choice pick(const OpSpec& op, const Queue& q, const Key& key, const std::array<C
 
 namespace detail {
 
-/// This call's arm under BATCHLAS_SELECT=race; an empty ticket for an op without rules.
+/// This call's arm in race mode; an empty ticket for an op without rules.
 template <typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Fits>
 race::Ticket enter_race(const OpSpec& op, const Queue& q, const Device& d, const Key& key,
                         const std::array<Choice, N>& candidates, CanRun& can_run, Fits& fits) {
@@ -665,7 +668,7 @@ decltype(auto) run(const OpSpec& op, Queue& q, const Key& key, const std::array<
     ::batchlas::detail::require_device_fp64<Scalar>(q, std::string(op.name()).c_str());  // <NETLIB> on Metal
     const Device& d = device_of<B>(q, op.vendor);
     // A pin promises repeatable results, so nothing races below a pinned call.
-    const bool racing = race::mode() == race::Mode::race, pinned = racing && detail::pinned(op.name());
+    const bool racing = race::mode(d.is_gpu) == race::Mode::race, pinned = racing && detail::pinned(op.name());
     const race::Quiet quiet(pinned);
     race::Ticket ticket;
     if (racing && !pinned) ticket = detail::enter_race<Scalar>(op, q, d, key, candidates, can_run, fits);
@@ -691,9 +694,11 @@ decltype(auto) run(const OpSpec& op, Queue& q, const Key& key, const std::array<
 template <Backend B, typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Need>
 std::size_t workspace_of(const OpSpec& op, const Queue& q, const Key& key, const std::array<Choice, N>& candidates,
                          CanRun&& can_run, Need&& need) {
-    if (race::mode() == race::Mode::race)
-        if (const race::RuleSet* rules = detail::active_rules(op.name())) {
-            const Device& d = device_of<B>(q, op.vendor);
+    const Device& d = device_of<B>(q, op.vendor);
+    const bool racing = race::mode(d.is_gpu) == race::Mode::race;
+    const race::Quiet quiet(racing && detail::pinned(op.name()));  // as in run(): the ops inside take their rules
+    if (racing && !race::Quiet::on())
+        if (const race::RuleSet* rules = detail::active_rules(op.name(), d.is_gpu)) {
             auto ok = [&](const Choice& c) { return can_run(c, d); };
             const auto budget = static_cast<std::size_t>(std::max<std::int64_t>(0, d.scratch_budget));
             // Settled: only the winner runs, and sizes only shrink over time, so an older one still fits.

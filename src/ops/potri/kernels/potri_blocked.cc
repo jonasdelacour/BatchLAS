@@ -18,6 +18,7 @@
 #include <batchlas/tuning_params.hh>
 #include <batchlas/util/mempool.hh>
 
+#include <src/select/race.hh>
 #include <src/ops/potri/potri_native.hh>
 #include <src/util/template-instantiations.hh>
 #include <src/util/batch_mask.hh>
@@ -186,6 +187,7 @@ Event run(Queue& q, const MV<Scalar>& A, Uplo uplo, int nb, bool full, Span<std:
     Ws<Scalar> ws = layout<Scalar>(q, pool, n, nb, part_of(c, batch), batch);
     int32_t* const flags = info.empty() ? ws.flags.data() : info.data();
     const Span<const std::uint8_t> mask = batchlas::detail::call_mask("potri", A);
+    const select::race::Parts one_winner(c < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * c ? batch - b0 : c;
         const Span<const std::uint8_t> part_mask =

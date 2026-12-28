@@ -14,6 +14,7 @@
 #include <batchlas/tuning_params.hh>
 #include <batchlas/util/mempool.hh>
 
+#include <src/select/race.hh>
 #include <src/ops/sygst/sygst_native.hh>
 #include <src/util/batch_mask.hh>
 #include <src/util/template-instantiations.hh>
@@ -210,6 +211,7 @@ Event blocked(Queue& q, const MV<Scalar>& A, const MV<Scalar>& Bf, int nb, int i
     const Span<const std::uint8_t> mask = ::batchlas::detail::call_mask("sygst", A, Bf);
     BumpAllocator pool(ws);
     const auto l = blocked_layout<Scalar>(q, pool, n, nb, itype, blocked_part(chunk, batch));
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;  // the last part takes the remainder
         const Span<const std::uint8_t> m = mask.empty() ? mask : mask.subspan(std::size_t(b0), std::size_t(cb));

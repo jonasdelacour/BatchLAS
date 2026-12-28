@@ -16,6 +16,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -58,6 +59,8 @@ State& state() {
 // One flag per timed call open on this thread: a nested call still racing spoils its parents' time.
 thread_local std::vector<char> t_spoiled;
 thread_local int t_quiet = 0;
+// Inside Parts: the winners used so far, by the key without its batch.
+thread_local std::optional<std::unordered_map<std::string, std::string>> t_parts;
 
 std::vector<std::string> words(std::string_view s) {
     std::istringstream in{std::string(s)};
@@ -199,9 +202,12 @@ EntryPtr find_or_open(State& s, const RuleSet& set, std::string_view device, std
 
 }  // namespace
 
-Mode mode() {
+Mode mode(bool gpu) {
     const EnvValue& env = settings().selection.select_mode;
-    if (!env.is_set() || env.value().empty() || env.value() == "tables") return Mode::tables;
+    if (!env.is_set() || env.value().empty())
+        return gpu && !settings().selection.tuned_dir.is_set() && !select::detail::tables_replaced() ? Mode::race
+                                                                                                     : Mode::tables;
+    if (env.value() == "tables") return Mode::tables;
     if (env.value() == "rules") return Mode::rules;
     if (env.value() == "race") return Mode::race;
     throw ::batchlas::invalid_argument("select: BATCHLAS_SELECT=\"" + env.value() + "\" is not tables, rules or race");
@@ -255,6 +261,17 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
              const std::function<bool(const std::string&)>& runnable) {
     Ticket t;
     if (set.arms < 2) return t;
+    std::string* kept = nullptr;
+    if (t_parts) {
+        Key any_batch = key;
+        std::erase_if(any_batch, [](const KeyField& f) { return f.name == "batch"; });
+        kept = &(*t_parts)[memo_key(set, device, dtype, any_batch)];
+        if (!kept->empty() && runnable(*kept)) {
+            t.tag = "raced";
+            t.spelling = *kept;
+            return t;
+        }
+    }
     State& s = state();
     std::unique_lock<std::recursive_mutex> lock(s.mu);
     const EntryPtr e = find_or_open(s, set, device, dtype, key, runnable);
@@ -263,6 +280,7 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
         lock.unlock();  // a settled entry never changes
         t.tag = "raced";
         if (runnable(e->winner)) t.spelling = e->winner;
+        if (kept && kept->empty()) *kept = t.spelling;
         return t;
     }
     // Next: the least-run arm in rule order. A call that is not timed takes the leader so far.
@@ -380,6 +398,13 @@ Ticket::~Ticket() {
 Quiet::Quiet(bool on) : on_(on) { t_quiet += on; }
 Quiet::~Quiet() { t_quiet -= on_; }
 bool Quiet::on() { return t_quiet > 0; }
+
+Parts::Parts(bool split) : owner_(split && !t_parts) {
+    if (owner_) t_parts.emplace();
+}
+Parts::~Parts() {
+    if (owner_) t_parts.reset();
+}
 
 std::size_t raced_calls() {
     State& s = state();

@@ -157,6 +157,7 @@ Event ormqr_blocked_impl(Queue& ctx,
     const bool transpose_apply = (trans != Transpose::NoTrans);
 
     // a and c carry one mask (ormqr_blocked attaches it to both); batch_range slices it per part.
+    const select::race::Parts one_winner(chunk < batch_all);
     for (int b0 = 0, batch = 0; b0 < batch_all; b0 += batch) {
         batch = batch_all - b0 < 2 * chunk ? batch_all - b0 : chunk;   // the last part takes the remainder
         const auto a = a_all.batch_range(b0, batch);

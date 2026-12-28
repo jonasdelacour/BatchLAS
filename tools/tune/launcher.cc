@@ -26,6 +26,7 @@
 
 int main(int argc, char** argv) {
     if (BATCHLAS_TUNE_OPENBLAS_CORETYPE[0] != '\0') ::setenv("OPENBLAS_CORETYPE", BATCHLAS_TUNE_OPENBLAS_CORETYPE, 0);
+    ::setenv("BATCHLAS_SELECT", "tables", 0);  // a race inside an arm would spoil its timing
     char self[PATH_MAX];
 #ifdef __APPLE__
     std::uint32_t size = sizeof(self);

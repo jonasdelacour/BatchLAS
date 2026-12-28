@@ -8,6 +8,7 @@
 //
 // Belongs in EXTENSIONS_FACTORIZATION_SOURCES: it shares no device symbol with any other cluster.
 
+#include <src/select/race.hh>
 #include <src/ops/sytrf/sytrf_native.hh>
 #include <batchlas/device/lapack/sytrf.hh>
 #include <batchlas/device/lapack/sytrs.hh>
@@ -435,6 +436,7 @@ Event sytrf_blocked_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::
     const bool info_requested = info_out.size() >= static_cast<std::size_t>(batch);
     const Span<const std::uint8_t> mask = detail::call_mask("sytrf_blocked", A);
     auto sync = [&] { if (!ctx.in_order()) ctx.wait(); };
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;
         Scalar* const a = A.data_ptr() + static_cast<std::ptrdiff_t>(b0) * stra;

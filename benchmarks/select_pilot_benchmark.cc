@@ -543,6 +543,7 @@ int main(int argc, char** argv) {
     const std::string ops = argc > 3 ? argv[3] : "all";
     if (argc > 5) g_max_bytes = std::stod(argv[5]) * 1024 * 1024;
     ScopedEnvVar cache("BATCHLAS_RACE_CACHE", "off");
+    ScopedEnvVar reference("BATCHLAS_SELECT", "tables");  // inside the pinned runs; each mode sets its own
     Queue q(Device(argc > 4 ? argv[4] : "gpu"), kBackend);
     std::printf("# device %s seed %u\nop,dtype,shape,best_arm,best_ms,tables,rules,race,race_calls,race_lost_calls\n",
                 q.device().get_name().c_str(), seed);

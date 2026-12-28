@@ -193,6 +193,7 @@ Event orgqr_blocked_dispatch(Queue& ctx,
     BumpAllocator pool(workspace);
     auto ws = orgqr_blocked_layout<Scalar>(ctx, pool, m, n, part, apply_bytes);
 
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;   // the last part takes the remainder
         const auto Apart = A.batch_range(b0, cb);
