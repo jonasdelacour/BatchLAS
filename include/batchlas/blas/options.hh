@@ -1843,13 +1843,6 @@ template <Backend Back, typename Scalar, MatrixFormat MFormat>
 inline Event spmm(Queue& ctx, const MatrixView<Scalar, MFormat>& A,
                   const MatrixView<Scalar, MatrixFormat::Dense>& B,
                   const MatrixView<Scalar, MatrixFormat::Dense>& C, const SpmmOptions<Scalar>& opts = {}) {
-    // The positional spmm checks no shapes, so this spelling does.
-    const bool ta = opts.transA != Transpose::NoTrans, tb = opts.transB != Transpose::NoTrans;
-    detail::require_same_batch("spmm", "A", A, "B", B);
-    detail::require_same_batch("spmm", "A", A, "C", C);
-    if ((ta ? A.rows() : A.cols()) != (tb ? B.cols() : B.rows()) || (ta ? A.cols() : A.rows()) != C.rows() ||
-        (tb ? B.rows() : B.cols()) != C.cols())
-        throw batchlas::invalid_argument("spmm: op(A) op(B) does not conform to C");
     auto lease = ctx.workspace(
         spmm_buffer_size<Back, Scalar>(ctx, A, B, C, opts.alpha, opts.beta, opts.transA, opts.transB));
     return spmm<Back, Scalar>(ctx, A, B, C, opts.alpha, opts.beta, opts.transA, opts.transB, lease.span());

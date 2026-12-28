@@ -454,44 +454,61 @@ TYPED_TEST(SpmmCandidates, ZeroExtentsAreAccepted) {
             }
 }
 
-// §8.2 (R3): Direct's can_run against the oracle on shapes straddling each of its terms. Its
-// driver has no checks of its own (a refused shape would read out of bounds), so refusal is
-// checked through the pin and acceptance through a correct answer.
-TYPED_TEST(SpmmCandidates, CanRunEqualsTheOracle) {
+// Views that do not describe one product are refused on every route, by the call and by its size
+// query, with C untouched. No driver or vendor checks them, so a call that got through would read or
+// write out of bounds. A is 8 x 6 and nrhs 3, so no two extents agree by accident.
+TYPED_TEST(SpmmCandidates, MismatchedViewsThrowOnEveryRoute) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
-    const C direct{sp::Direct{}};
-    Spec s{8, 6, 3, 3};
-    {
-        auto p = make<T>(s);
-        ASSERT_TRUE(this->pin_accepted(direct, p)) << "the control shape";
-        expect_correct(*this->ctx, p, "control");
-    }
-    struct Bad { const char* what; int a_rows, a_cols, b_rows, b_cols, c_rows, c_cols, ab, bb, cb, ostride; };
-    const Bad cases[] = {{"opA cols != opB rows", 8, 6, 5, 3, 8, 3, 3, 3, 3, 11},
-                         {"C rows != opA rows", 8, 6, 6, 3, 7, 3, 3, 3, 3, 11},
-                         {"C cols != opB cols", 8, 6, 6, 3, 8, 2, 3, 3, 3, 11},
-                         {"B batch != A batch", 8, 6, 6, 3, 8, 3, 3, 2, 3, 11},
-                         {"C batch != A batch", 8, 6, 6, 3, 8, 3, 3, 3, 2, 11},
-                         {"offset stride m (needs m + 1)", 8, 6, 6, 3, 8, 3, 3, 3, 3, 8}};
-    for (const auto& k : cases) {
-        auto p = make<T>(s);
-        const Csr<T> A(p.val.data(), p.ro.data(), p.ci.data(), k.a_rows, k.a_cols, NonZeros{p.cap}, p.vstride,
-                       k.ostride, k.ab);
-        const Dense<T> Bm(p.mem.data() + p.boff, k.b_rows, k.b_cols, p.ldb, p.sb, k.bb);
-        const Dense<T> Cm(p.mem.data() + p.coff, k.c_rows, k.c_cols, p.ldc, p.sc, k.cb);
-        const Pin pin("spmm", direct);
-        try {
-            (void)spmm<B, T>(*this->ctx, A, Bm, Cm, p.alpha, p.beta, Transpose::NoTrans, Transpose::NoTrans,
-                             Span<std::byte>());
-            this->ctx->wait();
-            ADD_FAILURE() << k.what << ": direct was accepted";
-        } catch (const std::invalid_argument& e) {
-            EXPECT_NE(std::string(e.what()).find("cannot run this shape"), std::string::npos) << k.what;
+    const ScopedEnvVar clear("BATCHLAS_SPMM_ROUTE", nullptr);
+    struct Bad { const char* what; int dk, dbn, dm, dcn, dbb, dcb, ostride; const char* says; };
+    const char* const dims = "spmm: incompatible dimensions";
+    const Bad cases[] = {{"op(B) rows short", -1, 0, 0, 0, 0, 0, 11, dims}, {"op(B) rows long", 1, 0, 0, 0, 0, 0, 11, dims},
+                         {"op(B) cols", 0, -1, 0, 0, 0, 0, 11, dims},       {"C rows short", 0, 0, -1, 0, 0, 0, 11, dims},
+                         {"C rows long", 0, 0, 1, 0, 0, 0, 11, dims},       {"C cols", 0, 0, 0, -1, 0, 0, 11, dims},
+                         {"B batch", 0, 0, 0, 0, -1, 0, 11, dims},          {"C batch", 0, 0, 0, 0, 0, -1, 11, dims},
+                         {"offset stride m", 0, 0, 0, 0, 0, 0, 8, "spmm: A needs an offset stride"}};
+    for (Transpose ta : kAllTrans)
+        for (Transpose tb : kAllTrans) {
+            const Spec s{8, 6, 3, 3, ta, tb};
+            auto p = make<T>(s);
+            const bool an = ta == Transpose::NoTrans, bn = tb == Transpose::NoTrans;
+            for (const auto& k : cases) {
+                const Csr<T> A(p.val.data(), p.ro.data(), p.ci.data(), s.m, s.k, NonZeros{p.cap}, p.vstride, k.ostride,
+                               s.batch);
+                const int kb = (an ? s.k : s.m) + k.dk, nb = s.nrhs + k.dbn;
+                const Dense<T> Bm(p.mem.data() + p.boff, bn ? kb : nb, bn ? nb : kb, p.ldb, p.sb, s.batch + k.dbb);
+                const Dense<T> Cm(p.mem.data() + p.coff, (an ? s.m : s.k) + k.dm, s.nrhs + k.dcn, p.ldc, p.sc,
+                                  s.batch + k.dcb);
+                auto refused = [&](const std::string& route) {
+                    const std::string what = std::string(k.what) + " " + route + " " + label(s);
+                    auto expect = [&](const char* fn, auto&& call) {
+                        try {
+                            call();
+                            this->ctx->wait();
+                            ADD_FAILURE() << what << ": " << fn << " accepted it";
+                        } catch (const batchlas::invalid_argument& e) {
+                            EXPECT_NE(std::string(e.what()).find(k.says), std::string::npos)
+                                << what << " " << fn << ": " << e.what();
+                        }
+                    };
+                    expect("spmm_buffer_size", [&] {
+                        (void)spmm_buffer_size<B, T>(*this->ctx, A, Bm, Cm, p.alpha, p.beta, ta, tb);
+                    });
+                    expect("spmm", [&] {
+                        UnifiedVector<std::byte> ws(1 << 16);
+                        (void)spmm<B, T>(*this->ctx, A, Bm, Cm, p.alpha, p.beta, ta, tb, ws.to_span());
+                    });
+                };
+                refused("auto");
+                for (const C& c : sp::candidates<T>()) {
+                    const Pin pin("spmm", c);
+                    refused(select::to_string(c));
+                }
+            }
+            for (std::size_t e = 0; e < p.mem.size(); ++e)
+                ASSERT_TRUE(same_bits(p.mem[e], p.mem0[e])) << label(s) << ": a refused call wrote element " << e;
         }
-        for (std::size_t e = 0; e < p.mem.size(); ++e)
-            ASSERT_TRUE(same_bits(p.mem[e], p.mem0[e])) << k.what << ": a refused call wrote element " << e;
-    }
 }
 
 // R5: a Direct-routed call sizes exactly 0 bytes and never consults the vendor sizer (whose plan

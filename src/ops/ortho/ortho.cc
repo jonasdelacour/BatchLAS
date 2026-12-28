@@ -515,8 +515,12 @@ size_t ortho_buffer_size(Queue& ctx,
         algo = OrthoAlgorithm::Householder;
     }
 
-    return  BumpAllocator::allocation_size<std::byte>(ctx, ortho_buffer_size<B>(ctx, A.with_batch_mask(mask), transA, algo)) +
-            BumpAllocator::allocation_size<Scalar>(ctx, static_cast<std::size_t>(batch_size) * nM * nA);
+    // The run path's allocation sequence, measured: a hand sum leaves out the alignment padding.
+    return workspace_bytes([&](BumpAllocator& pool) {
+        (void)pool.allocate<Scalar>(ctx, static_cast<std::size_t>(batch_size) * nM * nA);
+        (void)pool.allocate<std::byte>(ctx, ortho_buffer_size<B>(ctx, A.with_batch_mask(mask), transA, algo));
+        return 0;
+    });
 }
 
 #define ORTHO_INSTANTIATE(back, fp) \
