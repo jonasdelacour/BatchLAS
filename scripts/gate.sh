@@ -191,16 +191,17 @@ print(" ".join("%s=%s->%s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(s
     fi
 
     # TEMPORARY diagnostic (PR 304): why an unchanged tree relinks everything.
-    cmake --build "$dir" -- -n --debug=b 2>/dev/null | grep -E "newer than target|does not exist" |
-        grep -vE "compiler_depend|depend.internal" > "$dir/gate/why-build.txt" || true
-    note "$kind: why: $(grep -c . "$dir/gate/why-build.txt") lines"
-    { grep newer "$dir/gate/why-build.txt" | sed "s/.*Prerequisite '\([^']*\)'.*/\1/" | sort | uniq -c | sort -rn | head -n 25
-      grep "target '[^']*\.so" "$dir/gate/why-build.txt" | head -n 25
-      grep -E "File '[^']*\.(so[.0-9]*|a|cc|hh|h|txt|cmake|o)' does not" "$dir/gate/why-build.txt" | head -n 25
-      ls -la --time-style=full-iso -t "$dir/src/" 2>/dev/null | grep '\.so\.' | head -n 30; } | sed "s#^#why: #" || true
-
+    make --version | head -n 1
+    export MAKEFLAGS=--debug=b
+    ls -la --time-style=full-iso "$dir"/src/*.so.2.0.1 | sed 's/^/before: /'
     t0=$(date +%s); rc=0
     BATCHLAS_FULL_BUILD=1 "$here/b" -B "$dir" > "$dir/gate/build.out" 2>&1 || rc=$?
+    unset MAKEFLAGS
+    { ls -la --time-style=full-iso "$dir"/src/*.so.2.0.1
+      f=$(ls -t "$dir"/logs/*-all.log | head -n 1)
+      grep -nE "libbatchlas_(core|backends_cuda|util)\.so" "$f" | head -n 60
+      grep -nE "Must remake target '[^']*(\.so|\.a|\.o|_tests|\.cc)[^/]*'" "$f" | head -n 60
+      grep -nE "Linking" "$f" | head -n 30; } | cut -c1-300 | sed 's/^/why: /' || true
     note "$kind: build exit $rc in $(elapsed $(( $(date +%s) - t0 ))) ($(grep -o '[^ ]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1))"
     local log; log=$(grep -o '[^ (]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1)
     [ ! -f "$log" ] || note "$kind: $(grep -c 'Building CXX object' "$log") objects compiled, $(grep -c 'Linking CXX' "$log") binaries linked$(sed -n 's/.*Building CXX object \(.*\)/ \1/p' "$log" | head -n 3 | tr -d '\n' | sed 's/^/; first compiled:/')"
