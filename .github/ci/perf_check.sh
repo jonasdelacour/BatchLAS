@@ -38,6 +38,9 @@ bench=$(find "$tree" -type f -name select_pilot_benchmark -perm -u+x | head -n 1
 
 gpu=$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv,noheader,nounits \
     | sort -t, -k2,2n -k3,3n | head -n 1 | cut -d, -f1)
+# An idle GPU clocks at 210 MHz: a run of a few seconds read 1.26x slower than a long one.
+echo "perf: warming GPU $gpu up"
+benchmarks/gpu_guard.sh "$gpu" "$bench" 20 1 gemm,syev > /dev/null
 # shellcheck disable=SC2086
 for seed in $seeds; do
     benchmarks/gpu_guard.sh "$gpu" "$bench" "$shapes" "$seed" "$ops" > "$out/seed$seed.csv.part"
