@@ -193,8 +193,8 @@ print(" ".join("%s=%s->%s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(s
     t0=$(date +%s); rc=0
     BATCHLAS_FULL_BUILD=1 "$here/b" -B "$dir" > "$dir/gate/build.out" 2>&1 || rc=$?
     note "$kind: build exit $rc in $(elapsed $(( $(date +%s) - t0 ))) ($(grep -o '[^ ]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1))"
-    local log; log=$(grep -o '[^ ]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1)
-    [ ! -f "$log" ] || note "$kind: $(grep -c 'Building CXX object' "$log") objects compiled, $(grep -c 'Linking CXX' "$log") binaries linked"
+    local log; log=$(grep -o '[^ (]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1)
+    [ ! -f "$log" ] || note "$kind: $(grep -c 'Building CXX object' "$log") objects compiled, $(grep -c 'Linking CXX' "$log") binaries linked$(sed -n 's/.*Building CXX object \(.*\)/ \1/p' "$log" | head -n 3 | tr -d '\n' | sed 's/^/; first compiled:/')"
     [ "$rc" -eq 0 ]
 }
 
@@ -256,6 +256,7 @@ test_tree() {
     [ -z "$spid" ] || wait "$spid" || true
     children=()
     reset_cost_data "$dir" "$junit"
+    [ -z "$picked" ] || filter=("(selected)")
     tnote "$kind: ctest ${filter[*]:-(full)}${gpu:+ on CUDA_VISIBLE_DEVICES=$gpu}${cus:+ DPCPP_CPU_NUM_CUS=$cus} exit $rc in $(elapsed $(( $(date +%s) - t0 ))): $(grep -E 'tests passed|tests failed' "$dir/gate/ctest.out" | tail -n 1)"
     if [ -f "$dir/gate/rss.tsv" ]; then
         tnote "$kind: $(python3 "$here/gate_rss.py" --summary "$dir/gate/rss.tsv" --exact "$dir/gate/ctest-maxrss.txt") ($dir/gate/rss.tsv)"
