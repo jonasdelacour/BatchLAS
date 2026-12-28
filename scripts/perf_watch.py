@@ -65,6 +65,8 @@ def read(paths):
             lines = f.read().splitlines()
         devices.update(m[1] for m in (re.match(r"# device (.*) seed \d+$", x) for x in lines) if m)
         for rec in csv.DictReader(x for x in lines if x and not x.startswith("#")):
+            if rec["op"] == "op":  # files of single ops joined into one repeat the header
+                continue
             row = Row(rec)
             rows.setdefault(row.key, row)
     if not rows:
