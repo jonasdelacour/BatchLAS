@@ -14,8 +14,9 @@ of an entry that runs a binary of the tree covers
     library object that defines it, transitively (`nm`), and the commands that linked them;
   - the repository files its objects name by path, and the scripts on its command line;
   - the shared libraries outside the tree, the SYCL toolchain, the GPU driver and the OpenCL drivers.
-An entry that runs no binary of the tree (a script) is always selected, and so is every entry when
-the tree cannot be read. Kernels chosen at run time are covered: the code that chooses must
+An entry that runs no binary of the tree (a script) is always selected, unless its REQUIRED_FILES
+property lists the files and directories it reads: their contents are its fingerprint then. Every
+entry is selected when the tree cannot be read. Kernels chosen at run time are covered: the code that chooses must
 reference what it can choose. Not covered: a test that passes by luck. The nightly run therefore
 uses --all, which selects everything and still records. Design: docs/ci.md#which-tests-run.
 Linux (ELF) only.
@@ -204,6 +205,12 @@ def registered(build, label_exclude):
     return out
 
 
+def own_scripts(command, exe=None):
+    """Hashes of the repository files on a command line, but for EXE."""
+    return [file_sha(a) for a in command if a.startswith(REPO + os.sep) and os.path.isfile(a)
+            and os.path.realpath(a) != exe]
+
+
 def fingerprints(build, entries):
     """{name: fingerprint, or None for an entry that must always run}."""
     try:
@@ -215,7 +222,9 @@ def fingerprints(build, entries):
     for _, name, command, props in entries:
         exe = next((os.path.realpath(a) for a in command if os.path.realpath(a) in tree.exes), None)
         if exe is None:
-            out[name] = None
+            inputs = props.get("REQUIRED_FILES")
+            read = ["%s %s" % (p, tree_sha(p)) for p in inputs or [] if os.path.exists(p)]
+            out[name] = sha(json.dumps([base, read, command, props, own_scripts(command)], sort_keys=True)) if inputs else None
             continue
         if exe not in per_exe:
             try:
@@ -231,9 +240,8 @@ def fingerprints(build, entries):
             except (OSError, RuntimeError) as e:
                 print("reachable_tests: %s always runs: %s" % (name, e), file=sys.stderr)
                 per_exe[exe] = None
-        scripts = [file_sha(a) for a in command if a.startswith(REPO + os.sep) and os.path.isfile(a)
-                   and os.path.realpath(a) != exe]
-        out[name] = per_exe[exe] and sha(json.dumps([base, per_exe[exe], command, props, scripts], sort_keys=True))
+        out[name] = per_exe[exe] and sha(json.dumps([base, per_exe[exe], command, props, own_scripts(command, exe)],
+                                                    sort_keys=True))
     return out, tree
 
 
@@ -302,6 +310,8 @@ add_test(NAME a_again COMMAND t_a ${A_ARG})
 add_test(NAME b COMMAND sh ${CMAKE_SOURCE_DIR}/wrap.sh $<TARGET_FILE:t_b>)
 add_test(NAME data COMMAND t_data)
 add_test(NAME script COMMAND sh -c true)
+add_test(NAME declared COMMAND sh -c true)
+set_property(TEST declared PROPERTY REQUIRED_FILES ${CMAKE_SOURCE_DIR}/read)
 """,
     "a.cc": "int shared(); int a() { return shared() - 1; }\n",
     "b.cc": "int shared() { return 1; } int unused() { return 5; }\n"
@@ -312,6 +322,7 @@ add_test(NAME script COMMAND sh -c true)
               "int two(); int main() { return testing::init() + two() - 2; }\n",
     "t_data.cc": "#include <cstdio>\nint main() { std::FILE* f = std::fopen(DATA, \"r\"); return !f; }\n",
     "data.txt": "1\n",
+    "read/x.txt": "1\n",
     "wrap.sh": 'exec "$1"\n',
 }
 
@@ -322,7 +333,9 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         REPO = src = os.path.realpath(tmp)
         build, store, plan, junit = (os.path.join(src, n) for n in ("build", "store.json", "plan.json", "junit.xml"))
-        always, every = {"script"}, {"a", "a_again", "b", "data", "script"}
+        always, binaries = {"script"}, {"a", "a_again", "b", "data"}
+        every = binaries | {"script", "declared"}
+        os.mkdir(os.path.join(src, "read"))
 
         def write(name, text):
             with open(os.path.join(src, name), "w", encoding="utf-8") as f:
@@ -353,9 +366,10 @@ def self_test():
                 ("a.cc", "- 1", "- 1 + 0 * shared()", {"a", "a_again"}),
                 ("b.cc", "return 5", "return 6", {"a", "a_again", "b"}),
                 ("start.cc", "return 2", "int x = 2; return x", {"b"}),
-                ("start.cc", "int two();", "int shared(); int early = shared(); int two();", every),
+                ("start.cc", "int two();", "int shared(); int early = shared(); int two();", binaries),
                 ("t_data.cc", "!f", "f == nullptr ? 2 : 0", {"data"}),
                 ("data.txt", "1", "2", {"data"}),
+                ("read/x.txt", "1", "2", {"declared"}),
                 ("wrap.sh", "exec", "exec env", {"b"}),
                 ("CMakeLists.txt", "t_a ${A_ARG}", "t_a x", {"a_again"}),
                 ("CMakeLists.txt", "COMMAND t_data)", "COMMAND t_data)\nset_tests_properties(data PROPERTIES TIMEOUT 9)",

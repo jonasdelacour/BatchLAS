@@ -50,8 +50,9 @@ The link is what the code *can* call, not what it did call, so a kernel chosen a
 every test that reaches the choice: a change to `gemm` still runs more than half of the suite.
 
 **Every test runs** on the nightly, with `run_nightly` ticked, when `include/batchlas/version.hh`
-changes (a release), and when the build tree or the record cannot be read. These always run: entries
-that run no binary of the tree (scripts, `consumer_package_tests`), and tests that failed last time.
+changes (a release), and when the build tree or the record cannot be read. These always run: tests
+that failed last time, and entries that run no binary of the tree (scripts, `consumer_package_tests`),
+unless the ctest property `REQUIRED_FILES` lists what they read (`device_header_only_tests`).
 The run page says how many were selected. A skipped test passed with this same code, but maybe by
 luck: the nightly is what catches a flaky one.
 

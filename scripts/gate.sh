@@ -190,18 +190,8 @@ print(" ".join("%s=%s->%s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(s
         rm -f "$dir/gate-seed-cache.txt" "$dir/gate-seed-config.h"
     fi
 
-    # TEMPORARY diagnostic (PR 304): why an unchanged tree relinks everything.
-    make --version | head -n 1
-    export MAKEFLAGS=--debug=b
-    ls -la --time-style=full-iso "$dir"/src/*.so.2.0.1 | sed 's/^/before: /'
     t0=$(date +%s); rc=0
     BATCHLAS_FULL_BUILD=1 "$here/b" -B "$dir" > "$dir/gate/build.out" 2>&1 || rc=$?
-    unset MAKEFLAGS
-    { ls -la --time-style=full-iso "$dir"/src/*.so.2.0.1
-      f=$(ls -t "$dir"/logs/*-all.log | head -n 1)
-      grep -nE "libbatchlas_(core|backends_cuda|util)\.so" "$f" | head -n 60
-      grep -nE "Must remake target '[^']*(\.so|\.a|\.o|_tests|\.cc)[^/]*'" "$f" | head -n 60
-      grep -nE "Linking" "$f" | head -n 30; } | cut -c1-300 | sed 's/^/why: /' || true
     note "$kind: build exit $rc in $(elapsed $(( $(date +%s) - t0 ))) ($(grep -o '[^ ]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1))"
     local log; log=$(grep -o '[^ (]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1)
     [ ! -f "$log" ] || note "$kind: $(grep -c 'Building CXX object' "$log") objects compiled, $(grep -c 'Linking CXX' "$log") binaries linked$(sed -n 's/.*Building CXX object \(.*\)/ \1/p' "$log" | head -n 3 | tr -d '\n' | sed 's/^/; first compiled:/')"
