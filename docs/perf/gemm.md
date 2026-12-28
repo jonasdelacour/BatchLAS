@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX 4090 (sm_89) and RTX PRO 6000 Blackwell Max-Q (sm_120, threadripper02), CUDA 13.2, /opt/dpcpp-cuda
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 gemm selects through flat kernel selection (@ref design_flat_selection). This page lists the choices, what each
 `tuned/gemm.*` table ranks first, the measurements behind each window, and per kernel the facts the code comments
 cite. `tuned/gemm.sm_89.txt` is transcribed from the old router (`424a45bc`) and untimed. `tuned/gemm.sm_120.txt`
@@ -639,7 +642,7 @@ before the barrier (\f$48^3\f$ \f$\beta = 1\f$: 0.91× → 1.09×); at \f$\beta 
 sm_89, 2026-09-27, batch 32768, vs cuBLAS (\f$\beta = 0\f$ / \f$\beta = 1\f$): 33 2.30 / 1.94; 48 1.36 / 1.15; **56 1.23 / 1.08**; at 48 the
 win holds from batch 64 (1.33 / 1.43). \f$57\ldots64\f$ keeps \f$\mathrm{NB} = 64\f$ (a tiled \f$\mathrm{NB} = 64\f$ measured 0.89-0.91×). So `small` ranks
 first in exactly the 72 float NN square rows up to 48 at \f$\mathrm{batch} \ge 64\f$; 49-64 and batch 1/63 rank `vendor`
-(`GemmTranscribedTable.Sm89BracketsTheTranscribedVendorEdges`: \f$48^3\f$ `small`, \f$49^3\f$ and \f$52^3\f$ `vendor`).
+(\f$48^3\f$ `small`, \f$49^3\f$ and \f$52^3\f$ `vendor`).
 
 ### GEMM: complex small and the staged transposed-A row
 

@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
-// getri (flat-kernel-selection.md §4.3, R1): select::run takes the first entry of the nearest
-// tuned/getri.<device>.txt row that can_run() admits. Blocked writes P into C and solves with two
-// public trsm calls (each picks its own kernel); Vendor is cublas<t>getriBatched / rocsolver / LAPACKE.
-//
-// getri_buffer_size has no C, so the key and can_run read A alone and both entry points reach the same
-// choice (R5). Sizing runs under BumpAllocator::measuring() (inv.cc): nothing here touches the workspace
-// or dereferences A.data_ptr().
+// getri (flat-kernel-selection.md §4.3, R1): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Blocked writes P into C and solves with two public trsm calls (each picks
+// its own kernel); Vendor is cublas<t>getriBatched / rocsolver / LAPACKE.  getri_buffer_size has no C, so
+// the key and can_run read A alone and both entry points reach the same choice (R5). Sizing runs under
+// BumpAllocator::measuring() (inv.cc): nothing here touches the workspace or dereferences A.data_ptr().
 
 #include <batchlas/backend_config.h>
 

@@ -23,7 +23,7 @@
 #include <src/ops/gemm/choice.hh>
 #include <src/ops/gemm/gemm_kernels.hh>
 #include <src/util/resident_capacity.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/usm_bulk_copy.hh>
 #include <tests/test_support/coverage_rows.hh>
 
@@ -465,7 +465,7 @@ struct Spec {
 
 // A, B and C live in one buffer of a large finite poison. Packed: contiguous operands with
 // 16-byte bases (layout=packed). Strided: ld = rows + 3, an odd batch stride, odd bases. Gap1: the
-// tuner's strided cell, ld = rows + 1, odd stride and bases (one poison element per column). Padded:
+// strided cell, ld = rows + 1, odd stride and bases (one poison element per column). Padded:
 // 16-byte bases, ld and stride multiples of 4 but neither natural (an aligned-leg view). OddLd:
 // every item's base 16-byte aligned, ld odd. ItemSkew: Padded's ld, stride = 1 (mod 4), so item i
 // starts i (mod 4) elements past a 16-byte boundary. Ld2: Padded with ld = 2 (mod 4), so
@@ -717,21 +717,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return tail.substr(0, tail.find(' '));
 }
 
-struct TableGuard {
-    ~TableGuard() { select::testing::use_embedded_tables(); }
-};
-
-// A synthetic gemm table for (dtype, device), every other embedded table kept.
-std::vector<std::pair<std::string, std::string>> with_gemm_table(const std::string& dtype, const std::string& dev,
-                                                                 const std::string& rows) {
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("gemm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("gemm." + dtype + "." + dev + ".txt",
-                       "# op=gemm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: ta:exact tb:exact layout:exact m:log n:log k:log batch:log\n" + rows);
-    return files;
-}
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -1868,7 +1854,7 @@ TYPED_TEST(GemmCandidates, BetaZeroKeepsNegativeZeroOnEveryNativeChoice) {
 // WP-B, the C epilogue of every reg and wide tile at a saturating batch, 7 distinct problems, beta != 0
 // (C is read). 256 x 256 x 16 strided: every group interior, odd ldc, so the staged store (wide at
 // 16-byte scalars stores direct, already coalesced). 200 x 136 x 8 ragged on four layouts: ld = m + 1
-// (the tuner's strided cell; the poison element under each column is read or written by an
+// (a strided cell; the poison element under each column is read or written by an
 // off-by-one predicate or an ldc derived from m); padded (16-byte columns: interior groups take
 // the band store, edge groups the staged one); 16-byte bases at an odd ld (only the ldc term of the
 // band-store test refuses it); and item-skewed (ldc a multiple of 4, every item's base at another
@@ -2822,30 +2808,28 @@ TYPED_TEST(GemmCandidates, ScopedPinBeatsTheEnvironment) {
     expect_gemm(*this->ctx, r, "outer direct");
 }
 
-// key_of's every field reaches choose(): a synthetic table for this device whose winner changes
+// key_of's every field reaches choose(): synthetic rows whose winner changes
 // with ta, tb (a real ConjTrans folds to T, a complex one has its own row), layout, m, n, k and
 // batch alone. Fixing a field in key_of turns exactly its probe red.
 TYPED_TEST(GemmCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEMM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
     // The ConjTrans rows' winner: wide 64x64, or 32x32 where 64x64 is over the budget (complex<float> on Metal).
     const std::string wide_c = wide_fits<T>(*wide_row(og::Wide{64, 64, 16})) ? "wide:m=64:n=64:k=16" : "wide:m=32:n=32:k=16";
     std::string rows =
-        "ta=N tb=N layout=packed m=16 n=16 k=16 batch=128 | direct 1 | tiled 2\n"
-        "ta=T tb=N layout=packed m=16 n=16 k=16 batch=128 | tiled 1 | direct 2\n"
-        "ta=N tb=T layout=packed m=16 n=16 k=16 batch=128 | tiled 1 | direct 2\n"
-        "ta=N tb=N layout=strided m=16 n=16 k=16 batch=128 | tiled 1 | direct 2\n"
-        "ta=N tb=N layout=packed m=128 n=16 k=16 batch=128 | tiled 1 | direct 2\n"
-        "ta=N tb=N layout=packed m=16 n=128 k=16 batch=128 | tiled 1 | direct 2\n"
-        "ta=N tb=N layout=packed m=16 n=16 k=128 batch=128 | tiled 1 | direct 2\n"
-        "ta=N tb=N layout=packed m=16 n=16 k=16 batch=4096 | tiled 1 | direct 2\n";
+        "ta=N tb=N layout=packed m=16 n=16 k=16 batch=128 | direct | tiled\n"
+        "ta=T tb=N layout=packed m=16 n=16 k=16 batch=128 | tiled | direct\n"
+        "ta=N tb=T layout=packed m=16 n=16 k=16 batch=128 | tiled | direct\n"
+        "ta=N tb=N layout=strided m=16 n=16 k=16 batch=128 | tiled | direct\n"
+        "ta=N tb=N layout=packed m=128 n=16 k=16 batch=128 | tiled | direct\n"
+        "ta=N tb=N layout=packed m=16 n=128 k=16 batch=128 | tiled | direct\n"
+        "ta=N tb=N layout=packed m=16 n=16 k=128 batch=128 | tiled | direct\n"
+        "ta=N tb=N layout=packed m=16 n=16 k=16 batch=4096 | tiled | direct\n";
     if constexpr (kCx<T>)
-        rows += "ta=C tb=N layout=packed m=16 n=16 k=16 batch=128 | " + wide_c + " 1 | direct 2\n"
-                "ta=N tb=C layout=packed m=16 n=16 k=16 batch=128 | " + wide_c + " 1 | direct 2\n";
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(with_gemm_table(dtype, dev, rows)));
+        rows += "ta=C tb=N layout=packed m=16 n=16 k=16 batch=128 | " + wide_c + " | direct\n"
+                "ta=N tb=C layout=packed m=16 n=16 k=16 batch=128 | " + wide_c + " | direct\n";
+    const OrderGuard restore;
+    test_support::use_rows("gemm", rows);
     const std::string conj = kCx<T> ? wide_c : "tiled";
     struct Probe { Spec s; std::string expect; const char* field; };
     const Probe probes[] = {
@@ -2904,10 +2888,10 @@ TYPED_TEST(GemmCandidates, TraceKeyFoldsAndClassifiesLayout) {
     EXPECT_NE(line.find("layout=strided"), std::string::npos) << line;
 }
 
-// Auto against the shipped table this device reads (shipped_table_pick.hh) at the cells the old
+// Auto against the shipped rules (shipped_rule_pick.hh) at the cells the old
 // router's windows bracketed: the first entry of the nearest row that runs, the vendor skipped
-// vendor-free. A regenerated table changes the expectation, not the test.
-TYPED_TEST(GemmCandidates, AutoReadsTheSm89TranscribedTable) {
+// vendor-free. A refit changes the expectation, not the test.
+TYPED_TEST(GemmCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEMM_ROUTE", nullptr);
     std::vector<Spec> rows;
@@ -2927,33 +2911,30 @@ TYPED_TEST(GemmCandidates, AutoReadsTheSm89TranscribedTable) {
                               {"m", s.m}, {"n", s.n}, {"k", s.k}, {"batch", s.batch}};
         // One problem per row: every probe and the Auto call restore it first.
         auto p = make_problem<T>(s);
-        const std::string want = test_utils::shipped_table_pick<C>(
+        const std::string want = test_utils::shipped_rule_pick<C>(
             "gemm", select::dtype_name<T>(), select::device_of<TestFixture::B>(*this->ctx), key, [&] {
                 p.restore();
                 this->run(p);
             });
-        ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+        ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
         p.restore();
         EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << label(s);
         expect_gemm(*this->ctx, p, "auto " + label(s));
     }
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort, direct.
+// With an order naming only the vendor, a vendor-free build takes the last resort, direct.
 TYPED_TEST(GemmCandidates, VendorFreeLastResortIsDirect) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEMM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(
-        with_gemm_table(dtype, dev, "ta=N tb=N layout=packed m=64 n=64 k=64 batch=128 | vendor 1\n")));
+    const OrderGuard restore;
+    test_support::use_rows("gemm", "ta=N tb=N layout=packed m=64 n=64 k=64 batch=128 | vendor\n");
     for (const Spec& s : {Spec{kN, kN, 64, 64, 64, 4, Layout::Packed}, Spec{kT, kC, 300, 5, 70, 2, Layout::Strided}}) {
         auto p = make_problem<T>(s);
         std::string all;
         EXPECT_EQ(traced_choice([&] { this->run(p); }, &all), TestFixture::kVendor ? "vendor" : "direct") << label(s);
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_gemm(*this->ctx, p, "vendor-only table, " + label(s));
+        expect_gemm(*this->ctx, p, "vendor-only order, " + label(s));
     }
 }
 
@@ -3045,95 +3026,6 @@ TYPED_TEST(GemmCandidatesCpu, CpuQueueRunsNativeOnlyWithoutAHostBlas) {
     auto p = make_problem<T>(s);
     EXPECT_EQ(traced_choice([&] { call(p); }), kVendor ? "vendor" : "direct");
     expect_gemm(*this->ctx, p, "cpu auto");
-}
-
-// The transcribed sm_89 rows, read with Table::nearest directly so every device checks them
-// (AutoReadsTheSm89TranscribedTable runs Auto where sm_89 is read): small leads the float NN
-// squares to 48 and the vendor the rest of float; double is native first; complex is vendor
-// first; a real C folds to T; the old forced-name fallback follows the old kernel.
-TEST(GemmTranscribedTable, Sm89RowsHoldTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row {
-        const char* dtype; const char* ta; const char* tb; const char* layout; int m, n, k, batch;
-        std::vector<std::string> ranked;
-    };
-    const Row rows[] = {
-        {"float", "N", "N", "packed", 32, 32, 32, 128, {"small", "direct", "tiled", "vendor"}},
-        {"float", "N", "N", "packed", 64, 64, 64, 128, {"vendor", "small", "direct", "tiled"}},
-        {"float", "N", "N", "packed", 256, 256, 256, 128, {"vendor", "reg:m=128:n=128:k=8:u=1", "tiled", "direct"}},
-        {"float", "T", "N", "strided", 256, 128, 128, 128, {"vendor", "reg:m=128:n=32:k=32:u=1", "tiled", "direct"}},
-        {"float", "N", "T", "strided", 256, 32, 96, 2048, {"vendor", "tiled", "direct"}},
-        {"double", "N", "N", "packed", 16, 16, 16, 128, {"direct", "tiled", "small", "vendor"}},
-        {"double", "N", "N", "packed", 256, 256, 256, 128, {"wide:m=64:n=64:k=16", "tiled", "direct", "vendor"}},
-        {"double", "N", "T", "strided", 256, 32, 96, 2048, {"tiled", "direct", "vendor"}},
-        {"cfloat", "N", "C", "strided", 256, 32, 96, 2048, {"vendor", "wide:m=128:n=32:k=16", "tiled", "direct"}},
-        {"cfloat", "N", "N", "packed", 256, 256, 256, 128, {"vendor", "wide:m=64:n=64:k=16", "tiled", "direct"}},
-        {"cdouble", "C", "N", "strided", 32, 256, 128, 2048, {"vendor", "wide:m=32:n=128:k=16", "tiled", "direct"}}};
-    for (const Row& r : rows) {
-        const auto tables = select::tables_in_borrow_order("gemm", r.dtype, select::device_from_key("sm_89"));
-        ASSERT_FALSE(tables.empty()) << r.dtype;
-        const select::Table& t = *tables.front();
-        ASSERT_EQ(t.device, "sm_89") << r.dtype;
-        const select::Key key{{"ta", r.ta}, {"tb", r.tb}, {"layout", r.layout}, {"m", r.m},
-                              {"n", r.n},   {"k", r.k},   {"batch", r.batch}};
-        const select::TableRow* row = t.nearest(key);
-        ASSERT_NE(row, nullptr) << t.file;
-        // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-        if (held.skip(row->timed)) continue;
-        const std::string what = t.file + ":" + std::to_string(row->line);
-        std::vector<std::string> got;
-        for (const auto& e : row->ranked) got.push_back(e.spelling);
-        EXPECT_EQ(got, r.ranked) << what;
-    }
-    // No real table has a C row: key_of folds it to T before the lookup.
-    for (const char* dt : {"float", "double"}) {
-        const auto tables = select::tables_in_borrow_order("gemm", dt, select::device_from_key("sm_89"));
-        ASSERT_FALSE(tables.empty());
-        const select::Table& t = *tables.front();
-        ASSERT_GE(t.keys.size(), 2u);
-        ASSERT_EQ(t.keys[0].name, "ta");
-        ASSERT_EQ(t.keys[1].name, "tb");
-        for (const auto& row : t.rows)
-            ASSERT_TRUE(row.keys[0] != "C" && row.keys[1] != "C") << t.file << ":" << row.line;
-    }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
-}
-
-// The old preferred() edges below the grid (batch < 64, double k < 2, float native only on NN
-// squares to 48) survive nearest lookup: the transcriber brackets each on both sides.
-TEST(GemmTranscribedTable, Sm89BracketsTheTranscribedVendorEdges) {
-    struct Cell { const char* dtype; const char* ta; const char* tb; const char* layout; int m, n, k, batch; const char* first; };
-    const Cell cells[] = {
-        {"double", "N", "N", "packed", 256, 256, 256, 8, "vendor"},
-        {"double", "N", "N", "packed", 256, 256, 256, 63, "vendor"},
-        {"double", "N", "N", "packed", 256, 256, 256, 64, "wide:m=64:n=64:k=16"},
-        {"double", "N", "N", "packed", 512, 512, 1, 2048, "vendor"},
-        {"double", "N", "N", "packed", 512, 512, 2, 2048, "tiled"},
-        {"double", "N", "T", "strided", 300, 300, 1, 1000, "vendor"},
-        {"double", "T", "T", "strided", 20, 20, 1, 500, "vendor"},
-        {"float", "N", "N", "packed", 52, 52, 52, 2048, "vendor"},
-        {"float", "N", "N", "packed", 48, 48, 48, 2048, "small"},
-        {"float", "N", "N", "packed", 49, 49, 49, 2048, "vendor"},
-        {"float", "N", "N", "packed", 40, 40, 48, 2048, "vendor"},
-        {"float", "N", "N", "strided", 40, 40, 40, 2048, "small"},
-        {"float", "N", "N", "packed", 32, 32, 1, 2048, "vendor"},
-        {"float", "N", "N", "packed", 32, 32, 32, 16, "vendor"},
-        {"float", "N", "N", "packed", 32, 32, 32, 64, "small"},
-        {"float", "N", "N", "packed", 8, 8, 8, 1, "vendor"},
-        {"float", "N", "N", "packed", 2, 2, 2, 2048, "small"},
-        {"float", "N", "N", "strided", 2, 8, 8, 2048, "vendor"}};
-    for (const Cell& c : cells) {
-        const auto tables = select::tables_in_borrow_order("gemm", c.dtype, select::device_from_key("sm_89"));
-        ASSERT_FALSE(tables.empty()) << c.dtype;
-        const select::Table& t = *tables.front();
-        const select::Key key{{"ta", c.ta}, {"tb", c.tb}, {"layout", c.layout}, {"m", c.m},
-                              {"n", c.n},   {"k", c.k},   {"batch", c.batch}};
-        const select::TableRow* row = t.nearest(key);
-        ASSERT_NE(row, nullptr) << t.file;
-        EXPECT_EQ(row->ranked.front().spelling, c.first)
-            << c.dtype << " " << c.ta << c.tb << " " << c.layout << " " << c.m << "x" << c.n << "x" << c.k
-            << " batch=" << c.batch << " -> " << t.file << ":" << row->line;
-    }
 }
 
 // small's batched leg requires sub-group size 32; only the float NN tiled leg (33..56) does not.

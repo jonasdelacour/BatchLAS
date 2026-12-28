@@ -53,7 +53,7 @@ block ([`src/ops/syev/steqr/steqr_wg.cc:L148-L156`](https://github.com/jonasdela
 
 `native` is GPU, not NETLIB, homogeneous, square, \f$ n \ge 1 \f$; `small` adds \f$ n \le 32 \f$
 and a 32-wide sub-group; `cta_steqr` excludes ROCm; `large` adds batch \f$ \ge 1 \f$
-([`src/ops/syev/syev.cc:L58-L61`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/syev/syev.cc#L58-L61)). `tuned/syev.<device>.txt` orders admitted choices by speed. CTA
+([`src/ops/syev/syev.cc:L58-L61`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/syev/syev.cc#L58-L61)). The rules and the race order admitted choices by speed (@ref design_rules_and_race). CTA
 arms run `steqr` with the Wilkinson shift and 400 sweeps ([`syev.cc:L77-L78`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/syev/syev.cc#L77-L78)).
 
 ## syev: the blocked and two-stage pipelines

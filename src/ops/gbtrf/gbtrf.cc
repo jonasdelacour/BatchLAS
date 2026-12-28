@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // gbtrf and gbtrs: LU with partial pivoting of batched band matrices and the solve with it, LAPACK
 // ?gbtrf and ?gbtrs for square matrices, on a sliding window (src/kernels/common/band_window.hh). No
-// tuned table and no workspace. evidence: docs/algorithms/band.md
+// second kernel and no workspace. evidence: docs/algorithms/band.md
 
 #include <batchlas/blas/functions/gbtrf.hh>
 #include <batchlas/blas/options.hh>

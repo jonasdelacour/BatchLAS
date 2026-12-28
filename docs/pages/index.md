@@ -41,7 +41,7 @@ Float, RTX 4090, CUDA backend, large batch.
 | gesvd vs `cusolverDnXgesvdjBatched`, \f$n = 8\f$, batch 16384 | 0.0064 µs/matrix | 0.339 µs/matrix | 53× | [comparison](../perf/gesvd.md#gesvd-readme-headline-jacobi-vs-gesvdjbatched-per-matrix) |
 | gesvd vs `cusolverDnXgesvdjBatched`, \f$n = 32\f$ | 0.468 µs/matrix | 0.768 µs/matrix | 1.6× | same |
 
-Where the vendor library is faster for a shape, it runs instead (@ref selection_tables).
+Where the vendor library is faster for a shape, it runs instead (@ref design_rules_and_race).
 
 Source, issues and releases: [github.com/jonasdelacour/BatchLAS](https://github.com/jonasdelacour/BatchLAS).
 

@@ -54,7 +54,7 @@ for j = 0, b, 2b, ...                    right-looking
 
 *native* = GPU, sub-group 32, homogeneous batch ([`src/ops/potrf/potrf.cc:L42`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/potrf/potrf.cc#L42)); `max_wg` = largest
 work-group. `can_run` ([`src/ops/potrf/potrf.cc:L36-L62`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/potrf/potrf.cc#L36-L62)) checks correctness only. The route is the
-first entry of the nearest `tuned/potrf.<device>.txt` row that `can_run` admits; failing that,
+first entry of the op's order (@ref design_rules_and_race) that `can_run` admits; failing that,
 `blocked`, `vendor`, then candidate order ([`src/select/select.hh:L367-L397`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/select/select.hh#L367-L397),
 [`src/select/select.hh:L537`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/select/select.hh#L537)).
 

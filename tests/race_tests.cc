@@ -49,6 +49,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -109,32 +110,22 @@ protected:
     int timed_ = 0;
 };
 
-// A key with every field of the op's tables, plus the batch every race needs.
-template <std::size_t N>
-sel::Key any_key(const std::array<std::string_view, N>& names) {
+// A key with these fields: `words` hold "x", `numbers` 100.
+sel::Key any_key(const std::string& words, const std::string& numbers) {
     sel::Key key;
-    bool batch = false;
-    for (const std::string_view f : names) {
-        const std::string_view name = f.substr(0, f.find(':'));
-        batch |= name == "batch";
-        if (f.find(":log") != f.npos)
-            key.emplace_back(name, 100);
-        else
-            key.emplace_back(name, "x");
-    }
-    if (!batch) key.emplace_back("batch", 100);
+    std::istringstream w(words), n(numbers);
+    for (std::string f; w >> f;) key.emplace_back(f, "x");
+    for (std::string f; n >> f;) key.emplace_back(f, 100);
     return key;
 }
 
 // A kernel may be compiled for real or for complex only: `real` and `candidates` hold both.
-template <typename Choice, std::size_t R, std::size_t N, std::size_t K>
+template <typename Choice, std::size_t R, std::size_t N>
 void expect_rules_name_candidates(std::string_view op, const std::array<Choice, R>& real,
-                                  const std::array<Choice, N>& candidates,
-                                  const std::array<std::string_view, K>& key_names) {
+                                  const std::array<Choice, N>& candidates, const sel::Key& key) {
     const race::RuleSet* set = race::rules_of(op);
     ASSERT_NE(set, nullptr) << op;
     ASSERT_TRUE(set->rules.back().when.empty()) << op << ": the last rule must always hold";
-    const sel::Key key = any_key(key_names);
     EXPECT_NE(set->weights.find("batch:1"), std::string_view::npos) << op;
     for (const race::Rule& r : set->rules) {
         EXPECT_NO_THROW(race::holds(r.when, "float", key)) << op << ": " << r.when;
@@ -156,19 +147,58 @@ void expect_rules_name_candidates(std::string_view op, const std::array<Choice, 
 }
 
 TEST(RaceRules, EveryOpHasRulesThatParseAndNameCandidates) {
-#define CHECK_OP(op)                                                                     \
+// The fields of each op's key_of: words, then numbers.
+#define CHECK_OP(op, words, numbers)                                                     \
     expect_rules_name_candidates(#op, batchlas::ops::op::candidates<float>(),            \
                                  batchlas::ops::op::candidates<std::complex<float>>(),   \
-                                 batchlas::ops::op::key_names);
+                                 any_key(words, numbers));
     // clang-format off
-    CHECK_OP(gemm) CHECK_OP(gemv) CHECK_OP(geqrf) CHECK_OP(gesv) CHECK_OP(gesvd) CHECK_OP(getrf)
-    CHECK_OP(getri) CHECK_OP(getrs) CHECK_OP(hemm) CHECK_OP(her2k) CHECK_OP(herk) CHECK_OP(orgqr)
-    CHECK_OP(ormqr) CHECK_OP(posv) CHECK_OP(potrf) CHECK_OP(potri) CHECK_OP(potrs) CHECK_OP(spmm)
-    CHECK_OP(syev) CHECK_OP(sygst) CHECK_OP(sygvd) CHECK_OP(symm) CHECK_OP(syr2k) CHECK_OP(syrk)
-    CHECK_OP(sysv) CHECK_OP(sytrf) CHECK_OP(sytrs) CHECK_OP(trmm) CHECK_OP(trsm)
+    CHECK_OP(gemm, "ta tb layout", "m n k batch")
+    CHECK_OP(gemv, "trans", "out red batch")
+    CHECK_OP(geqrf, "form", "n aspect batch")
+    CHECK_OP(gesv, "", "n nrhs batch")
+    CHECK_OP(gesvd, "herm vec", "m n batch")
+    CHECK_OP(getrf, "", "n batch")
+    CHECK_OP(getri, "", "n batch")
+    CHECK_OP(getrs, "", "n nrhs batch")
+    CHECK_OP(hemm, "", "m n batch")
+    CHECK_OP(her2k, "", "n k batch")
+    CHECK_OP(herk, "trans", "n k batch")
+    CHECK_OP(orgqr, "", "m n batch")
+    CHECK_OP(ormqr, "side trans", "m k q batch")
+    CHECK_OP(posv, "uplo", "n nrhs batch")
+    CHECK_OP(potrf, "uplo", "n batch")
+    CHECK_OP(potri, "", "n batch")
+    CHECK_OP(potrs, "uplo", "n nrhs batch")
+    CHECK_OP(spmm, "transA transB", "m nrhs batch")
+    CHECK_OP(syev, "jobz", "n batch")
+    CHECK_OP(sygst, "itype uplo", "n batch")
+    CHECK_OP(sygvd, "jobz", "n batch")
+    CHECK_OP(symm, "form", "m n batch")
+    CHECK_OP(syr2k, "", "n k batch")
+    CHECK_OP(syrk, "form trans", "n k batch")
+    CHECK_OP(sysv, "", "n nrhs batch")
+    CHECK_OP(sytrf, "", "n batch")
+    CHECK_OP(sytrs, "", "n nrhs batch")
+    CHECK_OP(trmm, "side", "order q batch")
+    CHECK_OP(trsm, "side trans", "order q batch")
     // clang-format on
 #undef CHECK_OP
-                        EXPECT_EQ(race::rules_of("iluk"), nullptr);
+    EXPECT_EQ(race::rules_of("iluk"), nullptr);
+}
+
+// A CPU queue has rules for spmm only; every other op takes its last resort there.
+TEST(RaceRules, CpuQueuesHaveRulesForSpmmOnly) {
+    const race::RuleSet* set = race::rules_of("spmm", false);
+    ASSERT_NE(set, nullptr);
+    const auto first = [&](const char* ta, const char* tb, const char* dtype) {
+        return race::ranked(*set, dtype, {{"transA", ta}, {"transB", tb}, {"m", 100}, {"nrhs", 100}, {"batch", 100}})[0];
+    };
+    EXPECT_EQ(first("N", "N", "float"), "direct");
+    EXPECT_EQ(first("N", "T", "cfloat"), "vendor");
+    EXPECT_EQ(first("N", "T", "cdouble"), "direct");
+    EXPECT_EQ(first("T", "N", "double"), "vendor");
+    for (const char* op : {"gemm", "syev", "trsm", "iluk"}) EXPECT_EQ(race::rules_of(op, false), nullptr) << op;
 }
 
 TEST(RaceRules, ConditionsAreBoundedOnTheRightSide) {
@@ -328,21 +358,26 @@ TEST_F(RaceTest, AThrowingArmReleasesTheClock) {
     std::thread([&] { EXPECT_TRUE(race::enter(set, "gpu", "float", syev_key(100, 64), any).timed()); }).join();
 }
 
-TEST(RaceMode, UnsetRacesOnGpusUnlessTheCallerBringsTables) {
-    ScopedEnvVar unset("BATCHLAS_SELECT", nullptr), no_dir("BATCHLAS_TUNED_DIR", nullptr);
+TEST(RaceMode, UnsetRacesOnGpusOnly) {
+    ScopedEnvVar unset("BATCHLAS_SELECT", nullptr);
     EXPECT_EQ(race::mode(true), race::Mode::race);
-    EXPECT_EQ(race::mode(false), race::Mode::tables);
-    {
-        ScopedEnvVar dir("BATCHLAS_TUNED_DIR", "/nonexistent");
-        EXPECT_EQ(race::mode(true), race::Mode::tables);
-        ScopedEnvVar asked("BATCHLAS_SELECT", "race");
-        EXPECT_EQ(race::mode(true), race::Mode::race) << "an explicit word wins";
-        EXPECT_EQ(race::mode(false), race::Mode::race);
+    EXPECT_EQ(race::mode(false), race::Mode::rules);
+    for (const auto& [word, want] : {std::pair{"race", race::Mode::race}, std::pair{"rules", race::Mode::rules}}) {
+        ScopedEnvVar asked("BATCHLAS_SELECT", word);
+        for (bool gpu : {true, false}) EXPECT_EQ(race::mode(gpu), want) << word;
     }
-    sel::testing::set_builtin_tables({});
-    EXPECT_EQ(race::mode(true), race::Mode::tables);
-    sel::testing::use_embedded_tables();
+    ScopedEnvVar gone("BATCHLAS_SELECT", "tables");
+    EXPECT_THROW(race::mode(true), batchlas::invalid_argument);
+}
+
+TEST(RaceMode, ATunedDirIsIgnoredWithOneWarning) {
+    ScopedEnvVar unset("BATCHLAS_SELECT", nullptr), dir("BATCHLAS_TUNED_DIR", "/nonexistent");
+    sel::testing::reset_warnings();
+    ::testing::internal::CaptureStderr();
     EXPECT_EQ(race::mode(true), race::Mode::race);
+    EXPECT_EQ(race::mode(true), race::Mode::race);
+    EXPECT_EQ(::testing::internal::GetCapturedStderr(),
+              "batchlas: BATCHLAS_TUNED_DIR is ignored: there are no tuned tables any more\n");
 }
 
 // Two parts of one batch whose sizes settled on different arms.

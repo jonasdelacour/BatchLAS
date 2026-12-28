@@ -16,7 +16,7 @@
 #include <batchlas/util/sycl-vector.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -181,7 +181,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return "<no gesv trace line in: " + err + ">";
 }
 
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -244,13 +244,13 @@ protected:
         const Pin pin("gesv", c);
         return run_auto(p);
     }
-    // What Auto must pick for an order-n, nrhs system, from the shipped tables. A device with no
-    // table at all (the vendor-free host) takes the last resort, blocked (select.hh walk, §5.5).
-    std::string table_pick(int n, int nrhs, int batch) {
+    // What Auto must pick for an order-n, nrhs system, from the shipped rules. A queue without
+    // rules (the host) takes the last resort, blocked (select.hh walk, §5.5).
+    std::string rule_pick(int n, int nrhs, int batch) {
         const auto d = select::device_of<B>(*this->ctx);
-        if (select::tables_in_borrow_order("gesv", select::dtype_name<T>(), d).empty()) return "blocked";
-        return test_utils::shipped_table_pick<C>("gesv", select::dtype_name<T>(), d,
-                                                 select::Key{{"n", n}, {"nrhs", nrhs}}, [&] {
+        if (!test_utils::has_rules("gesv", d)) return "blocked";
+        return test_utils::shipped_rule_pick<C>("gesv", select::dtype_name<T>(), d,
+                                                 select::Key{{"n", n}, {"nrhs", nrhs}, {"batch", batch}}, [&] {
                                                      auto p = make_sys<T>(n, nrhs, batch, 7u);
                                                      (void)run_auto(p);
                                                  });
@@ -539,7 +539,7 @@ TYPED_TEST(GesvCandidates, CanRunFalsePinsThrow) {
 
 // §5.3: spellings (case-folded) and the class words select their choice, via ScopedPin and via the environment. gesv
 // has no vendor family, so bare `vendor` warns and runs Auto; bare `native` is Auto's pick, which
-// is the shipped table's at n=16 nrhs=2.
+// is the shipped rules's at n=16 nrhs=2.
 TYPED_TEST(GesvCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GESV_ROUTE", nullptr);
@@ -548,7 +548,7 @@ TYPED_TEST(GesvCandidates, ClassWordsAndSpellings) {
         auto p = make_sys<T>(16, 2, 4, 5u);
         auto_pick = traced_choice([&] { (void)this->run_auto(p); });
     }
-    ASSERT_EQ(auto_pick, this->table_pick(16, 2, 4)) << "the shipped table at n=16 nrhs=2";
+    ASSERT_EQ(auto_pick, this->rule_pick(16, 2, 4)) << "the shipped rules at n=16 nrhs=2";
     const std::pair<const char*, const char*> expect[] = {
         {"BLOCKED", "blocked"}, {"tiny", "tiny"},
         {"Blocked", "blocked"},  {"vendor", auto_pick.c_str()}, {"native", auto_pick.c_str()},
@@ -613,17 +613,17 @@ TYPED_TEST(GesvCandidates, ScopedPinBeatsTheEnvironment) {
     EXPECT_EQ(traced_choice([&] { (void)this->run_auto(s); }), "blocked") << "the inner pin did not restore the outer";
 }
 
-// Auto against the shipped table this device reads, on rows straddling the old window (float
+// Auto against the shipped rules, on rows straddling the old window (float
 // 32|33, cfloat 16|17) and the tiny nrhs ceiling (4|5) from both sides, where both answers can run
 // unless can_run says otherwise. Absorbs gesv_tests' old G7.
-TYPED_TEST(GesvCandidates, AutoReadsTheShippedTables) {
+TYPED_TEST(GesvCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GESV_ROUTE", nullptr);
     const std::pair<int, int> rows[] = {{4, 1},  {32, 4}, {33, 1}, {25, 3}, {8, 5},  {64, 1}, {16, 4},
                                         {17, 1}, {9, 2},  {32, 1}, {32, 2}, {8, 1},  {16, 5}};
     for (const auto& [n, nrhs] : rows) {
-        const std::string want = this->table_pick(n, nrhs, 512);
-        ASSERT_NE(want, test_utils::kNoTableEntryRuns) << n << " " << nrhs;
+        const std::string want = this->rule_pick(n, nrhs, 512);
+        ASSERT_NE(want, test_utils::kNoRuleRuns) << n << " " << nrhs;
         auto p = make_sys<T>(n, nrhs, 512, 41u);
         std::vector<int32_t> info;
         const std::string what = "n=" + std::to_string(n) + " nrhs=" + std::to_string(nrhs);
@@ -632,24 +632,15 @@ TYPED_TEST(GesvCandidates, AutoReadsTheShippedTables) {
     }
 }
 
-// key_of's every field reaches choose(): a synthetic table for this device whose winner changes
+// key_of's every field reaches choose(): synthetic rows whose winner changes
 // with each of n and nrhs alone. Fixing either field in key_of turns exactly its row red.
 TYPED_TEST(GesvCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GESV_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("gesv.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("gesv." + dtype + "." + dev + ".txt",
-                       "# op=gesv dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: n:log:3 nrhs:log\n"
-                       "n=8 nrhs=1 | tiny 1 | blocked 2\n"
-                       "n=8 nrhs=4 | blocked 1 | tiny 2\n"
-                       "n=12 nrhs=1 | blocked 1 | tiny 2\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("gesv", "n=8 nrhs=1 | tiny | blocked\n"
+                                   "n=8 nrhs=4 | blocked | tiny\n"
+                                   "n=12 nrhs=1 | blocked | tiny\n");
     struct Probe { int n, nrhs; const char* expect; const char* field; };
     const Probe probes[] = {{8, 1, "tiny", "base"}, {8, 4, "blocked", "nrhs"}, {12, 1, "blocked", "n"}};
     for (const auto& k : probes) {
@@ -707,37 +698,6 @@ TYPED_TEST(GesvCandidates, EmptyShapesNeverReachChoose) {
     }
     Matrix<T, MatrixFormat::Dense> A(4, 4, 1), Bm(4, 0, 1);
     EXPECT_EQ((gesv_buffer_size<B, T>(*this->ctx, A, Bm)), (getrf_buffer_size<B, T>(*this->ctx, A)));
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every device checks them: the
-// old window (float n <= 32, cfloat n <= 16, none for double/cdouble) as the first entry, then
-// blocked. Off-grid probes (25, 30, 36, 3000) included. sm_120 is deep-measured since 2026-10-09.
-TEST(GesvTranscribedTable, RowsHoldTheTranscribedWindowOnSm89) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; int n, nrhs; const char* first; std::size_t len; };
-    const Row rows[] = {
-        {"float", 1, 1, "tiny", 2},        {"float", 32, 64, "tiny", 2},   {"float", 33, 1, "blocked", 1},
-        {"float", 30, 3, "tiny", 2},       {"float", 36, 3, "blocked", 1}, {"cfloat", 16, 4, "tiny", 2},
-        {"cfloat", 17, 1, "blocked", 1},   {"cfloat", 25, 2, "blocked", 1}, {"double", 1, 1, "blocked", 1},
-        {"cdouble", 16, 4, "blocked", 1},  {"double", 3000, 300, "blocked", 1},
-    };
-    for (const char* dev : {"sm_89"}) {
-        for (const Row& r : rows) {
-            const auto tables = select::tables_in_borrow_order("gesv", r.dtype, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << r.dtype;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << r.dtype;
-            const select::TableRow* row = t.nearest(select::Key{{"n", r.n}, {"nrhs", r.nrhs}});
-            ASSERT_NE(row, nullptr) << t.file;
-            // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-            if (held.skip(row->timed)) continue;
-            const std::string what = t.file + ":" + std::to_string(row->line) + " n=" + std::to_string(r.n);
-            ASSERT_EQ(row->ranked.size(), r.len) << what;
-            EXPECT_EQ(row->ranked.front().spelling, r.first) << what;
-            EXPECT_EQ(row->ranked.back().spelling, "blocked") << what;
-        }
-    }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 #if BATCHLAS_HAS_HOST_BACKEND

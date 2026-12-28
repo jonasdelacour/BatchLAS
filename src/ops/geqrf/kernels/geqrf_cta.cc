@@ -2,7 +2,7 @@
 // Native batched GEQRF: the CTA tier, and the panel leaf both native tiers share. The device
 // body lives in lapack/geqrf.hh because geqrf_blocked.cc's panel step runs the SAME code
 // against a global accessor -- correctness fixes belong there. Whether Auto picks THIS arm is
-// the tuned/geqrf.* table's call; a pin (BATCHLAS_GEQRF_ROUTE=cta) reaches it on any build.
+// selection's call; a pin (BATCHLAS_GEQRF_ROUTE=cta) reaches it on any build.
 // evidence: docs/perf/qr.md#qr-route-arms
 
 #include <src/ops/geqrf/geqrf_native.hh>
@@ -44,7 +44,7 @@ constexpr std::size_t geqrf_slm_bytes(int64_t m, int64_t n) {
 // launch order alone. evidence: docs/perf/qr.md#the-48-kib-launch-hole
 
 // A budget inside the band cannot host a tile inside it, so clamp to just below: the
-// table's `m*n <= cta_max_elems` gate and geqrf_cta_fits must not disagree.
+// can_run's `m*n <= cta_max_elems` gate and geqrf_cta_fits must not disagree.
 constexpr std::size_t geqrf_hole_safe_budget(std::size_t budget) {
     return (budget > resident::kLaunchHoleLo && budget < resident::kLaunchHolePadTo) ? resident::kLaunchHoleLo
                                                                                     : budget;

@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.2, cuSOLVER 12.2.0.11, driver 595.84 · measured 2026-09-10
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Native versus vendor timings for potrf, getrf, geqrf, orgqr and getrs at \f$4 \le n \le 512\f$, all four
 types. The sm_89 routing windows in `tuned/` for these ops and the gates in
 @ref design_small_n_plan rest on these numbers.

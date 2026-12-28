@@ -4,7 +4,7 @@
 
 `syevx` returns \f$k\f$ eigenpairs of a symmetric or Hermitian matrix, by extreme end or by an
 index or value range. It dispatches to one of four algorithms by a hand-written rule in
-`syevx_select_algorithm` (no `tuned/` table). Measured crossovers are on @ref perf_syevx.
+`syevx_select_algorithm`. Measured crossovers are on @ref perf_syevx.
 
 | Piece | Source |
 |---|---|

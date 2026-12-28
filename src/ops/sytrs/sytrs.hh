@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// sytrs (flat-kernel-selection.md §4.3): select::run takes the first entry of the nearest
-// tuned/sytrs.<device>.txt row that can_run() admits. Shared by the public sytrs (sytrs.cc) and
-// sysv's compose, which passes its sytrf status as the skip list. evidence: docs/perf/sytrf.md
+// sytrs (flat-kernel-selection.md §4.3): select::run takes the first kernel in the op's rules (or race)
+// that can_run() admits. Shared by the public sytrs (sytrs.cc) and sysv's compose, which passes its sytrf
+// status as the skip list. evidence: docs/perf/sytrf.md
 
 #include <batchlas/backend_config.h>
 

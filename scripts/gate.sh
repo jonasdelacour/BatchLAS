@@ -204,7 +204,7 @@ test_tree() {
     local -a filter=()
     [ "$kind" = full ] || filter=(-LE slow)
     # Per-tree TMPDIR: death tests reuse fixed temp_directory_path() names across processes. Outside
-    # the checkout: tune_tests' scratch repo under a git worktree finds the wrong toplevel.
+    # the checkout, so that no test's scratch files land in the tree.
     tmp="${TMPDIR:-/tmp}/batchlas-gate-$(id -un)-$kind"
     local -a envp=(GTEST_OUTPUT="xml:$gx/" TMPDIR="$tmp")
     [ -z "$selector" ] || envp+=(ONEAPI_DEVICE_SELECTOR="$selector")

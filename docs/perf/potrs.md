@@ -2,6 +2,9 @@
 
 > **Status:** current · sm_89 float and complex<float> rows measured (RTX 4090, CUDA 13.2, DPC++ `/opt/dpcpp-cuda`, 2026-10-26); double, complex<double> and every sm_120 row transcribed
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 `potrs(A, B, uplo)` solves \f$AX = B\f$ from a Cholesky factor (contract:
 [potrs and potri](potri.md#potrs-and-potri)). Two native families, no vendor family.
 

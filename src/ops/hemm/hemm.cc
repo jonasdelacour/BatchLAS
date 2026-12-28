@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// hemm (flat-kernel-selection.md §4.3, §12): select::run takes the first entry of the nearest
-// tuned/hemm.<device>.txt row that can_run() admits. Mirror is symm's (src/ops/symm/kernels/symm_mirror.cc)
-// with the mirrored element conjugated and the diagonal real. Expand writes the Hermitian matrix that A's
-// referenced triangle stands for into scratch and hands it to the public gemm (one strided-batched
-// call per chunk); Vendor is the per-item cublas?hemm / cblas_?hemm loop.
+// hemm (flat-kernel-selection.md §4.3, §12): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Mirror is symm's (src/ops/symm/kernels/symm_mirror.cc) with the mirrored
+// element conjugated and the diagonal real. Expand writes the Hermitian matrix that A's referenced
+// triangle stands for into scratch and hands it to the public gemm (one strided-batched call per chunk);
+// Vendor is the per-item cublas?hemm / cblas_?hemm loop.
 
 #include <batchlas/backend_config.h>
 
@@ -31,7 +31,7 @@ using select::overloaded;
 template <typename Scalar>
 using MV = MatrixView<Scalar, MatrixFormat::Dense>;
 
-// No table reads `side`; a race compares calls that do the same work.
+// No rule reads `side`; a race compares calls that do the same work.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& C, Side side) {
     return {{"side", side == Side::Left ? "L" : "R"}, {"m", C.rows()}, {"n", C.cols()}, {"batch", C.batch_size()}};

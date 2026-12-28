@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// ormqr (flat-kernel-selection.md §4.3, R1): select::run takes the first entry of the nearest
-// tuned/ormqr.<device>.txt row that can_run() admits. Blocked is the WY apply (larft + level-3
-// updates) in ormqr_blocked.cc; Vendor is cuSOLVER / rocSOLVER / LAPACKE ormqr.
+// ormqr (flat-kernel-selection.md §4.3, R1): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Blocked is the WY apply (larft + level-3 updates) in ormqr_blocked.cc;
+// Vendor is cuSOLVER / rocSOLVER / LAPACKE ormqr.
 
 #include <batchlas/backend_config.h>
 
@@ -73,7 +73,7 @@ void throw_if_undefined(Transpose trans, const char* who) {
 }
 
 // Blocked's WY width: a positive hint (a caller that knows its reflector count) clamped to
-// [1, k], else the tuning table keyed on A.rows(). Derived from A alone, so sizing and the call
+// [1, k], else the default keyed on A.rows(). Derived from A alone, so sizing and the call
 // agree.
 template <typename Scalar>
 std::int32_t block_size(const MV<Scalar>& A, std::int32_t hint) {

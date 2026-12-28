@@ -48,7 +48,7 @@ using hemm_vendor = Event(Queue&,
 /// `hemm(ctx, A, B, C, HemmOptions<T>{...})`, with owning `Matrix` arguments,
 /// and without `Ba` (taken from `ctx.backend()`).
 ///
-/// Table-selected (`tuned/hemm.<device>.txt`): `expand` writes the Hermitian matrix into scratch
+/// The kernel is chosen per call (@ref design_rules_and_race): `expand` writes the Hermitian matrix into scratch
 /// and runs one strided-batched gemm per batch chunk; `vendor` is the per-item `cublas?hemm` /
 /// `cblas_?hemm` loop. `BATCHLAS_HEMM_ROUTE` = `auto` | `native` | `vendor` | `expand` pins it.
 ///

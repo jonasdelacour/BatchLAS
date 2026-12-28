@@ -13,8 +13,6 @@ The goal is the PR as the user wrote it, on today's main. It is not a chance to 
    - Resolve with `conflicts.py take FILE IDX ours|theirs|both`. Use `show FILE IDX` only for a hunk the preview cannot decide.
    - For a hunk that needs both sides edited, use Edit on the marked region.
    - **Generated files are never hand-merged:**
-     - `tests/tune_tests.cc` pins: take either side, then `python3 scripts/agent/repin_tune_hashes.py`.
-     - `tuned/*.txt`: take main's, then regenerate from the merged ledgers with `scripts/sweep_to_table.py --op <op> --device <dev>`. Run `git lfs pull` first if the ledgers are pointers.
      - `tests/known-failures*.txt`: union, then let the gate tell you which entries now pass.
 4. **Semantic clashes.** Build first the test targets whose sources *both* sides touched. A helper one side renamed or removed fails 40 min into a full build otherwise. Find them with `git diff --name-only origin/main...HEAD -- tests/` intersected with `git diff --name-only HEAD...origin/main -- tests/`. Build them with `scripts/b -B <tree> <targets>`. `python3 scripts/affected_tests.py --print-build-cmd` gives the rest.
 5. **Do not widen the PR.**

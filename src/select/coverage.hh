@@ -3,7 +3,7 @@
 
 /// @file
 /// @brief What this build links and what a run reached, as CSV in BATCHLAS_COVERAGE_OUT.pid; the
-/// columns are a contract with scripts/, tools/tune and benchviz. @ingroup api_selection
+/// columns are a contract with scripts/ and benchviz. @ingroup api_selection
 // evidence: docs/perf/dispatch.md#dispatch-the-coverage-instrument
 
 #include <batchlas/export.hh>

@@ -2,6 +2,9 @@
 
 > **Status:** current · GPU 1 of a 2x RTX 4090 (sm_89), CUDA 13.2 · measured 2026-09-10 to 2026-10-23; square and tall sm_89 rows transcribed (run `transcribed-424a45bc`, untimed), wide float/cfloat rows deep (2026-10-24); sm_120 tables in `tuned/README.md`
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Native QR families (`geqrf`: `tiny`, `cta`, `blocked`; `orgqr` and `ormqr`: `blocked`) against their `vendor` family: what `can_run` admits, what the shipped `tuned/{geqrf,orgqr,ormqr}.*.txt` rows run, and the measurements behind each edge. Selection is flat (@ref design_flat_selection).
 
 ## Conventions
@@ -32,7 +35,7 @@ Keys: `geqrf` `form` (sq / tall / wide), `n`, `aspect = max(m,n)/min(m,n)` (inte
 - Vendor-free, the next native entry runs: `tiny` in the float and cfloat gaps, `cta` for square double \f$n \le 48\f$ and cdouble \f$n \le 255\f$, `blocked` for square double 49..75 ([the native tiny tie-break](#the-native-tiny-tie-break)).
 - Pins `BATCHLAS_{GEQRF,ORGQR,ORMQR}_ROUTE` = `auto | native | vendor | <family>`; a family `can_run` refuses throws `invalid_argument`. `geqrf_cta_dispatch`, `geqrf_blocked_dispatch` and `orgqr_blocked_dispatch` bypass selection; `geqrf_cta_dispatch` forces `GeqrfPanelLeaf::Resident`.
 - `d.has_sg32` enumerates `sub_group_sizes`, never `MAX_SUB_GROUP_SIZE` (which accepts a `{64}` device). `orgqr` needs neither it nor the SLM budget: `ormqr_blocked` holds nothing resident.
-- Guards: `GeqrfCandidates.AutoReadsTheTranscribedTable` (every edge through Auto and the `native` walk at the device's real budget; skips unless the budget is 97,280 B) and `GeqrfTranscribedTable.RowsHoldTheTranscribedPreference` (both devices' rows).
+- Guards: `GeqrfCandidates.AutoFollowsTheRules` (every edge through Auto and the `native` walk at the device's real budget; skips unless the budget is 97,280 B).
 
 ### CTA capacity
 
@@ -343,7 +346,7 @@ double, cdouble   refused
 
 - The holes are the bucket fill penalty: \f$N \in \{8, 16, 32\}\f$ only, and every order in a bucket runs the bucket's trip count, so \f$17 \le n \le 20\f$ and the bucket bottoms lose. Do not tidy them away.
 - FP64 is refused: double 0.33-0.95x at \f$8 \le n \le 28\f$, 1.13x only at \f$n = 32\f$.
-- Grid points sit on both sides of every edge (`grid_n` in `src/ops/geqrf/choice.hh`), so nearest-row lookup cannot move one. Guards: `AutoReadsTheTranscribedTable` and `RowsHoldTheTranscribedPreference` (float 17, 21); `CanRunFalsePinsThrow` and `PinnedCandidatesStraddleTheirLimits` arm the `can_run` terms.
+- Grid points sit on both sides of every edge (`grid_n` in `src/ops/geqrf/choice.hh`), so nearest-row lookup cannot move one. Guards: `CanRunFalsePinsThrow` and `PinnedCandidatesStraddleTheirLimits` arm the `can_run` terms.
 
 ### A measurement caveat that is part of the result
 

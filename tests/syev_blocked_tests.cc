@@ -54,7 +54,7 @@ TYPED_TEST(SyevBlockedTest, EigenvaluesOnlyLowerMatchesNetlib) {
     // (stebz, not stedc), so it needs its own shape coverage: n=8/32 below the
     // point where Auto would route here at all but reachable by direct call,
     // n=96 the historical case, n=320 the top of the blocked values-mode region
-    // (jobz=N rows of tuned/syev.<device>.txt). Batch shrinks with n to keep the
+    // on an RTX 4090. Batch shrinks with n to keep the
     // dense host reference solve cheap.
     struct Shape { int n; int batch; };
     for (const Shape s : {Shape{8, 16}, Shape{32, 16}, Shape{96, 16}, Shape{320, 4}}) {
@@ -85,7 +85,7 @@ TYPED_TEST(SyevBlockedTest, EigenvaluesOnlyLowerMatchesNetlib) {
                             params).wait();
         }
 
-        // LAPACKE, never the queue-dispatching syev(): its table sends jobz=N, 32 < n <= 320 to
+        // LAPACKE, never the queue-dispatching syev(): its rules send jobz=N, 32 < n <= 320 to
         // blocked, so it would compare syev_blocked with itself. n = 320 alone reaches stebz's
         // wg-clamped strided slot loop. Element-by-element: this is also the ordering test.
         // float n = 320: the kind's 32 n u ||A||_2 (||A||_2 ~ 20) is 6x the old 2e-3 absolute.
@@ -205,7 +205,7 @@ TYPED_TEST(SyevBlockedTest, TwoStageProviderEigenvectorsSmoke) {
 // different panel width for complex (32) than the tuning harness value for real types (8). Every other eigen
 // test in this file runs at n <= 96, so nothing else exercises that bucket or the workspace sizing that depends
 // on it. This goes through the public `syev` on Auto rather than syev_blocked, so it also covers the per-type
-// rows of tuned/syev.<device>.txt: whichever provider Auto picks, the answer must satisfy the same residual and
+// pick: whichever provider Auto picks, the answer must satisfy the same residual and
 // orthogonality bounds. The workspace is sized by syev_buffer_size, which re-derives the panel width through the
 // same sytrd_block_size_default<T>: a query and a solve that disagree fail the sizing check rather than
 // silently under-allocating.

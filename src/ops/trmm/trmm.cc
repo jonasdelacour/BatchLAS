@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// trmm (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first entry of the nearest
-// tuned/trmm.<device>.txt row that can_run() admits. Triangular is the Side::Left tile kernel that
-// skips the zero half of A (trmm_triangular_tiles.hh); Expand materialises op(A)'s triangle into scratch and
-// hands it to the public gemm; Vendor is cuBLAS / rocBLAS / netlib trmm.
+// trmm (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Triangular is the Side::Left tile kernel that skips the zero half of A
+// (trmm_triangular_tiles.hh); Expand materialises op(A)'s triangle into scratch and hands it to the
+// public gemm; Vendor is cuBLAS / rocBLAS / netlib trmm.
 
 #include <batchlas/backend_config.h>
 
@@ -41,7 +41,7 @@ std::int64_t rhs_count(const MV<Scalar>& B, Side side) {
     return side == Side::Left ? B.cols() : B.rows();
 }
 
-// No table reads `trans`; a race compares calls that do the same work.
+// No rule reads `trans`; a race compares calls that do the same work.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& B, Side side, Transpose transA) {
     return {{"trans", transA == Transpose::NoTrans ? "N" : "T"}, {"side", side == Side::Left ? "L" : "R"},

@@ -4,7 +4,7 @@
 #
 # WHY THIS EXISTS. A refactor or a table edit that is meant to be a no-op MUST
 # leave the choice unchanged for every shape any test reaches. Reading the diff
-# cannot establish that -- the choice comes from the tuned tables, not the call
+# cannot establish that -- the choice comes from the op's rules, not the call
 # site -- and timing cannot establish it either, because an unsaturated
 # benchmark's ratios are overhead, not algorithm.
 #

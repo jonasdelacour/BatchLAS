@@ -30,12 +30,10 @@ that allows 1-2 resident work-groups per SM, and below \f$n \approx 32\f$ it was
 
 ## Small-n: open items
 
-- sm_89 `tuned/potrf.sm_89.txt` has no `lpanel` row although the measured window shows it winning
-  there ([the measured LPanel window](../perf/potrf.md#the-measured-lpanel-window)); sm_120 ranks it.
 - `lpanel` is Lower only (`potrf_lpanel.cc` throws on Upper).
 - P0 baseline: 6 of 20 planned CSVs exist (`benchmarks/results/factor_baseline_*`,
   `benchmarks/factor_bench.cc`).
-- gesv: the sm_89 table is transcribed, not deep-measured; the fused-versus-two-launch kill test
+- gesv: the fused-versus-two-launch kill test
   (\f$\ge 1.15\times\f$ at \f$n = 32\f$, \f$\mathit{nrhs} = 1\f$) and the end-to-end `linalg::solve` A/B are not run.
 - geqrf (P5): `GeqrfPanelRegKernel` is built for double only (`cols = 16`; the other types add
   39.6-60.5 s of ptxas each). The fused reflector apply, `orgqr_fused` and `ormqr_fused` are not built;

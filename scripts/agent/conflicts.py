@@ -10,8 +10,6 @@ IDX counts conflict hunks from 0 in file order and is recomputed on every call, 
 `take` the remaining hunks renumber. `both` keeps ours then theirs. diff3/zdiff3 markers
 (|||||||) are understood; `base` needs them. A file whose last hunk is resolved is NOT staged:
 build or read it first, then `git add` it.
-Generated files are never hand-merged: tests/tune_tests.cc pins -> scripts/agent/repin_tune_hashes.py;
-tuned/*.txt -> scripts/sweep_to_table.py over the merged ledgers.
 """
 
 import os
@@ -20,8 +18,6 @@ import sys
 
 REPO = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                       check=True).stdout.strip()
-GENERATED = {"tests/tune_tests.cc": "then run scripts/agent/repin_tune_hashes.py",
-             "tuned/": "regenerate with scripts/sweep_to_table.py; never hand-merge a table"}
 
 
 def hunks(lines):
@@ -61,13 +57,6 @@ def preview(block, n=3):
     return " | ".join(shown) + (" (+%d)" % more if more > 0 else "")
 
 
-def note_for(path):
-    for key, note in GENERATED.items():
-        if path == key or path.startswith(key):
-            return "  ** generated: " + note
-    return ""
-
-
 def summary():
     files = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], capture_output=True,
                            text=True, cwd=REPO).stdout.split()
@@ -79,7 +68,7 @@ def summary():
         lines = read(path)
         hs = hunks(lines)
         total += len(hs)
-        print("%s: %d hunk(s)%s" % (path, len(hs), note_for(path)))
+        print("%s: %d hunk(s)" % (path, len(hs)))
         for k, h in enumerate(hs):
             ours, _, theirs = sides(lines, h)
             print("  [%d] line %d  ours %d / theirs %d lines" % (k, h[0] + 1, len(ours), len(theirs)))

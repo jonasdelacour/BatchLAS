@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Native batched GETRS: the row interchange plus two ROUTED trsm solves the
-// facade injects. Auto takes it where tuned/getrs.* ranks it first, and a vendor-free
+// facade injects. Auto takes it where selection prefers it, and a vendor-free
 // build always has a getrs. This TU must share no device symbol with the
 // getrf pair -- hence EXTENSIONS_FACTORIZATION_SOURCES and lu_laswp.hh's tag.
 // evidence: docs/perf/lu.md#getrs-composition-window-evidence

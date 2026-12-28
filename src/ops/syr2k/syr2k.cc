@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// syr2k (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first entry of the nearest
-// tuned/syr2k.<device>.txt row that can_run() admits. Triangular is the 128x128x8 tile-masked
-// kernel that writes only the requested half of C.
+// syr2k (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first kernel in the op's rules
+// (or race) that can_run() admits. Triangular is the 128x128x8 tile-masked kernel that writes only the
+// requested half of C.
 
 #include <batchlas/backend_config.h>
 
@@ -36,7 +36,7 @@ std::int64_t inner(const MV<Scalar>& A, Transpose transA) {
     return transA == Transpose::NoTrans ? A.cols() : A.rows();
 }
 
-// No table reads `trans`; a race compares calls that do the same work.
+// No rule reads `trans`; a race compares calls that do the same work.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {
     return {{"trans", transA == Transpose::NoTrans ? "N" : "T"}, {"n", C.rows()}, {"k", inner<Scalar>(A, transA)},

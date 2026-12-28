@@ -19,7 +19,7 @@
 #include <tests/masked_contract.hh>
 #include <tests/test_utils.hh>
 #include <batchlas/verify/tolerance.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/usm_bulk_copy.hh>
 #include <tests/test_support/storage.hh>
@@ -211,22 +211,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("gemv", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
-
-// The device's own gemv table replaced by `rows` under gemv's key line; other tables kept.
-template <typename Scalar, Backend B>
-void install_gemv_table(Queue& q, const std::string& rows) {
-    const std::string dtype(select::dtype_name<Scalar>());
-    const std::string dev = select::device_of<B>(q).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("gemv.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("gemv." + dtype + "." + dev + ".txt", "# op=gemv dtype=" + dtype + " device=" + dev +
-                                                                  " kernels=unknown\n"
-                                                                  "# keys: trans:exact out:log red:log batch:log\n" +
-                                                                  rows);
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
-}
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -267,11 +252,11 @@ protected:
         (void)gemv<B, T>(*this->ctx, p.A(), p.X(), p.Y(), p.alpha, p.beta, p.s.trans);
         this->ctx->wait();
     }
-    // Auto's expected pick for `s` from the shipped tables (shipped_table_pick.hh).
-    std::string table_pick(const Spec& s, bool native_only = false) {
+    // Auto's expected pick for `s` from the shipped rules (shipped_rule_pick.hh).
+    std::string rule_pick(const Spec& s, bool native_only = false) {
         const select::Key key{{"trans", s.trans == Transpose::NoTrans ? "N" : "T"}, {"out", s.out()},
                               {"red", s.red()}, {"batch", s.batch}};
-        return test_utils::shipped_table_pick<C>("gemv", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
+        return test_utils::shipped_rule_pick<C>("gemv", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
                                                  key, [&] {
                                                      auto p = make_problem<T>(s);
                                                      run(p);
@@ -576,17 +561,17 @@ TYPED_TEST(GemvCandidates, HeterogeneousBatchHasNoNativeRoute) {
 }
 
 // §5.3: spellings (case-folded) and the class words, via ScopedPin and the environment. Auto and
-// bare `native` (the row's best runnable non-vendor) come from the shipped table; `vendor` is the
+// bare `native` (the best runnable non-vendor) come from the shipped rules; `vendor` is the
 // vendor where it exists, else Auto with a warning.
 TYPED_TEST(GemvCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEMV_ROUTE", nullptr);
     for (Transpose t : {Transpose::NoTrans, Transpose::ConjTrans}) {
         const Spec s{t, 24, 10, 4};
-        const std::string auto_pick = this->table_pick(s);
-        const std::string native_pick = this->table_pick(s, true);
-        ASSERT_NE(auto_pick, test_utils::kNoTableEntryRuns);
-        ASSERT_NE(native_pick, test_utils::kNoTableEntryRuns);
+        const std::string auto_pick = this->rule_pick(s);
+        const std::string native_pick = this->rule_pick(s, true);
+        ASSERT_NE(auto_pick, test_utils::kNoRuleRuns);
+        ASSERT_NE(native_pick, test_utils::kNoRuleRuns);
         bool vendor_runs = true;
         try {
             const Pin strict("gemv", "vendor", select::StrictPin{});
@@ -656,10 +641,10 @@ TYPED_TEST(GemvCandidates, ScopedPinBeatsTheEnvironment) {
     expect_gemv(*this->ctx, r, "outer cta");
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh), on the shapes that
+// Auto against the shipped rules (shipped_rule_pick.hh), on the shapes that
 // straddled every edge of the old complex<double> transposed window (64 <= red <= 352, out >= 256,
 // batch >= 320) from both sides, on- and off-grid, all three trans forms. Each result is checked.
-TYPED_TEST(GemvCandidates, AutoReadsTheShippedTable) {
+TYPED_TEST(GemvCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEMV_ROUTE", nullptr);
     struct Row { int out, red, batch; };
@@ -672,8 +657,8 @@ TYPED_TEST(GemvCandidates, AutoReadsTheShippedTable) {
             Spec s{t, t == Transpose::NoTrans ? r.out : r.red, t == Transpose::NoTrans ? r.red : r.out, r.batch};
             s.period = 1;  // one random item, the rest copies: the decision, not the data, is under test
             s.seed = 41u + r.red;
-            const std::string want = this->table_pick(s);
-            ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+            const std::string want = this->rule_pick(s);
+            ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
             seen.insert(want);
             auto p = make_problem<T>(s);
             EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << label(s) << " out=" << r.out << " red=" << r.red;
@@ -685,19 +670,19 @@ TYPED_TEST(GemvCandidates, AutoReadsTheShippedTable) {
     std::cout << "gemv " << select::dtype_name<T>() << " Auto picks over the straddle set: " << all << "\n";
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with trans
+// key_of's every field reaches choose(): synthetic rows whose winner changes with trans
 // (ConjTrans folding to T), out, red and batch alone; out/red follow trans (NoTrans: out = rows).
 TYPED_TEST(GemvCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEMV_ROUTE", nullptr);
-    const TableGuard restore;
-    install_gemv_table<T, TestFixture::B>(*this->ctx,
-                                          "trans=N out=8 red=8 batch=8 | direct 1 | vendor 2\n"
-                                          "trans=N out=64 red=8 batch=8 | vendor 1 | direct 2\n"
-                                          "trans=T out=8 red=8 batch=8 | cta 1 | direct 2 | vendor 3\n"
-                                          "trans=T out=64 red=8 batch=8 | direct 1 | cta 2 | vendor 3\n"
-                                          "trans=T out=8 red=64 batch=8 | vendor 1 | cta 2 | direct 3\n"
-                                          "trans=T out=8 red=8 batch=64 | direct 1 | vendor 2 | cta 3\n");
+    const OrderGuard restore;
+    test_support::use_rows("gemv",
+                                          "trans=N out=8 red=8 batch=8 | direct | vendor\n"
+                                          "trans=N out=64 red=8 batch=8 | vendor | direct\n"
+                                          "trans=T out=8 red=8 batch=8 | cta | direct | vendor\n"
+                                          "trans=T out=64 red=8 batch=8 | direct | cta | vendor\n"
+                                          "trans=T out=8 red=64 batch=8 | vendor | cta | direct\n"
+                                          "trans=T out=8 red=8 batch=64 | direct | vendor | cta\n");
     struct Probe { Transpose t; int m, n, batch; std::string expect; const char* field; };
     const Probe probes[] = {
         {Transpose::NoTrans, 8, 8, 8, "direct", "base N"},
@@ -732,20 +717,20 @@ TYPED_TEST(GemvCandidates, TraceKeyOutRedFollowTrans) {
     }
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort, direct (the
+// With an order naming only the vendor, a vendor-free build takes the last resort, direct (the
 // one native tier with no GPU gate), for both trans; a vendor build takes the vendor.
 TYPED_TEST(GemvCandidates, VendorFreeLastResortIsDirect) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEMV_ROUTE", nullptr);
-    const TableGuard restore;
-    install_gemv_table<T, TestFixture::B>(*this->ctx, "trans=T out=8 red=8 batch=8 | vendor 1\n");
+    const OrderGuard restore;
+    test_support::use_rows("gemv", "trans=T out=8 red=8 batch=8 | vendor\n");
     for (Transpose t : {Transpose::NoTrans, Transpose::Trans}) {
         auto p = make_problem<T>(Spec{t, 20, 30, 3});
         std::string all;
         const std::string got = traced_choice([&] { this->run(p); }, &all);
         EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "direct") << trans_s(t);
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_gemv(*this->ctx, p, std::string("vendor-only table ") + trans_s(t));
+        expect_gemv(*this->ctx, p, std::string("vendor-only order ") + trans_s(t));
     }
 }
 
@@ -948,7 +933,7 @@ TYPED_TEST(GemvCandidates, MaskedCallNeverReachesTheVendor) {
 }
 
 // On a host queue there is no
-// table, so the last resort decides: the vendor (netlib) where compiled, else direct; cta's
+// rules, so the last resort decides: the vendor (netlib) where compiled, else direct; cta's
 // sub-group body cannot run there, and a direct pin runs and is correct.
 template <typename Config>
 class GemvCandidatesCpu : public test_utils::BatchLASTest<Config> {
@@ -1013,38 +998,6 @@ TYPED_TEST(GemvCandidatesCpu, MaskedDirectLeavesInactiveItemsUntouched) {
         check_masked<T, B>(*this->ctx, k);
         if (::testing::Test::HasFatalFailure()) return;
     }
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every machine checks them:
-// cta | vendor | direct in the complex<double> window, vendor | cta | direct for other transposed
-// cells, vendor | direct under N; on-grid and off-grid keys. sm_120 is deep-measured since
-// 2026-10-09 (tuned_tables_tests checks its provenance; AutoReadsTheShippedTable its use).
-TEST(GemvTranscribedTable, RowsHoldTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; const char* trans; int out, red, batch; const char* ranked; };
-    const Row rows[] = {
-        {"cdouble", "T", 256, 64, 320, "cta|vendor|direct"},   {"cdouble", "T", 700, 200, 5000, "cta|vendor|direct"},
-        {"cdouble", "T", 256, 352, 32768, "cta|vendor|direct"}, {"cdouble", "T", 256, 63, 320, "vendor|cta|direct"},
-        {"cdouble", "T", 256, 353, 320, "vendor|cta|direct"},   {"cdouble", "T", 255, 64, 320, "vendor|cta|direct"},
-        {"cdouble", "T", 256, 64, 319, "vendor|cta|direct"},    {"cdouble", "N", 700, 200, 5000, "vendor|direct"},
-        {"float", "T", 700, 200, 5000, "vendor|cta|direct"},    {"double", "N", 3, 9000, 2, "vendor|direct"},
-        {"cfloat", "T", 256, 64, 320, "vendor|cta|direct"},     {"double", "T", 1, 1, 1, "vendor|cta|direct"}};
-    for (const char* dev : {"sm_89"})
-        for (const Row& r : rows) {
-            const auto tables = select::tables_in_borrow_order("gemv", r.dtype, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << r.dtype;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << r.dtype;
-            const select::Key key{{"trans", r.trans}, {"out", r.out}, {"red", r.red}, {"batch", r.batch}};
-            const select::TableRow* row = t.nearest(key);
-            ASSERT_NE(row, nullptr) << t.file;
-            // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-            if (held.skip(row->timed)) continue;
-            std::string got;
-            for (const auto& e : row->ranked) got += (got.empty() ? "" : "|") + e.spelling;
-            EXPECT_EQ(got, r.ranked) << t.file << ":" << row->line;
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

@@ -281,47 +281,6 @@ protected:
 
 TYPED_TEST_SUITE(GemmTest, GemmTestTypes);
 
-// The native pick of each transcribed row of the sm_89 float gemm table (read with Table::nearest,
-// so every device checks them) is the first non-vendor entry: what Auto runs vendor-free and what
-// `native` resolves to. A padded ld (272, 258) is layout=strided. The vendor-vs-native order is not
-// asserted here (gemm_candidates_tests.cc AutoReadsTheSm89TranscribedTable runs it).
-TEST(GemmTranscribedTable, Sm89NativeRowsHoldTheTranscribedSelector) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* ta; const char* layout; int m, n, k; const char* native; };
-    const Row rows[] = {
-        {"N", "packed", 128, 128, 128, "reg:m=128:n=128:k=8:u=1"},
-        {"N", "packed", 256, 256, 256, "reg:m=128:n=128:k=8:u=1"},
-        {"N", "packed", 512, 512, 512, "reg:m=128:n=128:k=8:u=1"},
-        {"N", "packed", 512, 256, 512, "reg:m=128:n=128:k=8:u=1"},
-        {"N", "strided", 256, 256, 256, "reg:m=128:n=128:k=8:u=1"},  // ld 272 and ld 258
-        {"T", "packed", 256, 128, 256, "reg:m=128:n=32:k=32:u=1"},
-        {"T", "strided", 256, 128, 256, "reg:m=128:n=32:k=32:u=1"},
-        // Off-grid: the transcribed selector chose 128x32x16 for packed 512x64x512 NN; the nearest
-        // transcribed row is m=512 n=128 k=128, so the table now names 128x128x8.
-        {"N", "packed", 512, 64, 512, "reg:m=128:n=128:k=8:u=1"},
-        {"N", "strided", 512, 64, 512, "reg:m=128:n=32:k=16:u=1"},
-    };
-    const auto tables = select::tables_in_borrow_order("gemm", "float", select::device_from_key("sm_89"));
-    ASSERT_FALSE(tables.empty());
-    const select::Table& t = *tables.front();
-    ASSERT_EQ(t.device, "sm_89");
-    for (const Row& r : rows) {
-        const select::Key key{{"ta", r.ta}, {"tb", "N"}, {"layout", r.layout}, {"m", r.m},
-                              {"n", r.n},   {"k", r.k},  {"batch", 1}};
-        const select::TableRow* row = t.nearest(key);
-        ASSERT_NE(row, nullptr);
-        // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-        if (held.skip(row->timed)) continue;
-        const std::string what = t.file + ":" + std::to_string(row->line);
-        const auto it = std::find_if(row->ranked.begin(), row->ranked.end(),
-                                     [](const auto& e) { return e.spelling != "vendor"; });
-        ASSERT_NE(it, row->ranked.end()) << what;
-        EXPECT_EQ(it->spelling, r.native) << what << " ta=" << r.ta << " " << r.layout << " " << r.m << "x" << r.n
-                                          << "x" << r.k;
-    }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
-}
-
 // Test GEMM operation using identity matrix (C = A * I = A)
 TYPED_TEST(GemmTest, GemmWithIdentityMatrix) {
     using ScalarType = typename TestFixture::ScalarType;

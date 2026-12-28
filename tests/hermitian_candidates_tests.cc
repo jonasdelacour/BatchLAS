@@ -22,6 +22,7 @@
 #include <src/ops/herk/choice.hh>
 #include <src/select/vendor.hh>
 
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_utils.hh>
 
 #include <cctype>
@@ -31,6 +32,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace batchlas;
@@ -352,48 +354,39 @@ TYPED_TEST(HermitianCandidates, NativesChunkABatchPastTheGrid) {
     }
 }
 
-// Auto on both sides of the transcribed rules (tuned/<op>.sm_89.txt, sm_120 likewise): with a vendor
-// library herk takes fold iff batch >= 4 and n <= 768, her2k iff batch >= 2 or n >= 128, hemm expand
-// iff batch >= 4 or max(m, n) >= 256; vendor-free every shape is native.
-TYPED_TEST(HermitianCandidates, AutoFollowsTheTranscribedRules) {
+// Auto against the shipped rules (shipped_rule_pick.hh) on both sides of batch 3|4, n 127|128 and
+// 768|769, and hemm's 255|256.
+TYPED_TEST(HermitianCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     using R = typename TestFixture::R;
-    const std::string key = select::device_of<TestFixture::B>(this->q()).key;
-    if (key != "sm_89" && key != "sm_120") GTEST_SKIP() << "the transcribed tables are sm_89 and sm_120";
-    const bool v = TestFixture::kVendor;
-    auto herk_auto = [&](int n, int batch) {
+    static constexpr Backend B = TestFixture::B;
+    const auto& d = select::device_of<B>(this->q(), select::Lib::level3);
+    const auto check = [&]<typename Choice>(std::type_identity<Choice>, const std::string& op, const select::Key& key,
+                                            auto&& run) {
+        const std::string want = test_utils::shipped_rule_pick<Choice>(op, select::dtype_name<T>(), d, key, run);
+        std::string what = op;
+        for (const auto& f : key) what += " " + f.name + "=" + f.value;
+        ASSERT_NE(want, test_utils::kNoRuleRuns) << what;
+        EXPECT_EQ(traced_choice(op, run), want) << what;
+    };
+    for (const auto& [n, batch] : {std::pair{64, 3}, std::pair{64, 4}, std::pair{768, 4}, std::pair{769, 4}}) {
         Operand<T> A(n, 16, batch, 3), C(n, n, batch, 5);
-        return traced_choice("herk", [&] {
-            herk<TestFixture::B, T>(this->q(), A.view(), C.view(), R(1), R(0), Uplo::Lower, Transpose::NoTrans).wait();
-        });
-    };
-    const char* nat = TestFixture::kCfloat ? "triangular" : "fold";  // the first native entry of a vendor row
-    EXPECT_EQ(herk_auto(64, 3), v ? "vendor" : nat);
-    EXPECT_EQ(herk_auto(64, 4), "fold");
-    EXPECT_EQ(herk_auto(768, 4), nat) << "cfloat ranks triangular first at 256 <= n <= 768";
-    EXPECT_EQ(herk_auto(769, 4), v ? "vendor" : nat);
-    auto her2k_auto = [&](int n, int batch) {
+        check(std::type_identity<ops::herk::HerkChoice>{}, "herk", {{"trans", "N"}, {"n", n}, {"k", 16}, {"batch", batch}},
+              [&] { herk<B, T>(this->q(), A.view(), C.view(), R(1), R(0), Uplo::Lower, Transpose::NoTrans).wait(); });
+    }
+    for (const auto& [n, batch] : {std::pair{127, 1}, std::pair{128, 1}, std::pair{64, 2}}) {
         Operand<T> A(n, 8, batch, 3), Bm(n, 8, batch, 4), C(n, n, batch, 5);
-        return traced_choice("her2k", [&] {
-            her2k<TestFixture::B, T>(this->q(), A.view(), Bm.view(), C.view(), T(1), R(0), Uplo::Lower,
-                                     Transpose::NoTrans)
-                .wait();
+        check(std::type_identity<ops::her2k::Her2kChoice>{}, "her2k", {{"n", n}, {"k", 8}, {"batch", batch}}, [&] {
+            her2k<B, T>(this->q(), A.view(), Bm.view(), C.view(), T(1), R(0), Uplo::Lower, Transpose::NoTrans).wait();
         });
-    };
-    EXPECT_EQ(her2k_auto(127, 1), v ? "vendor" : "fold");
-    EXPECT_EQ(her2k_auto(128, 1), "fold");
-    EXPECT_EQ(her2k_auto(64, 2), "fold");
-    auto hemm_auto = [&](int m, int n, int batch) {
+    }
+    struct Shape { int m, n, batch; };
+    for (const auto& [m, n, batch] : {Shape{255, 8, 3}, Shape{256, 8, 3}, Shape{32, 32, 3}, Shape{32, 32, 4}}) {
         Operand<T> A(m, m, batch, 3), Bm(m, n, batch, 4), C(m, n, batch, 5);
-        return traced_choice("hemm", [&] {
-            hemm<TestFixture::B, T>(this->q(), A.view(), Bm.view(), C.view(), T(1), T(0), Side::Left, Uplo::Lower)
-                .wait();
+        check(std::type_identity<ops::hemm::HemmChoice>{}, "hemm", {{"m", m}, {"n", n}, {"batch", batch}}, [&] {
+            hemm<B, T>(this->q(), A.view(), Bm.view(), C.view(), T(1), T(0), Side::Left, Uplo::Lower).wait();
         });
-    };
-    EXPECT_EQ(hemm_auto(255, 8, 3), v ? "vendor" : "expand");
-    EXPECT_EQ(hemm_auto(256, 8, 3), "expand");
-    EXPECT_EQ(hemm_auto(32, 32, 3), v ? "vendor" : "expand");
-    EXPECT_EQ(hemm_auto(32, 32, 4), "expand");
+    }
 }
 
 // R6: a spelling that names nothing compiled, or a family that cannot run the shape, throws.

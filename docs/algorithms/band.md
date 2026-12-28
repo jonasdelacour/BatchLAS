@@ -4,7 +4,7 @@
 
 `pbtrf` factors a Hermitian positive definite band matrix (LAPACK `?pbtrf` [1]) and `gbtrf` a general
 one with partial pivoting (`?gbtrf`, square matrices [2]); `pbtrs` and `gbtrs` solve with the factors.
-Storage, pivots and `info` are LAPACK's. There is no tuned table and no workspace. For
+Storage, pivots and `info` are LAPACK's. There is no kernel selection and no workspace. For
 \f$k_l = k_u = 1\f$ use `gtsv` or `pttrf` (@ref algo_gtsv): they also read interleaved data.
 
 ## Band: the recurrences

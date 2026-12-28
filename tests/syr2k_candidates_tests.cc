@@ -16,7 +16,7 @@
 #include <batchlas/util/sycl-vector.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -178,7 +178,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("syr2k", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 // A heterogeneous operand has no route on any backend: the tile launch has one (n, k, ld, stride),
 // and
@@ -645,10 +645,10 @@ TYPED_TEST(Syr2kCandidates, ScopedPinBeatsTheEnvironment) {
     EXPECT_EQ(traced_choice([&] { this->run(r); }), "triangular") << "the inner pin did not restore the outer";
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh) on either side of the old
-// transcription's only threshold (batch 1|2, the old prefer_triangular_tiles), at grid and
+// Auto against the shipped rules (shipped_rule_pick.hh) on either side of the old
+// old router's only threshold (batch 1|2, the old prefer_triangular_tiles), at grid and
 // off-grid n, k and batch. Vendor-free, double's vendor-only rows fall to the last resort.
-TYPED_TEST(Syr2kCandidates, AutoReadsTheShippedTable) {
+TYPED_TEST(Syr2kCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     struct Cell { int n, k, batch; Transpose t; };
     const Cell cells[] = {{200, 53, 1, Transpose::NoTrans}, {200, 53, 2, Transpose::Trans},
@@ -658,11 +658,11 @@ TYPED_TEST(Syr2kCandidates, AutoReadsTheShippedTable) {
                           {700, 2, 1, Transpose::Trans},      {2, 700, 2, Transpose::NoTrans}};
     for (const Cell& c : cells) {
         const Spec s{Uplo::Lower, c.t, c.n, c.k, c.batch, 0, false, unsigned(c.n + c.k)};
-        std::string want = test_utils::shipped_table_pick<C>(
+        std::string want = test_utils::shipped_rule_pick<C>(
             "syr2k", select::dtype_name<T>(), select::device_of<TestFixture::B>(*this->ctx),
             select::Key{{"n", c.n}, {"k", c.k}, {"batch", c.batch}}, [&] { (void)this->auto_choice(s); });
         // A vendor-only row vendor-free (double): the last resort, triangular, serves the shape.
-        if (want == test_utils::kNoTableEntryRuns) want = "triangular";
+        if (want == test_utils::kNoRuleRuns) want = "triangular";
         if constexpr (!TestFixture::kVendor) EXPECT_EQ(want, "triangular") << label(s);
         std::string got;
         try {
@@ -674,27 +674,18 @@ TYPED_TEST(Syr2kCandidates, AutoReadsTheShippedTable) {
     }
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with n, k (op(A)'s
+// key_of's every field reaches choose(): synthetic rows whose winner changes with n, k (op(A)'s
 // inner extent: A.cols under N, A.rows under T) and batch alone. Fixing a field in key_of, or
 // taking k from the wrong extent, turns exactly its probe red. Needs both float candidates.
 TYPED_TEST(Syr2kCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     if constexpr (!TestFixture::kNative || !TestFixture::kVendor) GTEST_SKIP() << "needs two runnable candidates";
     const ScopedEnvVar clear("BATCHLAS_SYR2K_ROUTE", nullptr);
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("syr2k.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    const std::string dt(select::dtype_name<T>());
-    files.emplace_back("syr2k." + dt + "." + dev + ".txt",
-                       "# op=syr2k dtype=" + dt + " device=" + dev + " kernels=unknown\n"
-                       "# keys: n:log:2 k:log batch:log\n"
-                       "n=16 k=4 batch=4 | triangular 1 | vendor 2\n"
-                       "n=256 k=4 batch=4 | vendor 1 | triangular 2\n"
-                       "n=16 k=256 batch=4 | vendor 1 | triangular 2\n"
-                       "n=16 k=4 batch=1024 | vendor 1 | triangular 2\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("syr2k", "n=16 k=4 batch=4 | triangular | vendor\n"
+                                    "n=256 k=4 batch=4 | vendor | triangular\n"
+                                    "n=16 k=256 batch=4 | vendor | triangular\n"
+                                    "n=16 k=4 batch=1024 | vendor | triangular\n");
     struct Probe { int n, k, batch; Transpose t; const char* expect; const char* field; };
     const Probe probes[] = {{16, 4, 4, Transpose::NoTrans, "triangular", "base"},
                             {16, 4, 4, Transpose::Trans, "triangular", "base (T)"},
@@ -723,29 +714,21 @@ TYPED_TEST(Syr2kCandidates, TraceKeyKFollowsTrans) {
     }
 }
 
-// With a table naming only the vendor, a vendor-free float build takes the last resort,
+// With an order naming only the vendor, a vendor-free float build takes the last resort,
 // triangular; with the vendor present the row's vendor runs.
 TYPED_TEST(Syr2kCandidates, VendorFreeLastResortIsTriangular) {
     using T = typename TestFixture::T;
     if constexpr (!TestFixture::kNative) GTEST_SKIP() << "no native family for this dtype";
     const ScopedEnvVar clear("BATCHLAS_SYR2K_ROUTE", nullptr);
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("syr2k.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    const std::string dt(select::dtype_name<T>());
-    files.emplace_back("syr2k." + dt + "." + dev + ".txt", "# op=syr2k dtype=" + dt + " device=" + dev +
-                                                          " kernels=unknown\n# keys: n:log:2 k:log batch:log\n"
-                                                          "n=64 k=8 batch=128 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("syr2k", "n=64 k=8 batch=128 | vendor\n");
     const Spec s{Uplo::Lower, Transpose::Trans, 70, 9, 6};
     auto p = make_prob<T>(s);
     std::string all;
     const std::string got = traced_choice([&] { this->run(p); }, &all);
     EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "triangular");
     if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-    expect_syr2k(*this->ctx, p, "vendor-only table");
+    expect_syr2k(*this->ctx, p, "vendor-only order");
 }
 
 // Nothing runnable vendor-free (double) throws NoRouteError and records the coverage miss row.
@@ -870,56 +853,6 @@ TYPED_TEST(Syr2kCandidatesCpu, HeterogeneousBatchHasNoRoute) {
     if (!this->ctx) GTEST_SKIP() << "no queue";
     if (this->ctx->device().type == DeviceType::GPU) GTEST_SKIP() << "a GPU queue";
     expect_heterogeneous_has_no_route<TypeParam::BackendVal, typename TypeParam::ScalarType>(*this->ctx);
-}
-
-// The sm_89 tables (no GPU): one row per grid cell of choice.hh, untimed, source
-// transcribed:ff340fc6; float `triangular | vendor` from batch 2 and `vendor | triangular` at
-// batch 1, double `vendor` everywhere; spot rows through nearest(). sm_120 is deep-measured since
-// 2026-10-09 (tuned_tables_tests checks its provenance).
-TEST(Syr2kTranscribedTable, RowsAreTheGridAndHoldTheTranscribedRule) {
-    test_utils::TranscribedRowsHeld held;
-    for (const char* dt : {"float", "double"})
-        for (const char* dev : {"sm_89"}) {
-            const auto tables = select::tables_in_borrow_order("syr2k", dt, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << dt << " " << dev;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << t.file;
-            std::string keys = "# keys: dtype:exact";
-            for (auto k : s2::key_names) keys += " " + std::string(k);
-            const std::string file = "syr2k." + std::string(dev) + ".txt";
-            const auto& all = select::embedded_tables();
-            const auto e = std::find_if(all.begin(), all.end(), [&](const auto& x) { return x.name == file; });
-            ASSERT_NE(e, all.end()) << file;
-            EXPECT_NE(std::string(e->text).find("\n" + keys + "\n"), std::string::npos) << file;
-            ASSERT_EQ(t.rows.size(), s2::grid_n.size() * s2::grid_k.size() * s2::grid_batch.size()) << t.file;
-            std::size_t i = 0;
-            for (int n : s2::grid_n)
-                for (int k : s2::grid_k)
-                    for (int b : s2::grid_batch) {
-                        const select::TableRow& row = t.rows[i++];
-                        const std::string want_key = std::to_string(n) + " " + std::to_string(k) + " " + std::to_string(b);
-                        ASSERT_EQ(row.keys.size(), 3u) << t.file << ":" << row.line;
-                        EXPECT_EQ(row.keys[0] + " " + row.keys[1] + " " + row.keys[2], want_key)
-                            << t.file << ":" << row.line;
-                        // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-                        if (held.skip(row.timed)) continue;
-                        std::vector<std::string> ranked;
-                        for (const auto& e : row.ranked) ranked.push_back(e.spelling);
-                        const std::vector<std::string> want =
-                            std::string(dt) == "double" ? std::vector<std::string>{"vendor"}
-                            : b >= 2 ? std::vector<std::string>{"triangular", "vendor"}
-                                     : std::vector<std::string>{"vendor", "triangular"};
-                        EXPECT_EQ(ranked, want) << t.file << ":" << row.line;
-                        const select::TableRow* hit = t.nearest({{"n", n}, {"k", k}, {"batch", b}});
-                        ASSERT_EQ(hit, &row) << t.file << ": grid cell n=" << n << " k=" << k << " batch=" << b;
-                    }
-            const select::TableRow* off = t.nearest({{"n", 300}, {"k", 33}, {"batch", 2}});
-            ASSERT_NE(off, nullptr);
-            EXPECT_EQ(off->ranked.front().spelling, std::string(dt) == "double" ? "vendor" : "triangular") << t.file;
-            off = t.nearest({{"n", 3000}, {"k", 2}, {"batch", 1}});
-            EXPECT_EQ(off->ranked.front().spelling, "vendor") << t.file;
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

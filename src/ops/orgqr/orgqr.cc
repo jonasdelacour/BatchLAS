@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// orgqr (flat-kernel-selection.md §4.3, R1): select::run takes the first entry of the nearest
-// tuned/orgqr.<device>.txt row that can_run() admits. Blocked writes an identity and applies Q to
-// it through the public ormqr, which picks its own kernel; Vendor is the library's per-item orgqr loop.
+// orgqr (flat-kernel-selection.md §4.3, R1): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Blocked writes an identity and applies Q to it through the public ormqr,
+// which picks its own kernel; Vendor is the library's per-item orgqr loop.
 
 #include <batchlas/backend_config.h>
 
@@ -29,7 +29,7 @@ using select::overloaded;
 template <typename Scalar>
 using MV = MatrixView<Scalar, MatrixFormat::Dense>;
 
-// No table reads `batch`; a race times one batch size.
+// No rule reads `batch`; a race times one batch size.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A) {
     return {{"m", A.rows()}, {"n", A.cols()}, {"batch", A.batch_size()}};

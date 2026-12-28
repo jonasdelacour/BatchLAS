@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.2, `RelWithDebInfo` · measured 2026-09-05 and 2026-10-22/26; sm_89 tables transcribed, sm_120 tables deep
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Routing, kernel design and the measurements behind the seven level-3 ops. All seven choose from tuned tables.
 The sm_89 rows for `symm`, `syrk`, `syr2k` and `trmm` are transcribed from the deleted hand-written gates (at
 `ff340fc6`) and are untimed except where a section below says `custom`; `hemm`, `herk` and `her2k` transcribe the
@@ -12,7 +15,7 @@ is on @ref perf_gemm, trsm on @ref perf_trsm.
 
 `src/ops/<op>/choice.hh` lists the families; `src/ops/<op>/<op>.cc` validates shapes (`std::invalid_argument` on
 every backend), returns a no-op event for an empty problem and calls `select::run` on `tuned/<op>.<device>.txt`.
-@ref selection_tables lists the families per op.
+@ref op_kernels lists the families per op.
 
 ### Level-3: the families and their can_run terms
 

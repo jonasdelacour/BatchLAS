@@ -273,19 +273,18 @@ audit); the harness took the rest. Keep every guard above and spend nothing besi
 
 ## 9. Architecture: Routing and Dispatch
 
-Design: @ref design_flat_selection (per-op families in its "Per-op families" section); tables,
-ledgers and staleness: @ref design_tuning_data.
+Design: @ref design_flat_selection (per-op families in its "Per-op families" section); rules
+and race: @ref design_rules_and_race.
 
 - `src/ops/<op>/choice.hh` lists an op's choices (a `std::variant` of families with int knobs, e.g.
   `lpanel:panel=8`); `src/ops/<op>/<op>.cc` holds `key_of`, `can_run()`, launch and workspace;
   `select::run` / `select::pick` and the op's `select::OpSpec` do the rest.
 - **`can_run()` is correctness only**: false means the launch would throw or give a wrong answer.
   A speed threshold there makes the shape unservable vendor-free.
-- **Speed lives only in tables.** `select::choose` takes the first runnable entry of the nearest row
-  of `tuned/<op>.<device>.txt` (exact keys by longest prefix; `n`/`batch` by weighted log
-  distance). A device with no table borrows the nearest and warns once; the CPU never borrows;
-  nothing runnable falls to the last resort. `BATCHLAS_TUNED_DIR=<dir>` overrides tables without
-  a rebuild; `BATCHLAS_SELECT_TRACE=1` prints every choice and the runner-up.
+- **Speed lives only in the rules and the race.** `select::choose` takes the first runnable entry of the
+  op's order from `src/select/rules.cc`; on a GPU queue successive calls of a shape race up to four of
+  them (gemm eight) and keep the winner. Nothing runnable falls to the last resort.
+  `BATCHLAS_SELECT=rules` turns the race off; `BATCHLAS_SELECT_TRACE=1` prints every choice.
 - **Pins**: `BATCHLAS_<OP>_ROUTE` takes `auto`, `native`, `vendor` or a spelling (`lpanel:panel=8`,
   `lpanel:8`). **A bad pin throws** (unparsable, not compiled, cannot run the shape, old aliases
   such as `tiled16` or `cublasdx`); only `native`/`vendor` with nothing runnable fall back to Auto,
@@ -305,7 +304,7 @@ ledgers and staleness: @ref design_tuning_data.
 
 **Routing bug patterns**
 
-- Highest-yield: **a finished candidate no table row ranks first.** Check every candidate is timed
+- Highest-yield: **a finished candidate no rule names.** Check that a rule ranks it early enough to race
   and that `can_run` ever admits it (hard `return false`, terms naming another family's types).
 - **Read the predicate, not the comment.** `docs/perf/<op>.md` quotes each `can_run` term with file
   and line and bracketing evidence. Source comments cite `evidence: docs/<page>.md#anchor`;
@@ -341,7 +340,7 @@ ledgers and staleness: @ref design_tuning_data.
 - **Compare and tune only at saturation, batch >= 128** (doubling the batch buys <10% per item);
   batch 1 does not matter. Still profile across batch: a work-group count equal to the batch is a
   bug.
-- **Time cold operands**: the tuner and minibench reset, scrub L2 (`bench::scrub_l2`), wait, then
+- **Time cold operands**: the minibench harnesses reset, scrub L2 (`bench::scrub_l2`), wait, then
   time one call per sample (`protocol=lean-cold`). L2-warm `lean` data read up to 1.9x (gemm) or 3x
   (gemv) fast below the L2 edge
   (`docs/perf/batch-sensitivity.md#batch-sensitivity-the-cold-protocol`).
@@ -360,7 +359,7 @@ ledgers and staleness: @ref design_tuning_data.
 - "vs vendor": check which route ran, what the vendor is (cuBLAS complex trsm and batched orgqr are
   per-item loops or our substitutes; `syevjBatched` beats `XsyevBatched` at \f$n \le 32\f$);
   re-measure it.
-- Rebuild every bench binary after a table or `can_run` change (harnesses resolve the printed route
+- Rebuild every bench binary after a rule or `can_run` change (harnesses resolve the printed route
   in their own TU). Check an argument is used: time scales with it.
 - Sanity anchors (RTX 4090): FP32 SGEMM ~47-54 TFLOP/s (~80 means TF32), FP64 ~1.44 TFLOP/s, DRAM
   ~950 GB/s achievable; cuBLAS gemv is at the DRAM roof. A cost non-monotonic in n is a routing bug.
@@ -369,7 +368,7 @@ ledgers and staleness: @ref design_tuning_data.
 - Confirm a GEMM at \f$\beta = 1\f$ with a strided `ld` (panel updates carry the parent's `ld`).
   Pin one kernel with `BATCHLAS_GEMM_ROUTE=<spelling>` (`reg:m=128:n=128:k=8:u=1`, `wide:m=64:n=64:k=16`,
   `splitk:m=16:n=16:k=16:s=4`, `small`, `tiled`, `direct`); compare kernels with
-  `tools/tune/batchlas_tune` (`gemm_spec.cc`).
+  `select_pilot_benchmark`.
 - benchviz (`python3 benchmarks/benchviz`) measures *its checkout's* `build/`: run `benchviz info`
   first. Its batchlas arm pins the native walk. Figures follow `benchmarks/benchviz/style.py`.
 - Raw grids go in `benchmarks/results/` (Git LFS: `git lfs install` on every machine, or CI's
@@ -477,12 +476,9 @@ Tools: `scripts/agent/README.md`. Skills: `/sync-main`, `/fanout`, `/tune`, `/pr
   check in with the user every ~2-3 h of autonomous work.
 - **Keep the PR the size of the ask.** Ask first before: new helper headers or classes (or custom
   benchmark code where a class exists), porting main's code into the PR's style, loosening a
-  tolerance, ledger edits, committing campaign data (`benchmarks/results/` beyond tuning
-  ledgers). `scripts/agent/pr_scope.py` lists these; paste its REVIEW lines before every push.
-- **Generated files are regenerated**: `tuned/*.txt` with `scripts/sweep_to_table.py`, TuneHash pins
-  with `scripts/agent/repin_tune_hashes.py`.
-- **CI runs nothing you could not have run**: `scripts/agent/prepush.sh` (strict docs build, tuned
-  tables, `run_local_checks.sh`); after pushing, `scripts/agent/ci_failures.sh <pr>`.
+  tolerance, ledger edits, committing campaign data (`benchmarks/results/`). `scripts/agent/pr_scope.py` lists these; paste its REVIEW lines before every push.
+- **CI runs nothing you could not have run**: `scripts/agent/prepush.sh` (strict docs build,
+  `run_local_checks.sh`); after pushing, `scripts/agent/ci_failures.sh <pr>`.
 - **Ask before building alternatives**: sketch each design and ask; embed tooling in benchviz.
   Subagents (`/fanout`): pre-flight the base and own the shared files.
 - **Digest, don't dump**: `conflicts.py`, `wf_dump.py`, `doc_section.py`; long evidence to files.

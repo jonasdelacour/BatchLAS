@@ -3,9 +3,9 @@
 Every native kernel competes with a vendor library, and the choice between them is measured. These
 pages hold the measurements behind each routing window, tuning constant and design decision, the
 rejected alternatives, and the open debts. Read an op's page before widening its window or adding a
-tier. Each op ranks its kernels from `tuned/<op>.<device>.txt`
-([flat selection](../design/flat-kernel-selection.md)); a `preferred()` or `supports()` predicate quoted
-on an older page no longer exists, its window lives on as table rows.
+tier. Rules and a race rank each op's kernels
+([rules and race](../design/rules-and-race.md)); a `preferred()` or `supports()` predicate or a `tuned/`
+table quoted on an older page no longer exists.
 
 | Page | Ops |
 |---|---|
@@ -24,12 +24,12 @@ on an older page no longer exists, its window lives on as table rows.
 
 ## perf index: two rules
 
-**The shipped code decides what ships; the notes explain why.** Read the op's table and its `can_run`
-in `src/ops/<op>/`; `BATCHLAS_SELECT_TRACE=1` or the coverage `reached` row shows which kernel a shape
+**The shipped code decides what ships; the notes explain why.** Read the op's rules in
+`src/select/rules.cc` and its `can_run` in `src/ops/<op>/`; `BATCHLAS_SELECT_TRACE=1` or the coverage `reached` row shows which kernel a shape
 takes.
 
-**`can_run` and table rows are different kinds of false.** `can_run` is correctness: false means the
-kernel would refuse or return a wrong answer. A table row is speed: a candidate ranked last stays
+**`can_run` and rules are different kinds of false.** `can_run` is correctness: false means the
+kernel would refuse or return a wrong answer. A rule is speed: a candidate ranked last stays
 eligible. A speed threshold in `can_run` makes the shape unservable vendor-free and turns a pin into
 a throw.
 
@@ -38,8 +38,8 @@ a throw.
 - **At saturation** (batch \f$\ge 128\f$). Below it a ratio measures overhead; a page says so beside such a number.
 - **One harness on the box at a time.** A sweep on the other 4090 once read a cell 5.5x slow with no
   foreign process visible and `rel_sd` under 0.02.
-- **JIT warmed**, medians of interleaved A/B, cells over a relative-sd gate discarded; the tuner
-  scrubs L2 before every sample ([cold protocol](batch-sensitivity.md#batch-sensitivity-the-cold-protocol)).
+- **JIT warmed**, medians of interleaved A/B, cells over a relative-sd gate discarded; the timing
+  harnesses scrub L2 before every sample ([cold protocol](batch-sensitivity.md#batch-sensitivity-the-cold-protocol)).
 - **Vendor-free means the build** (`-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF`), never an environment variable:
   in a vendor build the class word `native` with nothing runnable falls back to Auto, which may pick the
   vendor.
@@ -47,6 +47,17 @@ a throw.
   is a guess; where one is missing, the page says so.
 
 The full protocol is the agent guide's §10 (@ref dev_agent_guide).
+
+## perf index: the removed tables
+
+Until 2026-12-28 each op ranked its kernels from `tuned/<op>.<device>.txt`, measured by `batchlas_tune` or
+transcribed from an older router. The pages still quote those rows, their ledgers
+(`benchmarks/results/tuning/ledger/`) and tuner commands, because the rules were fitted to them. "Ranks
+first" there means in that table, not what a call runs today. All of it is in git at commit `0402c61b`:
+
+```
+git show 0402c61b:tuned/gemm.sm_120.txt
+```
 
 ## perf index: the raw data
 

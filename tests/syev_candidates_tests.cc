@@ -16,7 +16,7 @@
 #include <batchlas/util/sycl-vector.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -212,14 +212,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("syev", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
-
-std::vector<std::pair<std::string, std::string>> tables_without_syev() {
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("syev.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    return files;
-}
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -505,18 +498,18 @@ TYPED_TEST(SyevCandidates, ClassWordsAndSpellings) {
         auto p = make_eig<T>(s);
         auto_pick = traced_choice([&] { this->run(p); });
     }
-    const auto table_pick = [&](bool native_only) {
+    const auto rule_pick = [&](bool native_only) {
         const select::Key key{{"jobz", s.jobz == JobType::EigenVectors ? "V" : "N"}, {"n", s.n}, {"batch", s.batch}};
-        return test_utils::shipped_table_pick<C>("syev", select::dtype_name<T>(),
+        return test_utils::shipped_rule_pick<C>("syev", select::dtype_name<T>(),
                                                  select::device_of<TestFixture::B>(*this->ctx), key, [&] {
                                                      auto q = make_eig<T>(s);
                                                      this->run(q);
                                                  }, native_only);
     };
-    EXPECT_EQ(auto_pick, table_pick(false)) << "Auto against the shipped table";
+    EXPECT_EQ(auto_pick, rule_pick(false)) << "Auto against the shipped rules";
     const std::string vendor_pick = TestFixture::kVendor ? "vendor" : auto_pick;
-    const std::string native_pick = table_pick(true);  // the row's best runnable non-vendor
-    ASSERT_NE(native_pick, test_utils::kNoTableEntryRuns);
+    const std::string native_pick = rule_pick(true);  // the best runnable non-vendor
+    ASSERT_NE(native_pick, test_utils::kNoRuleRuns);
     {
         const ScopedEnvVar retired("BATCHLAS_SYEV_PROVIDER", auto_pick == "blocked" ? "cta" : "blocked");
         auto p = make_eig<T>(s);
@@ -554,23 +547,16 @@ TYPED_TEST(SyevCandidates, PinPrecedence) {
     expect_solved(*this->ctx, c, "cta_fused over the variable");
 }
 
-// key_of's fields reach choose(): a synthetic table whose first entry changes with jobz, n and
+// key_of's fields reach choose(): synthetic rows whose first entry changes with jobz, n and
 // batch alone. Fixing a field in key_of turns exactly its row red.
 TYPED_TEST(SyevCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_SYEV_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    auto files = tables_without_syev();
-    files.emplace_back("syev." + dtype + "." + dev + ".txt",
-                       "# op=syev dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: jobz:exact n:log:3 batch:log\n"
-                       "jobz=V n=8 batch=128 | jacobi 1 | cta 2\n"
-                       "jobz=V n=8 batch=32768 | cta_fused 1 | cta 2\n"
-                       "jobz=V n=16 batch=128 | blocked 1 | cta 2\n"
-                       "jobz=N n=8 batch=128 | cta 1 | jacobi 2\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("syev", "jobz=V n=8 batch=128 | jacobi | cta\n"
+                                   "jobz=V n=8 batch=32768 | cta_fused | cta\n"
+                                   "jobz=V n=16 batch=128 | blocked | cta\n"
+                                   "jobz=N n=8 batch=128 | cta | jacobi\n");
     struct Probe { JobType j; int n, batch; const char* expect; const char* field; };
     const Probe probes[] = {{JobType::EigenVectors, 8, 100, "jacobi", "base"},
                             {JobType::EigenVectors, 8, 30000, "cta_fused", "batch"},
@@ -592,44 +578,38 @@ TYPED_TEST(SyevCandidates, TraceLineShowsTheKey) {
     EXPECT_NE(line.find("jobz=N n=7 batch=5 ->"), std::string::npos) << line;
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh) at the transcribed
+// Auto against the shipped rules (shipped_rule_pick.hh) at the old
 // edges: the small-kernel pick per type at n 8|9, the cdouble CTA-vs-vendor edge 24|25, CTA's 32|33.
-TYPED_TEST(SyevCandidates, AutoReadsTheTranscribedTable) {
+TYPED_TEST(SyevCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_SYEV_ROUTE", nullptr);
     for (int n : {8, 9, 24, 25, 32, 33}) {
         Spec s{n, 3, JobType::EigenVectors};
         const select::Key key{{"jobz", "V"}, {"n", s.n}, {"batch", s.batch}};
-        const std::string want = test_utils::shipped_table_pick<C>(
+        const std::string want = test_utils::shipped_rule_pick<C>(
             "syev", select::dtype_name<T>(), select::device_of<TestFixture::B>(*this->ctx), key, [&] {
                 auto q = make_eig<T>(s);
                 this->run(q);
             });
-        ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+        ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
         auto p = make_eig<T>(s);
         EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << label(s);
         expect_solved(*this->ctx, p, "auto " + label(s));
     }
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort, blocked.
+// With an order naming only the vendor, a vendor-free build takes the last resort, blocked.
 TYPED_TEST(SyevCandidates, VendorFreeLastResortIsBlocked) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_SYEV_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    auto files = tables_without_syev();
-    files.emplace_back("syev." + dtype + "." + dev + ".txt",
-                       "# op=syev dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: jobz:exact n:log:3 batch:log\njobz=V n=64 batch=128 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("syev", "jobz=V n=64 batch=128 | vendor\n");
     for (int n : {16, 48}) {
         auto p = make_eig<T>(Spec{n, 2});
         std::string all;
         EXPECT_EQ(traced_choice([&] { this->run(p); }, &all), TestFixture::kVendor ? "vendor" : "blocked") << n;
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_solved(*this->ctx, p, "vendor-only table, n " + std::to_string(n));
+        expect_solved(*this->ctx, p, "vendor-only order, n " + std::to_string(n));
     }
 }
 
@@ -745,41 +725,6 @@ TYPED_TEST(SyevCandidatesCpu, CpuQueueRunsNoNativeFamily) {
     } else {
         EXPECT_THROW(call(), batchlas::NoRouteError);
     }
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every device checks them: each
-// old threshold on its two sides, per type and jobz (the old predicates, syev.hh@424a45bc). sm_120
-// is deep-measured since 2026-10-09 (tuned_tables_tests checks its provenance).
-TEST(SyevTranscribedTable, RowsHoldTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; const char* jobz; int n; const char* ranked; };
-    const Row rows[] = {
-        {"float", "V", 8, "jacobi|blocked|two_stage|vendor"},     {"float", "V", 9, "cta_fused|blocked|two_stage|vendor"},
-        {"float", "V", 33, "blocked|vendor|two_stage"},            {"float", "V", 448, "blocked|vendor|two_stage"},
-        {"float", "V", 449, "two_stage|vendor|blocked"},           {"float", "V", 1024, "two_stage|vendor|blocked"},
-        {"float", "V", 1025, "vendor|blocked|two_stage"},          {"float", "N", 320, "blocked|vendor|two_stage"},
-        {"float", "N", 321, "two_stage|vendor|blocked"},           {"double", "V", 449, "vendor|blocked|two_stage"},
-        {"double", "N", 9, "jacobi|blocked|two_stage|vendor"},     {"cfloat", "V", 8, "cta_fused|blocked|two_stage|vendor"},
-        {"cfloat", "V", 512, "blocked|vendor|two_stage"},          {"cfloat", "V", 513, "vendor|blocked|two_stage"},
-        {"cdouble", "V", 24, "cta|blocked|two_stage|vendor"},      {"cdouble", "V", 25, "vendor|cta|blocked|two_stage"},
-        {"cdouble", "N", 25, "cta|blocked|two_stage|vendor"},      {"cdouble", "V", 256, "blocked|vendor|two_stage"},
-        {"cdouble", "V", 257, "vendor|blocked|two_stage"},         {"cdouble", "N", 4000, "two_stage|vendor|blocked"}};
-    for (const char* dev : {"sm_89"})
-        for (const Row& r : rows)
-            for (int batch : {1, 300, 100000}) {
-                const auto tables = select::tables_in_borrow_order("syev", r.dtype, select::device_from_key(dev));
-                ASSERT_FALSE(tables.empty()) << r.dtype;
-                const select::Table& t = *tables.front();
-                ASSERT_EQ(t.device, dev) << r.dtype;
-                const select::TableRow* row = t.nearest({{"jobz", r.jobz}, {"n", r.n}, {"batch", batch}});
-                ASSERT_NE(row, nullptr) << t.file;
-                // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-                if (held.skip(row->timed)) continue;
-                std::string got;
-                for (const auto& e : row->ranked) got += (got.empty() ? "" : "|") + e.spelling;
-                EXPECT_EQ(got, r.ranked) << t.file << ":" << row->line << " n=" << r.n << " batch=" << batch;
-            }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

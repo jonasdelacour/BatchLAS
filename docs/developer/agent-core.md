@@ -43,13 +43,13 @@ ruled-out idea; §12 conventions; §13 machines (`scripts/agent/dispatch.sh host
   inputs, a launch at the ceiling, `EXPECT_VERIFY` only.
 - Measure only at saturation, batch >= 128, one measuring process per box (`gpu_health.sh`,
   `nvidia-smi` first); no FP64 tuning on 1:64 GPUs. `--warmup=3 --min_iters=8`, discard the first
-  pass, alternate A/B order; under 5% needs 14-16 reps; rebuild bench binaries after a table or
+  pass, alternate A/B order; under 5% needs 14-16 reps; rebuild bench binaries after a rule or
   `can_run` change (§10).
 
 ## Core: routing and correctness traps
 
 - Selection is flat: `src/ops/<op>/choice.hh` + `can_run()` (correctness only) +
-  `tuned/<op>.<device>.txt` (speed only). `BATCHLAS_<OP>_ROUTE=<spelling>` pins, a bad pin throws;
+  `src/select/rules.cc` and, on GPU queues, a race (speed only). `BATCHLAS_<OP>_ROUTE=<spelling>` pins, a bad pin throws;
   `BATCHLAS_SELECT_TRACE=1` prints choices (§9).
 - Linked is not reached: verify a route from `BATCHLAS_COVERAGE_OUT` `reached` rows or
   `scripts/route_diff.sh`. Read the predicate, not the comment. Vendor-free claims need
@@ -69,7 +69,7 @@ ruled-out idea; §12 conventions; §13 machines (`scripts/agent/dispatch.sh host
   the user; never wait blind, check in every ~2-3 h (§14).
 - Keep the PR the size of the ask: ask before new helpers, tolerance changes, ledger edits,
   committed campaign data or alternative designs; paste `pr_scope.py` REVIEW lines before every
-  push. Regenerate generated files (`sweep_to_table.py`, `repin_tune_hashes.py`) (§14).
+  push (§14).
 
 ## Core: subagent and workflow tiers
 

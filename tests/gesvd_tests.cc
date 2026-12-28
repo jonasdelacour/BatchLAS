@@ -837,12 +837,12 @@ TYPED_TEST(GesvdTest, BlockedProviderLargeTallRectangularFullVectors) {
 // Auto never reached it for real input. The CTA path forms the normal
 // equations; measured at n=32/float/256 samples, its singular-value relative
 // error runs 1.4e-6 -> 3.1e-3 -> 0.235 -> 1.857 across log10(kappa) 1..6 while
-// gesvdj_cta holds 4.8e-6 -> 1.2e-5 -> 7.1e-5 -> 5.6e-3. Jacobi leads every
-// n <= 32 row of tuned/gesvd.*.txt.
+// gesvdj_cta holds 4.8e-6 -> 1.2e-5 -> 7.1e-5 -> 5.6e-3. Jacobi must
+// lead there.
 //
 // The dispatch decision itself is pinned by gesvd_candidates_tests
-// (AutoReadsTheTranscribedTable); the test below pins the numerical consequence
-// on the default path, so neither a table nor a can_run change can undo it.
+// (AutoFollowsTheRules); the test below pins the numerical consequence
+// on the default path, so neither a rules nor a can_run change can undo it.
 // ---------------------------------------------------------------------------
 
 namespace {

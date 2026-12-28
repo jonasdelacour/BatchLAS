@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.2, /opt/dpcpp-cuda
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Batched CSR `spmm` has two families: the native `direct` kernel and the cuSPARSE `vendor` call. This page gives
 the routing rule, the measurements behind the native window, the kernel contract and the vendor defects the suite
 found. Selection is flat (@ref design_flat_selection). Numbers are from one RTX 4090 (128 SMs, 72 MB L2, 1008 GB/s
@@ -36,7 +39,7 @@ the coverage `variant_key`, so gather and scatter stay separable in `scripts/rou
 | `transA=T`, either `transB` | `vendor`, then `direct` | `vendor`, then `direct` |
 
 It is identical at all 125 `(m, nrhs, batch)` cells of each block; no batch, extent, `is_gpu` or `nnz` term
-changes it. `SpmmTranscribedTable.RowsHoldTheTranscribedPreference` (`tests/spmm_candidates_tests.cc`) pins it.
+changes it. The `spmm_cpu` rules keep this ranking.
 
 ## supports(), and what is deliberately not in it
 

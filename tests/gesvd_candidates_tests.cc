@@ -15,7 +15,7 @@
 #include <batchlas/util/sycl-vector.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 
 #include <batchlas/verify/tolerance.hh>
@@ -211,9 +211,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return tail.substr(0, tail.find(' '));
 }
 
-struct TableGuard {
-    ~TableGuard() { select::testing::use_embedded_tables(); }
-};
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -290,12 +288,12 @@ protected:
         const Pin pin("gesvd", c);
         run(p);
     }
-    // What Auto must pick for `s`, from the shipped tables (shipped_table_pick.hh).
-    std::string table_pick(const Spec& s) {
+    // What Auto must pick for `s`, from the shipped rules (shipped_rule_pick.hh).
+    std::string rule_pick(const Spec& s) {
         const char* herm = s.herm == 'N' ? "N" : (s.herm == 'L' ? "L" : "U");
         const char* vec = canonical_thin(s) ? "thin" : (vectors(s) ? "all" : "none");
-        const select::Key key{{"herm", herm}, {"vec", vec}, {"m", s.m}, {"n", s.n}};
-        return test_utils::shipped_table_pick<C>("gesvd", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
+        const select::Key key{{"herm", herm}, {"vec", vec}, {"m", s.m}, {"n", s.n}, {"batch", s.batch}};
+        return test_utils::shipped_rule_pick<C>("gesvd", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
                                                  key, [&] {
                                                      auto p = make_svd<T>(s);
                                                      run(p);
@@ -712,10 +710,10 @@ TYPED_TEST(GesvdCandidates, PinPrecedence) {
     expect_solved(r, "outer cta");
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh), on the shapes that
-// straddle the transcribed edges:
+// Auto against the shipped rules (shipped_rule_pick.hh), on the shapes that
+// straddle the old edges:
 // general n = 32 for every job, Hermitian 30..33 both triangles, thin 32|40 x 9, 48, 64, 70 x 50.
-TYPED_TEST(GesvdCandidates, AutoReadsTheShippedTable) {
+TYPED_TEST(GesvdCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GESVD_ROUTE", nullptr);
     std::vector<Spec> rows;
@@ -729,9 +727,9 @@ TYPED_TEST(GesvdCandidates, AutoReadsTheShippedTable) {
     rows.push_back({48, 48, 2, 'N', SvdVectors::None, SvdVectors::None});
     rows.push_back({70, 50, 2, 'N'});
     for (const Spec& s : rows) {
-        const std::string want = this->table_pick(s);
+        const std::string want = this->rule_pick(s);
         auto p = make_svd<T>(s);
-        if (want == test_utils::kNoTableEntryRuns) {
+        if (want == test_utils::kNoRuleRuns) {
             if (TestFixture::kVendor) ADD_FAILURE() << "no shipped entry runs " << label(s);
             else EXPECT_THROW(this->run(p), batchlas::NoRouteError) << label(s);
             continue;
@@ -758,28 +756,19 @@ TYPED_TEST(GesvdCandidates, AutoReadsTheShippedTable) {
     if (!test_utils::kSlmCappedAt48KiB) EXPECT_TRUE(fits);
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with herm,
+// key_of's every field reaches choose(): synthetic rows whose winner changes with herm,
 // vec, m and n alone. Fixing a field in key_of turns exactly its probe red.
 TYPED_TEST(GesvdCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GESVD_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("gesvd.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("gesvd." + dtype + "." + dev + ".txt",
-                       "# op=gesvd dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: herm:exact vec:exact m:log:1.5 n:log:1.5\n"
-                       "herm=L vec=all m=16 n=16 | blocked 1 | cta 2\n"
-                       "herm=L vec=none m=16 n=16 | cta 1 | blocked 2\n"
-                       "herm=U vec=all m=16 n=16 | vendor 1 | cta 2\n"
-                       "herm=N vec=all m=16 n=16 | jacobi 1 | cta 2 | blocked 3\n"
-                       "herm=N vec=all m=24 n=16 | cta 1 | jacobi 2\n"
-                       "herm=N vec=all m=16 n=24 | blocked 1 | jacobi 2\n"
-                       "herm=N vec=thin m=24 n=16 | blocked 1 | jacobi 2\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("gesvd", "herm=L vec=all m=16 n=16 | blocked | cta\n"
+                                    "herm=L vec=none m=16 n=16 | cta | blocked\n"
+                                    "herm=U vec=all m=16 n=16 | vendor | cta\n"
+                                    "herm=N vec=all m=16 n=16 | jacobi | cta | blocked\n"
+                                    "herm=N vec=all m=24 n=16 | cta | jacobi\n"
+                                    "herm=N vec=all m=16 n=24 | blocked | jacobi\n"
+                                    "herm=N vec=thin m=24 n=16 | blocked | jacobi\n");
     struct Probe { Spec s; const char* expect; const char* field; bool real_only; };
     // The Upper row tells itself apart with the vendor, which no other row ranks first (its
     // answer is not checked: it reads the poisoned triangle).
@@ -821,22 +810,13 @@ TYPED_TEST(GesvdCandidates, TraceShowsTheLookupKey) {
     }
 }
 
-// With a table naming only the vendor, a shape the vendor cannot run (every shape vendor-free,
+// With an order naming only the vendor, a shape the vendor cannot run (every shape vendor-free,
 // max(m, n) > 32 under cuSOLVER) takes the last resort, blocked, real or complex.
 TYPED_TEST(GesvdCandidates, VendorFreeLastResortIsBlocked) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GESVD_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("gesvd.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("gesvd." + dtype + "." + dev + ".txt",
-                       "# op=gesvd dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: herm:exact vec:exact m:log:1.5 n:log:1.5\n"
-                       "herm=N vec=all m=16 n=16 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("gesvd", "herm=N vec=all m=16 n=16 | vendor\n");
     if (TestFixture::kVendor && TestFixture::B != Backend::CUDA) GTEST_SKIP() << "the vendor serves the row";
     for (Spec s : {Spec{40, 40, 2, 'N'}, Spec{96, 72, 2, 'N'}, Spec{48, 48, 2, 'U'}}) {
         s.poison = s.herm != 'N';
@@ -935,36 +915,6 @@ TYPED_TEST(GesvdCandidatesCpu, CpuQueueRunsNoNativeFamily) {
     } else {
         EXPECT_THROW(run(p), batchlas::NoRouteError);
     }
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every device checks them.
-// sm_120 is deep-measured since 2026-10-09 (tuned_tables_tests checks its provenance).
-TEST(GesvdTranscribedTable, RowsHoldTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; const char* herm; const char* vec; int m, n; const char* ranked; };
-    const Row rows[] = {
-        {"float", "N", "all", 32, 32, "jacobi|cta|blocked|vendor"}, {"float", "N", "all", 33, 33, "blocked|vendor|jacobi"},
-        {"float", "N", "all", 65, 65, "blocked|vendor"},           {"double", "N", "thin", 32, 8, "jacobi|blocked|vendor"},
-        {"double", "L", "all", 32, 32, "cta|blocked|vendor"},      {"double", "U", "all", 32, 32, "cta|blocked|vendor"},
-        {"double", "U", "all", 33, 33, "blocked|vendor"},          {"cfloat", "N", "all", 64, 64, "blocked|jacobi|vendor"},
-        {"cfloat", "N", "all", 65, 65, "blocked|vendor"},          {"cdouble", "N", "all", 33, 33, "blocked|vendor"},
-        {"cdouble", "N", "none", 64, 64, "jacobi|blocked|vendor"}, {"cdouble", "L", "none", 48, 48, "blocked|vendor"}};
-    for (const char* dev : {"sm_89"})
-        for (const Row& r : rows) {
-            const auto tables = select::tables_in_borrow_order("gesvd", r.dtype, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << r.dtype;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << r.dtype;
-            const select::Key key{{"herm", r.herm}, {"vec", r.vec}, {"m", r.m}, {"n", r.n}};
-            const select::TableRow* row = t.nearest(key);
-            ASSERT_NE(row, nullptr) << t.file;
-            // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-            if (held.skip(row->timed)) continue;
-            std::string got;
-            for (const auto& e : row->ranked) got += (got.empty() ? "" : "|") + e.spelling;
-            EXPECT_EQ(got, r.ranked) << t.file << ":" << row->line;
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

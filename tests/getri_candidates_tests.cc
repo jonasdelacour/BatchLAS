@@ -17,7 +17,7 @@
 #include <batchlas/util/sycl-vector.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -57,21 +57,6 @@ template <typename Scalar>
 constexpr bool kCx = test_utils::is_complex<Scalar>::value;
 
 using test_support::same_bits;
-
-// The transcribed preference (route_getri.hh at 424a45bc, the transcribed commit): Blocked for
-// float from order 128 and cfloat from order 256, the vendor otherwise. Written from the deleted
-// predicate, not read from the tables, so a table that drifts from it goes red.
-template <typename Scalar>
-const char* old_auto(int n) {
-    if constexpr (std::is_same_v<Scalar, float>) return n >= 128 ? "blocked" : "vendor";
-    else if constexpr (std::is_same_v<Scalar, std::complex<float>>) return n >= 256 ? "blocked" : "vendor";
-    else return "vendor";
-}
-const char* old_auto_dtype(const std::string& dt, int n) {
-    if (dt == "float") return old_auto<float>(n);
-    if (dt == "cfloat") return old_auto<std::complex<float>>(n);
-    return "vendor";
-}
 
 struct Spec {
     int n = 8, batch = 3;
@@ -162,17 +147,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("getri", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
-
-// The embedded tables with getri's replaced by one synthetic table for `dev`.
-void install_getri_table(const std::string& dtype, const std::string& dev, const std::string& rows) {
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("getri.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("getri." + dtype + "." + dev + ".txt", "# op=getri dtype=" + dtype + " device=" + dev +
-                                                                  " kernels=unknown\n# keys: n:log:3 batch:log\n" + rows);
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
-}
+using test_support::OrderGuard;
 
 // A view whose data is never dereferenced: getri_buffer_size reads metadata only.
 template <typename Scalar>
@@ -612,21 +587,20 @@ TYPED_TEST(GetriCandidates, ScopedPinBeatsTheEnvironment) {
     this->expect_inverted(r, "outer blocked");
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh): both sides of each old
+// Auto against the shipped rules (shipped_rule_pick.hh): both sides of each old
 // window edge, on and off the grid, at batch 2 and 3 (inverse_tests' extents, below the grid) and
 // 300. Vendor-free that is Blocked everywhere.
-TYPED_TEST(GetriCandidates, AutoReadsTheShippedTable) {
+TYPED_TEST(GetriCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     const ScopedEnvVar clear("BATCHLAS_GETRI_ROUTE", nullptr);
-    // A device with no table at all (the vendor-free host) takes the last resort, blocked (§5.5).
-    const bool untabled =
-        select::tables_in_borrow_order("getri", select::dtype_name<T>(), select::device_of<B>(*this->ctx)).empty();
+    // A queue without rules (the host) takes the last resort, blocked (§5.5).
+    const bool ruled = test_utils::has_rules("getri", select::device_of<B>(*this->ctx));
     for (const auto& [n, batch] : {std::pair{40, 2}, std::pair{127, 3}, std::pair{128, 3}, std::pair{129, 300},
                                    std::pair{200, 2}, std::pair{255, 2}, std::pair{256, 2}, std::pair{512, 2}}) {
         const Spec s{n, batch, 0, 23u + unsigned(n)};
         auto p = this->make(s);
-        const std::string want = untabled ? std::string("blocked") : test_utils::shipped_table_pick<C>(
+        const std::string want = !ruled ? std::string("blocked") : test_utils::shipped_rule_pick<C>(
             "getri", select::dtype_name<T>(), select::device_of<B>(*this->ctx), select::Key{{"n", n}, {"batch", batch}},
             [&] {
                 auto q = this->make(s);
@@ -638,17 +612,17 @@ TYPED_TEST(GetriCandidates, AutoReadsTheShippedTable) {
     }
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with n alone and
+// key_of's every field reaches choose(): synthetic rows whose winner changes with n alone and
 // with batch alone. Fixing either field in key_of turns exactly its row red.
 TYPED_TEST(GetriCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     if (!TestFixture::kVendor) GTEST_SKIP() << "one runnable family: no key can change the choice";
     const ScopedEnvVar clear("BATCHLAS_GETRI_ROUTE", nullptr);
-    const TableGuard restore;
-    install_getri_table(std::string(select::dtype_name<T>()), select::device_of<TestFixture::B>(*this->ctx).key,
-                        "n=8 batch=128 | vendor 1 | blocked 2\n"
-                        "n=8 batch=32768 | blocked 1 | vendor 2\n"
-                        "n=64 batch=128 | blocked 1 | vendor 2\n");
+    const OrderGuard restore;
+    test_support::use_rows("getri",
+                        "n=8 batch=128 | vendor | blocked\n"
+                        "n=8 batch=32768 | blocked | vendor\n"
+                        "n=64 batch=128 | blocked | vendor\n");
     struct Probe { int n, batch; const char* expect; const char* field; };
     for (const Probe& k : {Probe{8, 128, "vendor", "base"}, Probe{8, 32768, "blocked", "batch"},
                            Probe{64, 128, "blocked", "n"}}) {
@@ -659,7 +633,7 @@ TYPED_TEST(GetriCandidates, AutoReadsEveryKeyField) {
     }
 }
 
-// The trace line names the key the table lookup used.
+// The trace line names the key the lookup used.
 TYPED_TEST(GetriCandidates, TraceLineShowsTheKey) {
     using T = typename TestFixture::T;
     const Spec s{12, 5, 0, 29u};
@@ -672,14 +646,14 @@ TYPED_TEST(GetriCandidates, TraceLineShowsTheKey) {
 }
 
 // Every type's
-// driver is compiled here; with a table naming only the vendor, a vendor-free build takes the
+// driver is compiled here; with an order naming only the vendor, a vendor-free build takes the
 // last resort, Blocked, and a vendor build the vendor.
 TYPED_TEST(GetriCandidates, VendorFreeLastResortIsBlocked) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GETRI_ROUTE", nullptr);
-    const TableGuard restore;
-    install_getri_table(std::string(select::dtype_name<T>()), select::device_of<TestFixture::B>(*this->ctx).key,
-                        "n=64 batch=128 | vendor 1\n");
+    const OrderGuard restore;
+    test_support::use_rows("getri",
+                        "n=64 batch=128 | vendor\n");
     for (int n : {40, 300}) {
         const Spec s{n, 2, 0, 31u};
         auto p = this->make(s);
@@ -687,7 +661,7 @@ TYPED_TEST(GetriCandidates, VendorFreeLastResortIsBlocked) {
         const std::string got = traced_choice([&] { this->run(p); }, &all);
         EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "blocked") << n;
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        this->expect_inverted(p, "vendor-only table, n " + std::to_string(n));
+        this->expect_inverted(p, "vendor-only order, n " + std::to_string(n));
     }
 }
 
@@ -700,25 +674,6 @@ TYPED_TEST(GetriCandidates, PinsAreIndependentOfGetrf) {
         auto p = this->make(Spec{48, 3, 0, 37u}, getrf_pin);
         this->run_pinned(getri_pin, p);
         this->expect_inverted(p, std::string("getrf ") + getrf_pin + ", getri " + select::to_string(getri_pin));
-    }
-}
-
-// Every entry of every row of this device's own table is accepted as a pin at that row's key.
-TYPED_TEST(GetriCandidates, ShippedRowsRunOnTheirOwnDevice) {
-    using T = typename TestFixture::T;
-    static constexpr Backend B = TestFixture::B;
-    const auto& d = select::device_of<B>(*this->ctx);
-    const auto tables = select::tables_in_borrow_order("getri", select::dtype_name<T>(), d);
-    if (tables.empty() || tables.front()->device != d.key) GTEST_SKIP() << "no own getri table for " << d.key;
-    for (const auto& row : tables.front()->rows) {
-        const int n = std::stoi(row.keys[0]), batch = std::stoi(row.keys[1]);
-        for (const auto& e : row.ranked) {
-            const auto c = select::parse<C>(e.spelling);
-            ASSERT_TRUE(c.has_value()) << e.spelling;
-            if (this->vendor_word_falls_back(*c)) continue;
-            EXPECT_TRUE(this->pin_accepted(*c, meta_view<T>(n, n, batch)))
-                << tables.front()->file << ":" << row.line << " " << e.spelling;
-        }
     }
 }
 
@@ -869,32 +824,6 @@ TYPED_TEST(GetriVendor, AliasedAAndC) {
                                                   p.info.to_span()),
                  batchlas::invalid_argument);
     this->ctx->wait();
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every device checks them: the
-// old preference, every dtype, at on-grid, edge and off-grid keys. sm_120 is deep-measured since
-// 2026-10-09 (tuned_tables_tests checks its provenance).
-TEST(GetriTranscribedTable, RowsHoldTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    for (const char* dev : {"sm_89"})
-        for (const char* dt : {"float", "double", "cfloat", "cdouble"}) {
-            const auto tables = select::tables_in_borrow_order("getri", dt, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << dt;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << dt;
-            for (int n : {1, 5, 100, 112, 126, 127, 128, 129, 160, 254, 255, 256, 257, 300, 3000, 9000})
-                for (int batch : {1, 2, 3, 300, 100000}) {
-                    const select::TableRow* row = t.nearest({{"n", n}, {"batch", batch}});
-                    ASSERT_NE(row, nullptr) << t.file;
-                    // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-                    if (held.skip(row->timed)) continue;
-                    const std::string what = t.file + ":" + std::to_string(row->line) + " for n=" +
-                                             std::to_string(n) + " batch=" + std::to_string(batch);
-                    ASSERT_EQ(row->ranked.size(), 2u) << what;
-                    EXPECT_EQ(row->ranked.front().spelling, old_auto_dtype(dt, n)) << what;
-                }
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

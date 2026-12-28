@@ -16,7 +16,7 @@
 #include <src/select/vendor.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -187,15 +187,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("symm", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
-
-// The transcribed rule (ff340fc6 symm_custom_dispatch.cc + triangular_expand.hh), restated: float,
-// squareish C, and batch >= 4 or max(m, n) >= 256 took the expansion; everything else the vendor.
-template <typename Real>
-std::string old_auto(int m, int n, int batch) {
-    const bool sq = 2 * std::min(m, n) >= std::max(m, n);
-    return std::is_same_v<Real, float> && sq && (batch >= 4 || std::max(m, n) >= 256) ? "expand" : "vendor";
-}
+using test_support::OrderGuard;
 
 // A heterogeneous operand has no route on any backend: expand cannot honour per-item extents (it
 // reads A at its storage order; the gemm it feeds rejects a heterogeneous B or C), and
@@ -623,7 +615,7 @@ TYPED_TEST(SymmCandidates, EmptyProblemIsANoOp) {
 }
 
 // §5.3: spellings (case-folded) and the class words, via ScopedPin and via the environment. Auto
-// is the shipped table's pick (shipped_table_pick.hh).
+// is the shipped rules's pick (shipped_rule_pick.hh).
 TYPED_TEST(SymmCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_SYMM_ROUTE", nullptr);
@@ -634,14 +626,14 @@ TYPED_TEST(SymmCandidates, ClassWordsAndSpellings) {
         auto_pick = traced_choice([&] { this->run(p); });
     }
     const select::Key key{{"form", sy::form_of(s.m, s.n)}, {"m", s.m}, {"n", s.n}, {"batch", s.batch}};
-    EXPECT_EQ(auto_pick, test_utils::shipped_table_pick<C>("symm", select::dtype_name<T>(),
+    EXPECT_EQ(auto_pick, test_utils::shipped_rule_pick<C>("symm", select::dtype_name<T>(),
                                                            select::device_of<TestFixture::B>(*this->ctx), key, [&] {
                                                                auto q = make_prob<T>(s);
                                                                this->run(q);
                                                            }));
     const std::string vendor_pick = TestFixture::kVendor ? "vendor" : auto_pick;
     // `native` walks the same row past the vendor (mirror or expand, whichever it ranks first).
-    const std::string native_pick = test_utils::shipped_table_pick<C>(
+    const std::string native_pick = test_utils::shipped_rule_pick<C>(
         "symm", select::dtype_name<T>(), select::device_of<TestFixture::B>(*this->ctx), key,
         [&] {
             auto q = make_prob<T>(s);
@@ -697,10 +689,10 @@ TYPED_TEST(SymmCandidates, ScopedPinBeatsTheEnvironment) {
     EXPECT_THROW(this->run(r), std::invalid_argument) << "the inner pin did not restore the outer";
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh), at cells on both sides of
-// every transcribed threshold (batch 3|4, max(m, n) 255|256, the squareish form), on and
-// off the grid. On a transcribed table that is the transcribed rule (SymmTranscribedTable checks the rows).
-TYPED_TEST(SymmCandidates, AutoReadsTheShippedTable) {
+// Auto against the shipped rules (shipped_rule_pick.hh), at cells on both sides of
+// every old threshold (batch 3|4, max(m, n) 255|256, the squareish form), on and
+// off the grid.
+TYPED_TEST(SymmCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     const ScopedEnvVar clear("BATCHLAS_SYMM_ROUTE", nullptr);
@@ -713,12 +705,12 @@ TYPED_TEST(SymmCandidates, AutoReadsTheShippedTable) {
             Spec s{side, Uplo::Lower, c.m, c.n, c.batch};
             s.seed = 41u + c.m;
             const select::Key key{{"form", sy::form_of(c.m, c.n)}, {"m", c.m}, {"n", c.n}, {"batch", c.batch}};
-            const std::string want = test_utils::shipped_table_pick<C>("symm", select::dtype_name<T>(),
+            const std::string want = test_utils::shipped_rule_pick<C>("symm", select::dtype_name<T>(),
                                                                        select::device_of<B>(*this->ctx), key, [&] {
                                                                            auto q = make_prob<T>(s);
                                                                            this->run(q);
                                                                        });
-            ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+            ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
             if (!TestFixture::kVendor) EXPECT_NE(want, "vendor") << label(s);
             auto p = make_prob<T>(s);
             EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << label(s);
@@ -726,29 +718,20 @@ TYPED_TEST(SymmCandidates, AutoReadsTheShippedTable) {
         }
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with batch,
+// key_of's every field reaches choose(): synthetic rows whose winner changes with batch,
 // m (and not n: a swapped m/n turns two probes red), and the tall and wide forms.
 TYPED_TEST(SymmCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     if (!TestFixture::kVendor) GTEST_SKIP() << "only expand can run vendor-free, so no row can steer Auto";
     const ScopedEnvVar clear("BATCHLAS_SYMM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("symm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("symm." + dtype + "." + dev + ".txt",
-                       "# op=symm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: form:exact m:log n:log batch:log\n"
-                       "form=sq m=64 n=64 batch=128 | vendor 1 | expand 2\n"
-                       "form=sq m=64 n=64 batch=32768 | expand 1 | vendor 2\n"
-                       "form=sq m=64 n=32 batch=128 | expand 1 | vendor 2\n"
-                       "form=tall m=160 n=64 batch=128 | expand 1 | vendor 2\n"
-                       "form=tall m=64 n=160 batch=128 | vendor 1 | expand 2\n"
-                       "form=wide m=64 n=160 batch=128 | expand 1 | vendor 2\n"
-                       "form=wide m=160 n=64 batch=128 | vendor 1 | expand 2\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("symm", "form=sq m=64 n=64 batch=128 | vendor | expand\n"
+                                   "form=sq m=64 n=64 batch=32768 | expand | vendor\n"
+                                   "form=sq m=64 n=32 batch=128 | expand | vendor\n"
+                                   "form=tall m=160 n=64 batch=128 | expand | vendor\n"
+                                   "form=tall m=64 n=160 batch=128 | vendor | expand\n"
+                                   "form=wide m=64 n=160 batch=128 | expand | vendor\n"
+                                   "form=wide m=160 n=64 batch=128 | vendor | expand\n");
     struct Probe { int m, n, batch; const char* expect; const char* field; };
     const Probe probes[] = {{64, 64, 128, "vendor", "base"},          {64, 64, 32768, "expand", "batch"},
                             {64, 32, 128, "expand", "m"},             {32, 64, 128, "vendor", "n (m and n swapped)"},
@@ -777,28 +760,19 @@ TYPED_TEST(SymmCandidates, TraceKeyIsCsShape) {
     }
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort, mirror (it needs
+// With an order naming only the vendor, a vendor-free build takes the last resort, mirror (it needs
 // no scratch, so it is first).
 TYPED_TEST(SymmCandidates, VendorFreeLastResortIsMirror) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_SYMM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("symm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("symm." + dtype + "." + dev + ".txt",
-                       "# op=symm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: form:exact m:log n:log batch:log\n"
-                       "form=sq m=32 n=32 batch=128 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("symm", "form=sq m=32 n=32 batch=128 | vendor\n");
     for (const Spec& s : {Spec{Side::Left, Uplo::Lower, 32, 32, 64}, Spec{Side::Right, Uplo::Upper, 3, 300, 1}}) {
         auto p = make_prob<T>(s);
         std::string all;
         EXPECT_EQ(traced_choice([&] { this->run(p); }, &all), TestFixture::kVendor ? "vendor" : "mirror") << label(s);
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_symm(*this->ctx, p, "vendor-only table, " + label(s));
+        expect_symm(*this->ctx, p, "vendor-only order, " + label(s));
     }
 }
 
@@ -878,7 +852,7 @@ TYPED_TEST(SymmCandidatesCpu, CpuQueueRunsNoNativeFamily) {
                 << select::to_string(native);
             expect_symm(*this->ctx, p, "cpu " + select::to_string(native));
         }
-        // The CPU borrows no GPU table (select.cc), so Auto walks symm's last resort, mirror first.
+        // A CPU queue has no rules here, so Auto walks symm's last resort, mirror first.
         auto p = make_prob<T>(s);
         const std::string line = traced_line([&] {
             (void)symm<B, T>(*this->ctx, p.A(), p.B(), p.Cv(), p.alpha, p.beta, s.side, s.uplo);
@@ -914,95 +888,6 @@ TYPED_TEST(SymmCandidatesCpu, HeterogeneousBatchHasNoRoute) {
     if (!this->ctx) GTEST_SKIP() << "no queue";
     if (this->ctx->device().type == DeviceType::GPU) GTEST_SKIP() << "a GPU queue";
     expect_heterogeneous_has_no_route<TypeParam::BackendVal, typename TypeParam::ScalarType>(*this->ctx);
-}
-
-// The sm_89 transcription (no GPU): the table holds exactly choice.hh's grid, every row ranks
-// both candidates, and the float first entries restate the transcribed rule at the cell's form
-// representative (double: vendor everywhere). sm_120 is deep-measured since 2026-10-09.
-TEST(SymmTranscribedTable, HoldsTheChoiceGridAndTheTranscribedRule) {
-    test_utils::TranscribedRowsHeld held;
-    auto rep = [](const std::string& form, int m, int n) {
-        if (std::string(sy::form_of(m, n)) == form) return std::pair{m, n};
-        const int M = std::max(m, n), h = std::max(1, (M - 1) / 2);
-        return form == "sq" ? std::pair{M, M} : (form == "tall" ? std::pair{M, h} : std::pair{h, M});
-    };
-    for (const char* dt : {"float", "double"}) {
-        for (const char* dev : {"sm_89"}) {
-            const auto tables = select::tables_in_borrow_order("symm", dt, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << dt << " " << dev;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << t.file;
-            ASSERT_EQ(t.keys.size(), sy::key_names.size()) << t.file;
-            for (std::size_t i = 0; i < t.keys.size(); ++i) {
-                const std::string spec = t.keys[i].name + (t.keys[i].log ? ":log" : ":exact");
-                EXPECT_EQ(spec, std::string(sy::key_names[i])) << t.file;
-            }
-            std::set<std::string> want, got;
-            for (auto f : sy::grid_form)
-                for (int m : sy::grid_mn)
-                    for (int n : sy::grid_mn)
-                        for (int b : sy::grid_batch)
-                            want.insert(std::string(f) + " " + std::to_string(m) + " " + std::to_string(n) + " " + std::to_string(b));
-            for (const auto& row : t.rows) {
-                got.insert(row.keys[0] + " " + row.keys[1] + " " + row.keys[2] + " " + row.keys[3]);
-                // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-                if (held.skip(row.timed)) continue;
-                ASSERT_EQ(row.ranked.size(), 2u) << t.file << ":" << row.line;
-                const auto [rm, rn] = rep(row.keys[0], std::stoi(row.keys[1]), std::stoi(row.keys[2]));
-                const std::string first = std::string(dt) == "float" ? old_auto<float>(rm, rn, std::stoi(row.keys[3]))
-                                                                     : old_auto<double>(rm, rn, std::stoi(row.keys[3]));
-                EXPECT_EQ(row.ranked.front().spelling, first) << t.file << ":" << row.line;
-            }
-            // Every row is a grid cell; a grid cell without a row is one a measured row displaced:
-            // sweep_to_table drops a transcribed row when a timed row of its form lies under 2 steps
-            // away on every log key, in steps of the timed rows' own lattice (lattice_index there).
-            for (const auto& g : got) EXPECT_TRUE(want.count(g)) << t.file << ": off-grid row " << g;
-            std::vector<std::vector<int>> lat(3);
-            std::vector<std::pair<std::string, std::vector<int>>> timed;
-            for (const auto& row : t.rows) {
-                if (!row.timed) continue;
-                std::vector<int> v{std::stoi(row.keys[1]), std::stoi(row.keys[2]), std::stoi(row.keys[3])};
-                for (int i = 0; i < 3; ++i) lat[i].push_back(v[i]);
-                timed.emplace_back(row.keys[0], v);
-            }
-            for (auto& l : lat) std::sort(l.begin(), l.end()), l.erase(std::unique(l.begin(), l.end()), l.end());
-            auto index = [](const std::vector<int>& l, int v) {
-                const auto hi = std::size_t(std::upper_bound(l.begin(), l.end(), v) - l.begin());
-                if (hi > 0 && l[hi - 1] == v) return double(hi - 1);
-                if (hi == 0) return -std::log2(double(l[0]) / v);
-                if (hi == l.size()) return double(l.size() - 1) + std::log2(double(v) / l.back());
-                return double(hi - 1) + std::log2(double(v) / l[hi - 1]) / std::log2(double(l[hi]) / l[hi - 1]);
-            };
-            for (const auto& w : want) {
-                if (got.count(w)) continue;
-                std::istringstream in(w);
-                std::string f;
-                std::vector<int> v(3);
-                in >> f >> v[0] >> v[1] >> v[2];
-                bool shadowed = false;
-                for (const auto& [tf, tv] : timed) {
-                    bool near = tf == f;
-                    for (int i = 0; i < 3 && near; ++i) near = std::abs(index(lat[i], v[i]) - index(lat[i], tv[i])) < 2;
-                    shadowed = shadowed || near;
-                }
-                EXPECT_TRUE(shadowed) << t.file << ": grid cell " << w << " has no row and no measured neighbour";
-            }
-            EXPECT_EQ(t.rows.size(), got.size()) << t.file;
-        }
-    }
-    struct Spot { const char* dt; const char* form; int m, n, batch; const char* first; };
-    const Spot spots[] = {{"float", "sq", 64, 64, 3, "vendor"},   {"float", "sq", 64, 64, 4, "expand"},
-                          {"float", "sq", 255, 200, 2, "vendor"}, {"float", "sq", 256, 200, 2, "expand"},
-                          {"float", "tall", 900, 40, 9000, "vendor"}, {"float", "wide", 3, 2000, 50, "vendor"},
-                          {"double", "sq", 512, 512, 4096, "vendor"}};
-    for (const Spot& s : spots) {
-        const select::Table& t = *select::tables_in_borrow_order("symm", s.dt, select::device_from_key("sm_89")).front();
-        const select::Key key{{"form", s.form}, {"m", s.m}, {"n", s.n}, {"batch", s.batch}};
-        const select::TableRow* row = t.nearest(key);
-        ASSERT_NE(row, nullptr);
-        EXPECT_EQ(row->ranked.front().spelling, s.first) << t.file << ":" << row->line;
-    }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

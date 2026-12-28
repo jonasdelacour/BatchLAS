@@ -3,6 +3,9 @@
 > **Status:** current · RTX PRO 6000 Blackwell Max-Q (sm_120), threadripper02, DPC++ 7.2.0
 > (intel/llvm `b87b3566`), AdaptiveCpp 25.10.0 generic SSCP (LLVM 20), CUDA 13.2 · measured 2026-10-09
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 The same source tree built with DPC++ and with AdaptiveCpp (acpp), measured interleaved on one GPU.
 Auto picks the same route in both trees in all 90 Auto cells. Vendor calls and double gemm match
 DPC++; float native kernels are slower on acpp, up to 1.70x; the fused small-n syev kernel is faster

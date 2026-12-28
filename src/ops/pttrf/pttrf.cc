@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // pttrf and pttrs: L D L^H of batched Hermitian positive definite tridiagonals and the solve with it,
-// LAPACK ?pttrf and ?pttrs, one recurrence each on the windows gtsv uses (batch_tile.hh). No tuned
-// table and no workspace. evidence: docs/algorithms/gtsv.md
+// LAPACK ?pttrf and ?pttrs, one recurrence each on the windows gtsv uses (batch_tile.hh). No second
+// kernel and no workspace. evidence: docs/algorithms/gtsv.md
 
 #include <batchlas/blas/functions/pttrf.hh>
 #include <batchlas/blas/options.hh>

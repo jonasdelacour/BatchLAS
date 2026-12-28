@@ -10,7 +10,7 @@ description: Brief, launch and integrate parallel subagents or a Workflow on Bat
   - Run `scripts/agent/gpu_health.sh`. If it fails, tell the user now; do not start "compile-only" work.
   - Build the targets every agent will need on the base commit (`scripts/b -B <tree> <targets>`) and run one smoke test.
   - A base that does not build here is the first work package. Do not hand it to N agents.
-- **Size it.** Give each agent one op or work package with a disjoint file set. Name the shared files (`tests/tune_tests.cc`, `tuned/`, `include/batchlas/tuning_params.hh`, `src/ops/CMakeLists.txt`) and give each one a single owner.
+- **Size it.** Give each agent one op or work package with a disjoint file set. Name the shared files (`src/select/rules.cc`, `include/batchlas/tuning_params.hh`, `src/ops/CMakeLists.txt`) and give each one a single owner.
 - **Tier every agent** (`.claude/agents/`, table in `docs/developer/agent-core.md`): `subagent_type: "<tier>"` on the Agent tool, `agentType: '<tier>'` in a workflow `agent()`. scout for locating, mechanic for specified edits, engineer for work packages, verifier for refuting, architect only for design. `scripts/agent_tier_guard.py` blocks an untiered launch.
 - **Other boxes.** A work package for jrhnbr (CUDA GPU), tr02 (CPU/build only) or a separate Mac session goes through `scripts/agent/dispatch.sh start HOST NAME BRIEF` (`hosts` first to place it). Each dispatch is an interactive session with Remote Control on, listed as `dispatch-NAME` in claude.ai/code and the Claude app, so the user can follow and steer it. Track it with `list`/`logs`/`report`; `stop` it once its report is integrated, since an idle session stays up.
 - **Timebox.** Pick a check-in point (about 2-3 h of wall time). Tell the user the plan, the agent count and when you will report.
@@ -21,8 +21,6 @@ Context: BatchLAS, rules in docs/developer/agent-guide.md (read sections 7-9 onl
 Base: <sha>, verified to build and pass <smoke test> on this box at <time>.
 Build only named targets with scripts/b -B <your tree> <targets>; it admits builds by free memory
 (several run side by side) and caps -j8. Set TMPDIR to a disk path ($CLAUDE_JOB_DIR/tmp), never tmpfs /tmp.
-Never hand-edit tuned/*.txt (regenerate with scripts/sweep_to_table.py from the ledger) or the
-TuneHash pins (scripts/agent/repin_tune_hashes.py; <owner> owns them).
 Wait on background work with scripts/agent/wait_for.sh run in the background, never sleep loops.
 Report: what changed (files), what you ran and its result, and for every failure whether you
 compared against base (scripts/agent/attribute_failures.py) -- say "not compared" if you did not.

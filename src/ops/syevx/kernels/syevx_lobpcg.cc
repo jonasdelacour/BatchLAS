@@ -168,10 +168,10 @@ inline constexpr Real jacobi_definiteness_floor() {
     return Real(1e-6);
 }
 
-// The projected solves (XtAX, StAS) run on the CTA solver whenever it can take the shape: the
-// speed tables cannot see that LOBPCG stagnates on a less accurate Ritz solve (cuSOLVER float
+// The projected solves (XtAX, StAS) run on the CTA solver whenever it can take the shape: kernel
+// selection cannot see that LOBPCG stagnates on a less accurate Ritz solve (cuSOLVER float
 // is ~7x further off at n = 16). An explicit pin (env or an outer ScopedPin) still wins. Cta has
-// CtaFused's can_run, so it is never the fallback; above n = 32 the table decides.
+// CtaFused's can_run, so it is never the fallback; above n = 32 selection decides.
 // evidence: docs/perf/syevx.md#lobpcg-the-accuracy-pin-on-the-projected-syev
 using ProjectedSyevPin = std::optional<batchlas::select::ScopedPin<batchlas::ops::syev::SyevChoice>>;
 template <batchlas::Backend B, typename Scalar>

@@ -72,7 +72,7 @@ Each preset builds into `build-<preset>` beside `build/`.
 | `dev` | `RelWithDebInfo` component libraries |
 | `dev-tests` | library plus the full test suite |
 | `fast-dev` | library plus the smoke tests |
-| `benchmarks` | benchmarks (`batchlas_benchmarks`); `batchlas_tune` with `--target batchlas_tune` |
+| `benchmarks` | benchmarks (`batchlas_benchmarks`) |
 | `cuda` | `dev-tests` with `BATCHLAS_ALLOW_UNSAFE_ENV=OFF` (`BATCHLAS_ENABLE_CUDA=AUTO`: still CPU-only without a `[cuda:gpu]`) |
 | `dev-gpu`, `dev-gpu-tests` | `BATCHLAS_CPU_TARGET=none`: GPU coverage only, half of every typed suite is not instantiated yet `ctest` is green |
 | `release` | `Release`, one shared library, no tests |
@@ -94,7 +94,7 @@ cmake --build build -j8
 | option | meaning |
 | --- | --- |
 | `BATCHLAS_BUILD_TESTS`, `BATCHLAS_TEST_TARGET_SET` | unit tests (default `ON` top-level, `OFF` as a subproject); `all` (default) or `smoke` |
-| `BATCHLAS_BUILD_BENCHMARKS` | benchmarks plus `batchlas_tune` with a GPU backend (default `OFF`) |
+| `BATCHLAS_BUILD_BENCHMARKS` | benchmarks (default `OFF`) |
 | `BATCHLAS_BUILD_PYTHON`, `BATCHLAS_PYTHON_INSTALL_DIR` | Python package (default `OFF`); install dir relative to the prefix (default `lib/pythonX.Y/site-packages`) |
 | `BATCHLAS_BUILD_DOCS` | the `batchlas_docs` target |
 | `BATCHLAS_SYCL_IMPL` | `AUTO` (default; `ACPP` when the compiler is `acpp`), `DPCPP` or `ACPP` (finds `acpp` on `PATH`, else `/opt/adaptivecpp/bin`) |
@@ -273,7 +273,6 @@ Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](
 | --- | --- |
 | `include/` | public C++ headers |
 | `src/` | library; `src/ops/<op>/` per op ([layout](../extending.md)), `src/select/` the table lookup |
-| `tuned/`, `tools/tune/` | per-device selection tables (@ref tuned_tables_readme) and their generator `batchlas_tune` (@ref tune_tool_readme) |
 | `tests/`, `benchmarks/`, `python/` | GoogleTest suites; benchmarks (raw results in `benchmarks/results/`, Git LFS); Python bindings |
 | `examples/`, `scripts/`, `docs/` | a minimal external consumer; campaign and CI helpers; this site |
 | `playground/`, `evaluation/` | Python references cited by the band-reduction sources; tuning harnesses (not built) |

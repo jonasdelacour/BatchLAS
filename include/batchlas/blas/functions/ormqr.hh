@@ -67,8 +67,7 @@ using ormqr_vendor_buffer_size = size_t(Queue&,
 /// same). Q is never formed.
 ///
 /// The kernel (the blocked WY apply on a GPU queue, or the vendor library) is
-/// chosen per call from the device's tuned table (src/ops/ormqr/ormqr.cc) and
-/// can be pinned with `BATCHLAS_ORMQR_ROUTE`.
+/// chosen per call (@ref design_rules_and_race) and can be pinned with `BATCHLAS_ORMQR_ROUTE`.
 ///
 /// Asynchronous: C is readable after the returned event is waited on. On an
 /// out-of-order @p ctx the work runs on an internal in-order queue that first
@@ -85,8 +84,8 @@ using ormqr_vendor_buffer_size = size_t(Queue&,
 /// @param[in]     tau              reflector scalars from geqrf(), `k * batch` elements
 /// @param[out]    workspace        device-accessible scratch of at least ormqr_buffer_size() bytes,
 ///                                 sized with the same @p block_size_hint; contents undefined on return
-/// @param[in]     block_size_hint  WY panel width for the blocked kernel; 0 lets the tuning
-///                                 table choose. Clamped to \f$[1, k]\f$; ignored by the vendor kernel.
+/// @param[in]     block_size_hint  WY panel width for the blocked kernel; 0 lets the library
+///                                 choose. Clamped to \f$[1, k]\f$; ignored by the vendor kernel.
 /// @return event of the last enqueued kernel
 /// @pre `A.rows() == C.rows()` for `Side::Left`, `A.rows() == C.cols()` for
 ///      `Side::Right`, and A and C share a batch size
@@ -120,7 +119,7 @@ BATCHLAS_API Event ormqr(Queue& ctx,
 /// @param[in] side             the call's `Side`
 /// @param[in] trans            the call's `Transpose`
 /// @param[in] tau              the call's reflector scalars; contents not read
-/// @param[in] block_size_hint  the call's WY panel width hint (0 = tuning table)
+/// @param[in] block_size_hint  the call's WY panel width hint (0 = library's choice)
 /// @return bytes to pass as the `workspace` span of ormqr()
 /// @ingroup api_qr_lowlevel
 template <Backend B, typename Scalar>

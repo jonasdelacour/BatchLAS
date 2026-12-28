@@ -282,10 +282,7 @@ TEST(SyrkCudaCustomTest, AutoAndNativeRoutesLeaveTheOtherHalfUntouched) {
 
     // What this guards is the routing, not any one kernel: whichever route a
     // shape picks, the unreferenced half of C belongs to the caller. The
-    // shapes sit on both sides of the transcribed table's steps
-    // (tuned/syrk.float.*.txt): 512x64 batch 32 is a tall triangular row,
-    // 512x512 batch 4 and 256x256 squareish triangular rows, and the two
-    // small ones gram rows.
+    // shapes are a tall one, two squareish ones and two small enough for gram.
     const Shape shapes[] = {{512, 64, 32}, {512, 512, 4}, {256, 256, 8},
                             {128, 128, 2}, {96, 96, 1}};
     const float alpha = 1.25f;

@@ -116,7 +116,7 @@ form has a bound of the same form by its own analysis [2, §19.5].
 
 ## geqrf: kernels and routing
 
-`tuned/geqrf.<device>.txt` ranks the routes; `can_run` ([`src/ops/geqrf/can_run.hh:28-45`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/geqrf/can_run.hh#L28-L44)) admits the
+The rules and the race rank the routes (@ref design_rules_and_race); `can_run` ([`src/ops/geqrf/can_run.hh:28-45`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/geqrf/can_run.hh#L28-L44)) admits the
 correct ones. No route takes a heterogeneous batch; native routes need a GPU and sub-group size 32.
 
 | Route | `can_run` adds | Kernel and mapping |

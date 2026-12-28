@@ -1,23 +1,21 @@
 # Agent loop tools
 
 Single plain commands the worktree Bash guard accepts. The skills in `.claude/skills/` (`/sync-main`,
-`/fanout`, `/tune`, `/prepush`) say when to use which; rules in `docs/developer/agent-guide.md` §14.
+`/fanout`, `/prepush`) say when to use which; rules in `docs/developer/agent-guide.md` §14.
 
 | Script | Does |
 | --- | --- |
 | `session_start.sh` | SessionStart hook: checkout behind origin/main, held build lock, GPU state |
 | `gpu_health.sh` | `nvidia-smi`/`sycl-ls`/driver-mismatch check; exit 1 means stop GPU work and tell the user |
 | `wait_for.sh` | wait on a pid/log in the background; `--stall-min` catches a hung cell |
-| `prepush.sh` | CI's checks locally: LFS ledgers, hash pins, strict docs build with CI's Doxygen (`get_doxygen.sh`), `run_local_checks.sh`, `pr_scope.py` |
+| `prepush.sh` | CI's checks locally: strict docs build with CI's Doxygen (`get_doxygen.sh`), `run_local_checks.sh`, `pr_scope.py` |
 | `pr_scope.py` | pre-push scope review: large files, campaign data, new headers, loosened tolerances, ledger edits |
 | `attribute_failures.py` | "fails on main too?": cached base worktree, seeded tree, N reps, per-case verdicts |
 | `conflicts.py` | per-hunk conflict previews and `take FILE IDX ours\|theirs\|both` |
-| `repin_tune_hashes.py` | regenerate the TuneHash pins in `tests/tune_tests.cc` |
 | `ci_failures.sh` / `pr_edit.sh` | CI verdict for a PR (exit 2 = pending); PR edits where `gh pr edit` fails |
 | `doc_section.py` | page outline, one section by §N/anchor/title, or `--find` a term |
 | `wf_dump.py` | split Workflow output into files and print an outline |
-| `tune_procs.sh` | tuner holding a GPU lock, orphaned workers; `--kill PID` takes the tree |
-| `vendor_gaps.py` | where the vendor still beats native, from the tuned tables |
+| `box_procs.sh` | who builds, tests or benchmarks on this box and holds the build lock; `--kill PID` takes the tree |
 | `dispatch.sh` | worktree + unattended session on jrhnbr, tr02 (CPU/build only, GPUs hidden) or the Mac, in `screen` with Remote Control on (shows as `dispatch-NAME` in claude.ai/code); `hosts`/`list`/`logs`/`report`/`attach`/`stop`/`rm` |
 | `prune_worktrees.sh` | remove clean, merged worktrees (`--apply`) |
 | `device_rename.py` | device LA rename map R1-R8 (#250 cleanup): dry run with per-rule counts, `--steps R1,R2 --apply`; delete once #244 has rebased |

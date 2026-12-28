@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // geqrf (flat-kernel-selection.md §4.3, R1; docs/design/flat-kernel-selection.md#phase-5-geqrf):
-// select::run takes the first entry of the nearest tuned/geqrf.<device>.txt row that can_run()
-// (can_run.hh) admits. Tiny factors a square n <= 32 in registers, Cta holds the whole panel in local
+// select::run takes the first entry of the op's order that can_run() (can_run.hh) admits. Tiny factors a square n <= 32 in registers, Cta holds the whole panel in local
 // memory, and Blocked factors nb-wide panels with Cta's device function and updates the trailing matrix
 // with the public gemm, which picks its own kernel.
 
@@ -26,7 +25,7 @@
 namespace batchlas {
 namespace ops::geqrf {
 
-// No table reads `batch`; a race times one batch size.
+// No rule reads `batch`; a race times one batch size.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A) {
     const std::int64_t m = A.rows(), n = A.cols();
@@ -40,8 +39,8 @@ Event launch(Queue& q, const GeqrfChoice& c, const MV<Scalar>& A, Span<Scalar> t
         [&](Tiny) { return ops::geqrf::geqrf_tiny_dispatch<Scalar>(q, A, tau, ws); },
         [&](Cta) { return ops::geqrf::geqrf_cta_dispatch<Scalar>(q, A, tau, ws); },
         [&](Blocked) {
-            // The public gemm (table-routed): the trailing updates are TN/NN panel products the
-            // native GEMM loses on some shapes, and the gemm table knows which.
+            // The public gemm (picks its own kernel): the trailing updates are TN/NN panel products the
+            // native GEMM loses on some shapes, and gemm's selection knows which.
             return ops::geqrf::geqrf_blocked_dispatch<Scalar>(
                 q, A, tau, ws,
                 [](Queue& c2, const MV<Scalar>& ga, const MV<Scalar>& gb, const MV<Scalar>& gc, Scalar galpha,

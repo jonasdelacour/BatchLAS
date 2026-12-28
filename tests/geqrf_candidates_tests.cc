@@ -17,7 +17,7 @@
 
 #include <tests/test_utils.hh>
 #include <batchlas/verify/tolerance.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -161,7 +161,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("geqrf", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -244,11 +244,11 @@ protected:
         auto p = make_qr<T>(s);
         return traced_choice([&] { run(p); });
     }
-    // What Auto (or, native_only, the class word `native`) must pick, from the shipped tables.
-    std::string table_pick(const Spec& s, bool native_only = false) {
+    // What Auto (or, native_only, the class word `native`) must pick, from the shipped rules.
+    std::string rule_pick(const Spec& s, bool native_only = false) {
         const select::Key key{{"form", s.m == s.n ? "sq" : (s.m > s.n ? "tall" : "wide")}, {"n", s.n},
-                              {"aspect", gq::aspect_of(s.m, s.n)}};
-        return test_utils::shipped_table_pick<C>("geqrf", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
+                              {"aspect", gq::aspect_of(s.m, s.n)}, {"batch", s.batch}};
+        return test_utils::shipped_rule_pick<C>("geqrf", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
                                                  key, [&] {
                                                      auto p = make_qr<T>(s);
                                                      run(p);
@@ -520,17 +520,17 @@ TYPED_TEST(GeqrfCandidates, HeterogeneousBatchHasNoNativeRoute) {
 
 // §5.3: spellings (case-folded) and the
 // class words, via ScopedPin and via BATCHLAS_GEQRF_ROUTE. Auto and bare `native` (the row's best
-// runnable non-vendor) come from the shipped table; bare `vendor` falls back to Auto where there
+// runnable non-vendor) come from the shipped rules; bare `vendor` falls back to Auto where there
 // is no vendor.
 TYPED_TEST(GeqrfCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
     const Spec s{40, 24, 3};
     const std::string auto_pick = this->auto_choice(s);
-    // A host reads no shipped table: Auto and bare `native` both take the last-resort walk.
-    const bool tabled = this->ctx->device().type == DeviceType::GPU;
-    if (tabled) EXPECT_EQ(auto_pick, this->table_pick(s)) << "Auto against the shipped table";
-    const std::string native_pick = tabled ? this->table_pick(s, true) : auto_pick;
-    ASSERT_NE(native_pick, test_utils::kNoTableEntryRuns);
+    // a host has no rules: Auto and bare `native` both take the last-resort walk.
+    const bool ruled = this->ctx->device().type == DeviceType::GPU;
+    if (ruled) EXPECT_EQ(auto_pick, this->rule_pick(s)) << "Auto against the shipped rules";
+    const std::string native_pick = ruled ? this->rule_pick(s, true) : auto_pick;
+    ASSERT_NE(native_pick, test_utils::kNoRuleRuns);
     const std::string vendor_pick = TestFixture::kVendor ? "vendor" : auto_pick;
     const std::pair<const char*, std::string> expect[] = {
         {"CTA", "cta"}, {"cta", "cta"},
@@ -584,13 +584,13 @@ TYPED_TEST(GeqrfCandidates, ScopedPinBeatsTheEnvironment) {
     expect_factored(*this->ctx, r, "outer cta");
 }
 
-// Auto and the class word `native` against the shipped table of this device (table_pick) at the
-// transcribed window edges: per-type order floors, the tall-panel clause,
-// the tiny window and its gaps, the CTA/Blocked crossover. A regenerated table moves the
+// Auto and the class word `native` against the shipped rules (rule_pick) at the
+// old window edges: per-type order floors, the tall-panel clause,
+// the tiny window and its gaps, the CTA/Blocked crossover. A refit moves the
 // expectation, not the test.
-TYPED_TEST(GeqrfCandidates, AutoReadsTheTranscribedTable) {
+TYPED_TEST(GeqrfCandidates, AutoFollowsTheRules) {
     if (this->ctx->device().type != DeviceType::GPU)
-        GTEST_SKIP() << "a host reads no shipped table; the last-resort case covers it";
+        GTEST_SKIP() << "a host has no rules; the last-resort case covers it";
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEQRF_ROUTE", nullptr);
     struct Row { int m, n; };
@@ -607,8 +607,8 @@ TYPED_TEST(GeqrfCandidates, AutoReadsTheTranscribedTable) {
         rows = {{8, 8}, {54, 54}, {96, 96}, {255, 255}, {256, 256}, {256, 32}, {255, 32}};
     for (const Row& r : rows) {
         const Spec s{r.m, r.n, 2, 0, 5u + unsigned(r.n)};
-        const std::string want = this->table_pick(s), want_native = this->table_pick(s, true);
-        ASSERT_NE(want_native, test_utils::kNoTableEntryRuns) << label(s);
+        const std::string want = this->rule_pick(s), want_native = this->rule_pick(s, true);
+        ASSERT_NE(want_native, test_utils::kNoRuleRuns) << label(s);
         auto p = make_qr<T>(s);
         EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << "Auto " << label(s);
         expect_factored(*this->ctx, p, "auto " + label(s));
@@ -622,27 +622,18 @@ TYPED_TEST(GeqrfCandidates, AutoReadsTheTranscribedTable) {
     }
 }
 
-// key_of's every field reaches choose(): a synthetic table for this device whose winner changes
+// key_of's every field reaches choose(): synthetic rows whose winner changes
 // with form, n and aspect alone. Fixing a field in key_of turns exactly its row red.
 TYPED_TEST(GeqrfCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEQRF_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("geqrf.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("geqrf." + dtype + "." + dev + ".txt",
-                       "# op=geqrf dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: form:exact n:log:3 aspect:log\n"
-                       "form=sq n=8 aspect=1 | tiny 1 | cta 2 | blocked 3\n"
-                       "form=sq n=16 aspect=1 | blocked 1 | cta 2\n"
-                       "form=tall n=8 aspect=2 | cta 1 | blocked 2\n"
-                       "form=tall n=8 aspect=8 | blocked 1 | cta 2\n"
-                       "form=tall n=16 aspect=2 | blocked 1 | cta 2\n"
-                       "form=wide n=8 aspect=2 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("geqrf", "form=sq n=8 aspect=1 | tiny | cta | blocked\n"
+                                    "form=sq n=16 aspect=1 | blocked | cta\n"
+                                    "form=tall n=8 aspect=2 | cta | blocked\n"
+                                    "form=tall n=8 aspect=8 | blocked | cta\n"
+                                    "form=tall n=16 aspect=2 | blocked | cta\n"
+                                    "form=wide n=8 aspect=2 | vendor\n");
     struct Probe { int m, n; const char* expect; const char* field; };
     const Probe probes[] = {{8, 8, "tiny", "base"},           {16, 16, "blocked", "n (square)"},
                             {17, 8, "cta", "form"},           {64, 8, "blocked", "aspect"},
@@ -670,29 +661,20 @@ TYPED_TEST(GeqrfCandidates, TraceShowsTheLookupKey) {
     }
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort, blocked; a
+// With an order naming only the vendor, a vendor-free build takes the last resort, blocked; a
 // vendor build takes the vendor.
 TYPED_TEST(GeqrfCandidates, VendorOnlyRowTakesLastResortVendorFree) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GEQRF_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("geqrf.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("geqrf." + dtype + "." + dev + ".txt",
-                       "# op=geqrf dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: form:exact n:log:3 aspect:log\n"
-                       "form=tall n=16 aspect=4 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("geqrf", "form=tall n=16 aspect=4 | vendor\n");
     for (auto [m, n] : {std::pair{64, 16}, std::pair{20, 20}}) {
         auto p = make_qr<T>(Spec{m, n, 2});
         std::string all;
         const std::string got = traced_choice([&] { this->run(p); }, &all);
         EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "blocked") << m << "x" << n;
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_factored(*this->ctx, p, "vendor-only table");
+        expect_factored(*this->ctx, p, "vendor-only order");
     }
 }
 
@@ -800,38 +782,6 @@ TYPED_TEST(GeqrfCandidatesCpu, CpuQueueRunsNoNativeFamily) {
     } else {
         EXPECT_THROW(size(), batchlas::NoRouteError);
     }
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every device checks them:
-// the old preference (the old predicates read no architecture). sm_120 is deep-measured since
-// 2026-10-09 (tuned_tables_tests checks its provenance).
-TEST(GeqrfTranscribedTable, RowsHoldTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; const char* form; int n, aspect; const char* ranked; };
-    const Row rows[] = {
-        {"float", "sq", 21, 1, "tiny|vendor|cta|blocked"},      {"float", "sq", 17, 1, "vendor|tiny|cta|blocked"},
-        {"float", "sq", 128, 1, "tiny|blocked|cta|vendor"},     {"float", "tall", 40, 4, "cta|blocked|vendor"},
-        {"float", "tall", 40, 3, "vendor|cta|blocked"},         {"float", "tall", 100, 2, "blocked|cta|vendor"},
-        {"double", "sq", 76, 1, "blocked|tiny|cta|vendor"},     {"double", "tall", 40, 7, "vendor|cta|blocked"},
-        {"double", "tall", 40, 8, "cta|blocked|vendor"},        {"double", "tall", 60, 2, "vendor|blocked|cta"},
-        {"cfloat", "sq", 20, 1, "vendor|cta|tiny|blocked"},     {"cfloat", "sq", 22, 1, "vendor|tiny|cta|blocked"},
-        {"cdouble", "sq", 255, 1, "vendor|cta|tiny|blocked"},   {"cdouble", "tall", 32, 8, "cta|blocked|vendor"},
-        {"cdouble", "wide", 64, 4, "vendor"}};
-    for (const char* device : {"sm_89"})
-        for (const Row& r : rows) {
-            const auto tables = select::tables_in_borrow_order("geqrf", r.dtype, select::device_from_key(device));
-            ASSERT_FALSE(tables.empty()) << r.dtype;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, device) << r.dtype;
-            const select::TableRow* row = t.nearest({{"form", r.form}, {"n", r.n}, {"aspect", r.aspect}});
-            ASSERT_NE(row, nullptr) << t.file;
-            // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-            if (held.skip(row->timed)) continue;
-            std::string got;
-            for (const auto& e : row->ranked) got += (got.empty() ? "" : "|") + e.spelling;
-            EXPECT_EQ(got, r.ranked) << t.file << ":" << row->line;
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 // can_run's device clauses on a synthetic select::Device, host-only: every GPU here has

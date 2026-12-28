@@ -17,7 +17,7 @@
 
 #include <tests/test_utils.hh>
 #include <batchlas/verify/tolerance.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -636,26 +636,26 @@ TYPED_TEST(PotrfCandidates, ClassWordsAndSpellingsSelectTheirChoice) {
 
 // §5.3: bare `native` is the best runnable non-vendor entry of the row, not the first native
 // candidate in list order; with none runnable it warns and runs the automatic choice. Auto and
-// `native` are read off the shipped table of this device (shipped_table_pick.hh).
+// `native` are read off the shipped rules (shipped_rule_pick.hh).
 TYPED_TEST(PotrfCandidates, BareNativePicksTheBestRunnableNonVendor) {
     using T = typename TestFixture::T;
-    if (test_utils::kSlmCappedAt48KiB) GTEST_SKIP() << test_utils::kSlmCappedReason << "; the shipped sm_120 table rows were measured at the 99 KiB budget; per-implementation tables are deferred (sycl-implementations.md)";
+    if (test_utils::kSlmCappedAt48KiB) GTEST_SKIP() << test_utils::kSlmCappedReason;
     static constexpr Backend B = TestFixture::B;
     const ScopedEnvVar clear("BATCHLAS_POTRF_ROUTE", nullptr);
     const auto& dev = select::device_of<B>(*this->ctx, select::Lib::solver);
-    // A device with no table at all (the vendor-free host) takes the last resort, blocked (§5.5).
-    const bool untabled = select::tables_in_borrow_order("potrf", select::dtype_name<T>(), dev).empty();
+    // A queue without rules (the host) takes the last resort, blocked (§5.5).
+    const bool ruled = test_utils::has_rules("potrf", dev);
     for (int n : {16, 64, 128, 256, 512}) {
         auto pick = [&](bool native_only) {
-            if (untabled) return std::string("blocked");
-            return test_utils::shipped_table_pick<C>(
+            if (!ruled) return std::string("blocked");
+            return test_utils::shipped_rule_pick<C>(
                 "potrf", select::dtype_name<T>(), dev, select::Key{{"uplo", "L"}, {"n", n}, {"batch", 128}}, [&] {
                     auto q = make_prob<T>(n, 128, Uplo::Lower, 20u);
                     (void)this->run_auto(q);
                 }, native_only);
         };
         const std::string auto_pick = pick(false), native_pick = pick(true);
-        ASSERT_NE(native_pick, test_utils::kNoTableEntryRuns) << "n=" << n;
+        ASSERT_NE(native_pick, test_utils::kNoRuleRuns) << "n=" << n;
         EXPECT_NE(native_pick.rfind("vendor", 0), 0u) << "n=" << n;
         auto a = make_prob<T>(n, 128, Uplo::Lower, 21u);
         std::vector<int32_t> info;
@@ -745,70 +745,19 @@ TYPED_TEST(PotrfCandidates, ScopedPinBeatsTheEnvironment) {
     EXPECT_EQ(traced_choice([&] { (void)this->run_auto(s); }), outer_s) << "the inner pin did not restore the outer";
 }
 
-// §8.4, device half: every entry of every row of this device's own table was timed at that
-// row's key, so a pin of it must be accepted there. A can_run stricter than the drivers would
-// otherwise skip a measured winner in Auto and run the runner-up, with every result correct.
-// can_run reads no batch beyond >= 1, so batch 1 stands in for the row's batch.
-TYPED_TEST(PotrfCandidates, ShippedRowsRunOnTheirOwnDevice) {
-    using T = typename TestFixture::T;
-    if (test_utils::kSlmCappedAt48KiB) GTEST_SKIP() << test_utils::kSlmCappedReason << "; the shipped sm_120 table rows were measured at the 99 KiB budget; per-implementation tables are deferred (sycl-implementations.md)";
-    static constexpr Backend B = TestFixture::B;
-    const ScopedEnvVar clear("BATCHLAS_POTRF_ROUTE", nullptr);
-    const select::Device& d = select::device_of<B>(*this->ctx);
-    const auto tables = select::tables_in_borrow_order("potrf", select::dtype_name<T>(), d);
-    if (tables.empty() || tables.front()->device != d.key) GTEST_SKIP() << "no shipped table for " << d.key;
-    const select::Table& t = *tables.front();
-    std::size_t iu = t.keys.size(), in = t.keys.size();
-    for (std::size_t k = 0; k < t.keys.size(); ++k) {
-        if (t.keys[k].name == "uplo") iu = k;
-        if (t.keys[k].name == "n") in = k;
-    }
-    ASSERT_LT(iu, t.keys.size());
-    ASSERT_LT(in, t.keys.size());
-    int checked = 0;
-    for (const auto& row : t.rows) {
-        const Uplo uplo = row.keys[iu] == "U" ? Uplo::Upper : Uplo::Lower;
-        const int n = std::stoi(row.keys[in]);
-        Matrix<T, MatrixFormat::Dense> A(n, n, 1);
-        for (const auto& e : row.ranked) {
-            if (e.spelling == "vendor" && !batchlas::select::solver_vendor_available<B>) continue;  // compiled out
-            const Pin pin("potrf", std::string_view(e.spelling));
-            try {
-                (void)potrf_buffer_size<B, T>(*this->ctx, A.view(), uplo);
-                ++checked;
-            } catch (const std::invalid_argument& ex) {
-                ADD_FAILURE() << t.file << ":" << row.line << ": " << e.spelling << " was measured at this key "
-                              << "but its pin is refused: " << ex.what();
-            }
-        }
-    }
-    EXPECT_GT(checked, 0);
-}
-
-// key_of's every field reaches choose(): a synthetic table for this device whose winner changes
+// key_of's every field reaches choose(): synthetic rows whose winner changes
 // with uplo, n and batch alone. Fixing a field in key_of turns exactly its probe red; ScopedPin-
 // based tests bypass the key entirely. (Blocked and lpanel run Lower only.)
 TYPED_TEST(PotrfCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
-    if (test_utils::kSlmCappedAt48KiB) GTEST_SKIP() << test_utils::kSlmCappedReason << "; the shipped sm_120 table rows were measured at the 99 KiB budget; per-implementation tables are deferred (sycl-implementations.md)";
+    if (test_utils::kSlmCappedAt48KiB) GTEST_SKIP() << test_utils::kSlmCappedReason;
     static constexpr Backend B = TestFixture::B;
     const ScopedEnvVar clear("BATCHLAS_POTRF_ROUTE", nullptr);
-    const std::string dev = select::device_of<B>(*this->ctx).key;
-    const std::string dtype(select::dtype_name<T>());
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("potrf.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("potrf." + dtype + "." + dev + ".txt",
-                       "# op=potrf dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: uplo:exact n:log:3 batch:log\n"
-                       "uplo=L n=16 batch=128 | tiny 1 | cta 2\n"
-                       "uplo=L n=16 batch=8192 | cta 1 | tiny 2\n"
-                       "uplo=U n=16 batch=128 | cta 1 | tiny 2\n"
-                       "uplo=L n=128 batch=128 | blocked 1 | cta 2\n");
-    struct Restore {
-        ~Restore() { select::testing::use_embedded_tables(); }
-    } restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const test_support::OrderGuard restore;
+    test_support::use_rows("potrf", "uplo=L n=16 batch=128 | tiny | cta\n"
+                                    "uplo=L n=16 batch=8192 | cta | tiny\n"
+                                    "uplo=U n=16 batch=128 | cta | tiny\n"
+                                    "uplo=L n=128 batch=128 | blocked | cta\n");
     struct Probe { Uplo uplo; int n, batch; const char* expect; const char* field; };
     const Probe probes[] = {{Uplo::Lower, 16, 128, "tiny", "base"},
                             {Uplo::Lower, 16, 8192, "cta", "batch"},

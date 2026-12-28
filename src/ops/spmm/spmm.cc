@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
-// spmm (flat-kernel-selection.md §4.3, R1; docs/design/flat-kernel-selection.md#phase-5-spmm): select::run
-// takes the first entry of the nearest tuned/spmm.<device>.txt row that can_run() admits. Direct
-// is the native batched CSR driver (gather for transA == N, scale + atomic scatter otherwise); Vendor is
-// cuSPARSE / rocSPARSE / netlib.
-//
-// Nothing on the selection path may read device memory: row_offsets(), col_indices() and the per-item nnz
-// can be device-only, and spmm_buffer_size runs this same choose().
+// spmm (flat-kernel-selection.md §4.3, R1; docs/design/flat-kernel-selection.md#phase-5-spmm):
+// select::run takes the first kernel in the op's rules (or race) that can_run() admits. Direct is the
+// native batched CSR driver (gather for transA == N, scale + atomic scatter otherwise); Vendor is
+// cuSPARSE / rocSPARSE / netlib.  Nothing on the selection path may read device memory: row_offsets(),
+// col_indices() and the per-item nnz can be device-only, and spmm_buffer_size runs this same choose().
 
 #include <batchlas/backend_config.h>
 

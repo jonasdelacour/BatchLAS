@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// herk (flat-kernel-selection.md §4.3, §12): select::run takes the first entry of the nearest
-// tuned/herk.<device>.txt row that can_run() admits. Gram is syrk's single-tile kernel with the ^H
-// conjugating whichever operand carries it (n <= 128); Fold is one gemm over the whole n x n product
-// into scratch folded into the uplo triangle; Vendor is the per-item cublas?herk / cblas_?herk loop.
+// herk (flat-kernel-selection.md §4.3, §12): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Gram is syrk's single-tile kernel with the ^H conjugating whichever
+// operand carries it (n <= 128); Fold is one gemm over the whole n x n product into scratch folded into
+// the uplo triangle; Vendor is the per-item cublas?herk / cblas_?herk loop.
 
 #include <batchlas/backend_config.h>
 

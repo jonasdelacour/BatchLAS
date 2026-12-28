@@ -43,7 +43,7 @@
     {
       "name": "benchmarks",
       "displayName": "Benchmarks",
-      "description": "Build benchmarks and the tools/tune table tuner.",
+      "description": "Build benchmarks.",
       "inherits": "dev",
       "binaryDir": "${sourceDir}/build-benchmarks",
       "cacheVariables": {

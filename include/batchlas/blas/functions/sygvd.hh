@@ -42,8 +42,8 @@ template <typename Scalar> using sygvd_vendor_buffer_size = sygvd_buffer_size<Sc
 ///   - itype 1: \f$ A x = \lambda B x \f$, eigenvectors normalized \f$ X^H B X = I \f$;
 ///   - itype 2: \f$ A B x = \lambda x \f$, \f$ X^H B X = I \f$;
 ///   - itype 3: \f$ B A x = \lambda x \f$, \f$ X^H B^{-1} X = I \f$.
-/// Only the @p uplo triangles of A and B are read. The family is the first entry of the nearest row of
-/// `tuned/sygvd.<device>.txt` that can run the call: `compose` (potrf of B, sygst(), syev(), and a
+/// Only the @p uplo triangles of A and B are read. The family is chosen per call
+/// (@ref design_rules_and_race): `compose` (potrf of B, sygst(), syev(), and a
 /// trsm or trmm back-transform, each child selecting its own kernel) or `vendor` (cuSOLVER `?sygvd`
 /// per item, LAPACKE `?sygvd` on the host). Pin with `BATCHLAS_SYGVD_ROUTE`.
 ///

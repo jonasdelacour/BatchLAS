@@ -1,25 +1,25 @@
-# Rules and race: selection without tuned tables {#design_rules_and_race}
+# Rules and race: how a kernel is chosen {#design_rules_and_race}
 
-> **Status:** `race` is the default on GPU queues · every op with a tuned table. gemm, trsm and syev are timed on an RTX 4090 and an M5 Max; the other 26 ops on the M5 Max and the RTX 4090.
+> **Status:** current · GPU queues race, CPU queues take the rules. Every op is timed on an RTX 4090 and an M5 Max; on Blackwell (sm_120) there is only a replay of older timings.
 
-The tuned tables (@ref design_tuning_data) hold only on the device that produced them, and a new
-device needs a tuning run. This alternative uses a short rule list per op, compiled into the
-library, and lets the caller's device settle the close calls while the program runs.
+A short rule list per op is compiled into the library. On a GPU the caller's own calls settle the close
+cases while the program runs, so a new device needs no tuning run. Up to 2.0 per-device tuned tables did
+this job. They held only on the device that produced them and were removed on 2026-12-28 with their tuner.
 
-`BATCHLAS_SELECT` picks the mode: `tables`, `rules` or `race`. Unset, a GPU queue takes `race` and a CPU
-queue `tables`, since no rule was fitted or timed on a CPU. Setting `BATCHLAS_TUNED_DIR` also means
-`tables`. A pinned route and `can_run` behave the same in all three.
+`BATCHLAS_SELECT` picks the mode: `rules` or `race`. Unset, a GPU queue takes `race` and a CPU queue
+`rules`. A pinned route and `can_run` behave the same in both.
 
 ## Rules and race: the rules {#rules-and-race-the-rules}
 
 `src/select/rules.cc` holds the lists. A rule is a set of conditions on the op's key and a ranked
 list of kernels; the first rule that matches leads, and later matches fill in behind it. The first
 kernel that `can_run` accepts is the choice in `rules` mode. The
-rules were fitted on GPUs, so on a CPU queue `rules` chooses as `tables` does.
+rules were fitted on GPUs. On a CPU queue only spmm has rules, and every other op takes its last-resort
+order.
 
-The gemm, trsm and syev lists were fitted to the timed rows of the sm_120 and apple_m5_max tables,
+The gemm, trsm and syev lists were fitted to the timed rows of the old sm_120 and apple_m5_max tables,
 each device with equal weight. The other ops add the sm_89 rows where those are timed. her2k and
-sygvd have no timed row on any device, so their lists repeat the ranking in the tables and are the
+sygvd have no timed row on any device, so their lists repeat the untimed ranking in the tables and are the
 least certain. Two gemm kernels were added after the first RTX 4090 timings, where they won shapes the
 lists did not reach. The lists are not a tuning product: no build step, hash or generator follows them.
 
@@ -42,7 +42,7 @@ the cost is that some early calls run a slower kernel.
   releases only afterwards (a host task waiting for a signal) would hang: use `rules` there.
 - **Nested ops.** syev calls trsm and gemm, which race too. A parent's time is discarded while a
   child inside it is still racing, so children settle first.
-- **Shape.** The batch size is part of the shape for every op, also where the tables ignore it, and so
+- **Shape.** The batch size is part of the shape for every op, and so
   are the side and the transpose, since they change which nested calls an arm makes. The
   number of nonzeros is not: spmm calls that differ only in sparsity share one race.
 - **Threads.** One thread times at a time. The others run the leader so far, untimed.
@@ -69,14 +69,17 @@ too while a shape is racing (seen in syev, geqrf, getrf, getri, potrf, potrs and
 solved in parts, and the gemm and trsm calls of each part may still be racing. Once they have settled,
 every part takes the winner of the first (`race::Parts`), also where its own batch size won another arm.
 
-The test suite chooses by the tables unless `BATCHLAS_SELECT` is set, since 27 tests compare bits and
+The test suite chooses by the rules unless `BATCHLAS_SELECT` is set, since 27 tests compare bits and
 others name a kernel. The `<name>_race` ctest entries run seven suites with every op racing.
 
-For bitwise-repeatable runs use `tables` or `rules`, pin the route, or start every run from one
+For bitwise-repeatable runs use `rules`, pin the route, or start every run from one
 finished cache file. Nothing races inside a pinned call, but its input may
 come from a call that did: pin getrf as well as getri.
 
 ## Rules and race: evidence so far {#rules-and-race-evidence}
+
+`tables` below is the selection up to 2.0. Its files and the timings the rules were fitted to are in git at
+commit `0402c61b` (`tuned/`, `benchmarks/results/tuning/`).
 
 A replay of the recorded table timings, with rules fitted to one half of the M5 Max shapes and a
 sample of the sm_120 shapes, and scored on others (average slowdown against the fastest kernel):
@@ -192,13 +195,22 @@ fastest kernel, `rules` 16.2% and `race` 0.7%.
 With `race` as the default (commit 30d9e628) the same 1960 shapes on the RTX 4090 give 0.7% for `race`,
 16.0% for `rules` and 29.0% for `tables`, and none over 1.5x. gemm, trsm and syev, 80 shapes each: `race`
 3.4%, 0.5% and 0.7%, `tables` 35.8%, 18.7% and 11.7%. gemm's 7 shapes over 1.1x (worst 1.37x) take under
-0.4 ms a call. There is no usable M5 Max run of this commit yet.
+0.4 ms a call.
+
+On the M5 Max the 1920 shapes of the other 26 ops give 2.3% for `race`, 10.4% for `rules` and 9.8% for
+`tables` at that commit. 14 shapes are over 1.5x with `race`; 13 of them fell below it when timed again. A
+race takes 19 calls in the median and 165 at worst.
+
+Blackwell (sm_120) could not be timed before the tables went. A replay of the race on its recorded timings,
+19 ops, gives 0.24% once settled (gemm 1.6%, spmm 3.0%) and 6.1% for the first call; the tables, scored on
+rows left out of them, 3.7%. The rules were fitted to the same timings, so expect a real run to do worse. hemm,
+her2k, herk, potri, potrs, sygst, sygvd, sysv, sytrf and sytrs have no sm_120 timings at all.
 
 The whole test suite with every op racing, on the RTX 4090: 145 cases fail in 68 of 277 programs, without a
 hang, a crash or a failed accuracy check. 84 name a kernel and 59 compare the numbers of two calls.
 
 ## Rules and race: the gate {#rules-and-race-the-gate}
 
-`select_pilot_benchmark` times every candidate and the three modes on random shapes. A mode change
+`select_pilot_benchmark` times every candidate and both modes on random shapes. A change to the rules or the race
 passes on a machine when `race` averages within 3% of the fastest kernel, no more than 2% of shapes
 are over 1.5x, and a second seed gives the same result.

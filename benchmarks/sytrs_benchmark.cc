@@ -37,7 +37,7 @@ void announce(const char* op) {
     done[i] = true;
     try {
         const char* raw = settings().routing.route(op).get();
-        std::fprintf(stderr, "%s route: %s\n", op, raw && *raw ? raw : "unset (the tuned table's choice)");
+        std::fprintf(stderr, "%s route: %s\n", op, raw && *raw ? raw : "unset (the automatic choice)");
     } catch (const std::invalid_argument&) {  // a build where the op reads no route variable
         std::fprintf(stderr, "%s route: not routed in this build\n", op);
     }
