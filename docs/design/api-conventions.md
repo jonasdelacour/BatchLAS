@@ -216,4 +216,4 @@ devices, builds, compilers or vendor-library versions.
 - **Other ops:** untested. Floating-point atomic sums break the property and exist in the native
   `spmm` scatter (`src/ops/spmm/kernels/spmm_native.cc`), the LOBPCG projections
   (`src/ops/syevx/kernels/syevx_lobpcg.cc`) and the column sums of `norm`
-  (`src/util/norm.cc`, work-group local): those results may differ in the last bits between runs.
+  (`src/util/lange_norm.cc`, work-group local): those results may differ in the last bits between runs.
