@@ -12,6 +12,7 @@ Derivations and pseudo-algorithms for the implemented methods. Performance: @ref
 | @subpage algo_geqrf "geqrf: Householder QR, and forming and applying Q" | Reflector generation, compact WY, forming and applying Q. |
 | @subpage algo_sytrf "sytrf: symmetric indefinite factorization by Bunch-Kaufman pivoting" | 1x1 and 2x2 pivot choice and the block diagonal factor. |
 | @subpage algo_gtsv "gtsv, pttrf, pttrs: batched tridiagonal solves" | Pivoted elimination and L D L^H, streamed through local memory. |
+| @subpage algo_band "pbtrf, gbtrf: batched band matrices" | Band Cholesky and pivoted LU on a sliding window. |
 | **Reductions** | |
 | @subpage algo_sytrd "sytrd: tridiagonal reduction, one-stage and two-stage" | Householder tridiagonalization, band reduction and bulge chasing. |
 | **Tridiagonal solvers** | |

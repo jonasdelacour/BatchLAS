@@ -116,6 +116,8 @@ void load_selection(SelectionSettings& s) {
     set_if_present(s.syevx_soft_lock, "BATCHLAS_SYEVX_SOFT_LOCK");
     set_if_present(s.sytrd_trailing_update, "BATCHLAS_SYTRD_TRAILING_UPDATE");
     set_if_present(s.tuned_dir, "BATCHLAS_TUNED_DIR");
+    set_if_present(s.select_mode, "BATCHLAS_SELECT");
+    set_if_present(s.race_cache, "BATCHLAS_RACE_CACHE");
 
     set_if_present(s.sytrd_force_local_small, "BATCHLAS_SYTRD_FORCE_LOCAL_SMALL", truthy);
 

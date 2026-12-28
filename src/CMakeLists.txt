@@ -186,7 +186,7 @@ add_custom_command(
     COMMENT "Embedding tuned selection tables"
     VERBATIM
 )
-target_sources(batchlas_selection_obj PRIVATE select/select.cc select/coverage.cc "${BATCHLAS_TUNED_TABLES_CC}")
+target_sources(batchlas_selection_obj PRIVATE select/select.cc select/coverage.cc select/race.cc select/rules.cc "${BATCHLAS_TUNED_TABLES_CC}")
 # src/ops/<op>/<op>.cc: each holds its op's public entry points. Includes are root-based
 # (<src/...>). ops/level3 holds headers the level-3 ops share (batch chunking, expand, fold).
 target_sources(batchlas_selection_obj PRIVATE ops/potrf/potrf.cc ops/posv/posv.cc ops/trsm/trsm.cc ops/gemm/gemm.cc)

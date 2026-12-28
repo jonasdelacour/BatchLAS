@@ -22,6 +22,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Batched tridiagonal solves: `gtsv` (general, partial pivoting), `pttrf` and `pttrs` (Hermitian
   positive definite \f$L D L^H\f$), LAPACK semantics with per-item `info`. They need no workspace, take
   any number of right-hand sides, and read packed or interleaved diagonals (@ref algo_gtsv, #294).
+- Batched band solves in LAPACK band storage: `gbtrf` and `gbtrs` (square general matrices, partial
+  pivoting), `pbtrf` and `pbtrs` (Hermitian positive definite), with per-item `info` and no workspace
+  (@ref algo_band, #298).
 - `inv` takes an optional trailing `info` span with one status per item, so a singular matrix can be
   told from a good inverse. The call without it is unchanged and still does not report one.
 - Every operation has the same short call: matrices, then an optional options struct, with the
@@ -36,6 +39,10 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - The `linalg` layer accepts a batch mask, which it refused before. An inactive item is not computed
   and reads 0 in every result.
 - `env_flag` (`<batchlas/util/env.hh>`), the parser behind every on/off variable.
+- An off-by-default way to choose kernels without tuned tables, for every op that has them:
+  `BATCHLAS_SELECT=rules` uses a short built-in rule list, and `BATCHLAS_SELECT=race` also times the
+  likeliest kernels during a program's own calls and remembers the winner
+  (@ref design_rules_and_race).
 
 ### Changed {#changelog-unreleased-changed}
 
@@ -66,6 +73,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - `ortho_buffer_size`, `lanczos_buffer_size`, `ritz_values_buffer_size`, `inv_buffer_size` and the
   routines themselves no longer overflow 32-bit element counts at large batch sizes (1024 x 256 `ortho`
   against an external basis at batch 32768, `lanczos` with n = 2048 at batch 512).
+- `trmm` in single precision on CUDA no longer calls cuBLAS for a left-side matrix of order 64 or more
+  with 2097152 to 4194303 columns, where cuBLAS fails with an error. It takes a native kernel instead.
 
 ## [2.0.1] - 2026-12-26 {#changelog-2-0-1}
 

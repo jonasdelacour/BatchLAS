@@ -68,6 +68,8 @@ set(BENCHMARK_TARGETS
     syev_two_stage_benchmark
     htev_compare_benchmark
     sytrs_benchmark
+    band_benchmark
+    select_pilot_benchmark
     gtsv_benchmark
 )
 

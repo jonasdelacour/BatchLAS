@@ -9,6 +9,7 @@
 // behind BATCHLAS_API: a header-local static would be one copy per DSO under -fvisibility=hidden.
 
 #include <src/select/coverage.hh>
+#include <src/select/race.hh>
 #include <src/select/vendor.hh>
 #include <batchlas/blas/enums.hh>
 #include <batchlas/blas/queue-dispatch.hh>
@@ -33,6 +34,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -230,15 +232,6 @@ struct Rules {
 };
 
 // ---- keys and tables (§5.4) -------------------------------------------------------------
-
-/// One field of a lookup key, value as text; a Key lists the fields an op's table keys name.
-struct KeyField {
-    std::string name;
-    std::string value;
-    KeyField(std::string_view n, std::string_view v) : name(n), value(v) {}
-    KeyField(std::string_view n, std::int64_t v) : name(n), value(std::to_string(v)) {}
-};
-using Key = std::vector<KeyField>;
 
 /// One entry of a table's `# keys:` line.
 struct TableKey {
@@ -464,6 +457,62 @@ private:
     std::string op_;
 };
 
+// ---- rules and race (docs/design/rules-and-race.md) ------------------------------
+
+namespace detail {
+
+inline bool pinned(std::string_view op) {
+    std::string source;
+    const auto pin = pin_text(op, &source);
+    return pin && *pin != "auto";
+}
+
+/// The op's rules when BATCHLAS_SELECT asks for them and no pin overrides; else nullptr.
+inline const race::RuleSet* active_rules(std::string_view op) {
+    return race::mode() == race::Mode::tables || pinned(op) ? nullptr : race::rules_of(op);
+}
+
+/// The default `fits` of run(): the op takes no caller workspace.
+struct AlwaysFits {
+    template <typename Choice>
+    bool operator()(const Choice&) const { return true; }
+};
+
+/// The compiled candidate spelled @p s, else nullptr. Remembered: a settled race asks on every call.
+/// An op's candidates depend on the scalar alone.
+template <typename Scalar, typename Choice, std::size_t N>
+const Choice* candidate(const std::array<Choice, N>& candidates, const std::string& s) {
+    thread_local std::unordered_map<std::string, std::optional<Choice>> known;
+    auto at = known.find(s);
+    if (at == known.end()) {
+        auto c = parse<Choice>(s);
+        if (c && !is_candidate(*c, candidates)) c.reset();
+        at = known.emplace(s, c).first;
+    }
+    return at->second ? &*at->second : nullptr;
+}
+
+template <typename Scalar, typename Choice, std::size_t N, typename CanRun>
+auto runnable_spelling(const std::array<Choice, N>& candidates, CanRun& can_run) {
+    return [&](const std::string& s) {
+        const Choice* c = candidate<Scalar>(candidates, s);
+        return c && can_run(*c);
+    };
+}
+
+/// A race is per physical device and per set of compiled libraries, not per table key.
+inline const std::string& race_device(const Queue& q, const Device& d) {
+    thread_local std::unordered_map<const Device*, std::string> names;  // get_name() is a driver query
+    std::string& name = names[&d];
+    if (name.empty()) {
+        name = d.key + "/" + q.device().get_name() + (d.has_vendor ? "" : "/no-vendor");
+        std::replace(name.begin(), name.end(), '\t', ' ');
+    }
+    return name;
+}
+
+}  // namespace detail
+
 // ---- the selection algorithm (§5.4) -----------------------------------------------------
 
 /// The only selection algorithm: the pin, else the first candidate passing @p can_run in the nearest
@@ -477,6 +526,16 @@ Choice choose(std::string_view op, std::string_view dtype, const Device& d, cons
         if (auto c = detail::resolve_pin(op, dtype, d, key, candidates, can_run, rules, *text, source,
                                          detail::pin_strict(op)))
             return *c;
+    // The rules were fitted on GPUs; a CPU queue keeps its own table or the last resort.
+    if (const race::RuleSet* set = d.is_gpu ? detail::active_rules(op) : nullptr) {
+        const auto order = race::shipped_order(*set, dtype, key);
+        for (const std::string& s : *order) {
+            const auto c = parse<Choice>(s);
+            if (!c || !detail::is_candidate(*c, candidates) || !can_run(*c)) continue;
+            if (detail::trace_enabled()) detail::note_decision(op, s, "", "rules");
+            return *c;
+        }
+    }
     return *detail::walk(op, dtype, d, key, candidates, can_run, rules, false);
 }
 
@@ -568,21 +627,91 @@ Choice pick(const OpSpec& op, const Queue& q, const Key& key, const std::array<C
     return pick<B, Scalar>(op, device_of<B>(q, op.vendor), key, candidates, can_run);
 }
 
+namespace detail {
+
+/// This call's arm under BATCHLAS_SELECT=race; an empty ticket for an op without rules.
+template <typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Fits>
+race::Ticket enter_race(const OpSpec& op, const Queue& q, const Device& d, const Key& key,
+                        const std::array<Choice, N>& candidates, CanRun& can_run, Fits& fits) {
+    const race::RuleSet* rules = race::Quiet::on() ? nullptr : race::rules_of(op.name());
+    if (!rules) return {};
+    auto ok = [&](const Choice& c) { return can_run(c, d) && fits(c); };
+    race::Ticket t = race::enter(*rules, race_device(q, d), dtype_name<Scalar>(), key,
+                                 runnable_spelling<Scalar>(candidates, ok));
+    if (trace_enabled() && !t.spelling.empty()) note_decision(op.name(), t.spelling, "", std::string(t.tag));
+    return t;
+}
+
+}  // namespace detail
+
+/// The `fits` of an op with a caller workspace: does need(choice) fit in @p have bytes? The last
+/// answer is kept, since a race asks before the launch does.
+template <typename Choice, typename Need>
+auto fits_in(std::size_t have, Need need) {
+    return [have, need, last = std::optional<std::pair<Choice, bool>>{}](const Choice& c) mutable {
+        if (!last || !(last->first == c)) last.emplace(c, have >= need(c));
+        return last->second;
+    };
+}
+
 /// A public entry point after validation: pick, open the trace/coverage scope (the shape's
 /// scalar and backend are filled here; `trace_fields` as for TraceScope), then launch(choice)
-/// inside it, so children nest under this line. @return whatever @p launch returns.
-template <Backend B, typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Launch>
+/// inside it, so children nest under this line. @p fits: the caller's workspace holds a choice; only
+/// a race asks, and leaves out an arm that does not fit. @return whatever @p launch returns.
+template <Backend B, typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Launch,
+          typename Fits = detail::AlwaysFits>
 decltype(auto) run(const OpSpec& op, Queue& q, const Key& key, const std::array<Choice, N>& candidates,
-                   CanRun&& can_run, coverage::Shape shape, const Key& trace_fields, Launch&& launch) {
+                   CanRun&& can_run, coverage::Shape shape, const Key& trace_fields, Launch&& launch, Fits&& fits = Fits{}) {
     ::batchlas::detail::require_device_fp64<Scalar>(q, std::string(op.name()).c_str());  // <NETLIB> on Metal
     const Device& d = device_of<B>(q, op.vendor);
-    const Choice c = pick<B, Scalar>(op, d, key, candidates, can_run);
+    // A pin promises repeatable results, so nothing races below a pinned call.
+    const bool racing = race::mode() == race::Mode::race, pinned = racing && detail::pinned(op.name());
+    const race::Quiet quiet(pinned);
+    race::Ticket ticket;
+    if (racing && !pinned) ticket = detail::enter_race<Scalar>(op, q, d, key, candidates, can_run, fits);
+    const Choice c = ticket.spelling.empty() ? pick<B, Scalar>(op, d, key, candidates, can_run)
+                                             : *detail::candidate<Scalar>(candidates, ticket.spelling);
     shape.scalar = scalar_kind_of<Scalar>;
     shape.backend = B;
     NativeFacts facts;
     if (coverage::dynamic_enabled()) facts = native_facts(candidates, [&](const Choice& k) { return can_run(k, d); });
     TraceScope trace(op.name(), c, shape, facts, trace_fields);
-    return launch(c);
+    if (!ticket.timed()) return launch(c);
+    q.wait();
+    ticket.start();
+    decltype(auto) done = launch(c);
+    done.wait();
+    q.wait();
+    ticket.stop();
+    return done;
+}
+
+/// The workspace of `<op>_buffer_size`: need(choice) for the picked choice. In an open race, the most any
+/// arm needs, leaving out arms above both the rules' pick and the device's scratch budget.
+template <Backend B, typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Need>
+std::size_t workspace_of(const OpSpec& op, const Queue& q, const Key& key, const std::array<Choice, N>& candidates,
+                         CanRun&& can_run, Need&& need) {
+    if (race::mode() == race::Mode::race)
+        if (const race::RuleSet* rules = detail::active_rules(op.name())) {
+            const Device& d = device_of<B>(q, op.vendor);
+            auto ok = [&](const Choice& c) { return can_run(c, d); };
+            const auto budget = static_cast<std::size_t>(std::max<std::int64_t>(0, d.scratch_budget));
+            // Settled: only the winner runs, and sizes only shrink over time, so an older one still fits.
+            if (rules->arms > 1) {
+                const std::string won = race::winner(*rules, detail::race_device(q, d), dtype_name<Scalar>(), key);
+                const Choice* c = won.empty() ? nullptr : detail::candidate<Scalar>(candidates, won);
+                if (c && ok(*c))
+                    if (const std::size_t bytes = need(*c); bytes <= budget) return bytes;
+            }
+            std::size_t most = need(pick<B, Scalar>(op, d, key, candidates, can_run));
+            const std::size_t cap = std::max(most, budget);
+            const auto arms = race::arms(*rules, detail::race_device(q, d), dtype_name<Scalar>(), key,
+                                         detail::runnable_spelling<Scalar>(candidates, ok));
+            for (const std::string& a : arms)
+                if (const std::size_t bytes = need(*parse<Choice>(a)); bytes <= cap) most = std::max(most, bytes);
+            return most;
+        }
+    return need(pick<B, Scalar>(op, q, key, candidates, can_run));
 }
 
 /// Defined beside Queue so the header-only linalg wrappers share it.

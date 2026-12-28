@@ -166,6 +166,14 @@ lost context fails the rest of the process. **Workaround:** on acpp the cap is 2
 from acpp's CUDA backend or a per-kernel register query; any other compile-time register gate is
 exposed the same way.
 
+## Defect 25: `cublasStrmm` fails for 2 to 4 million columns {#defect-25-cublas-strmm-column-window}
+
+Left-side `cublasStrmm` with order 64 or more returns status 13 (`CUBLAS_STATUS_EXECUTION_FAILED`) for
+\f$2^{21} \le n < 2^{22}\f$ columns, and works on both sides of that window. Measured on an RTX 4090 with
+cuBLAS 13.4, out of place, at orders 64 to 476. Orders up to 63, the right side, double and cfloat did not
+fail within device memory; cdouble was not tried. trmm's `can_run` refuses the vendor there, so the call
+takes a native kernel. Guard: `TrmmCandidates.CublasColumnWindowIsRefused`.
+
 ## Fixed, cited by number
 
 | # | defect | fix |

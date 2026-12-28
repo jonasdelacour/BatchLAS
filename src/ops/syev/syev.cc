@@ -151,17 +151,21 @@ Event syev(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
         return batchlas::detail::empty_problem(ctx, info, A.batch_size(), batchlas::detail::call_mask("syev", A));
     const coverage::Shape shape{.m = A.rows(), .n = A.cols(), .k = A.rows(), .batch = A.batch_size(), .uplo = uplo};
     const select::Key key = ops::syev::key_of<Scalar>(A, jobtype);
+    auto fits = select::fits_in<ops::syev::SyevChoice>(workspace.size(), [&](const auto& c) {
+        return ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo);
+    });
     return select::run<Back, Scalar>(
         ops::syev::spec, ctx, key, ops::syev::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::syev::can_run<Back, Scalar>(c, d, A); }, shape, key,
         [&](const auto& c) {
-            if (workspace.size() < ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo))
+            if (!fits(c))
                 throw batchlas::workspace_error("syev: insufficient workspace for chosen provider");
             // Blocked and TwoStage require an in-order queue.
             return select::on_in_order_queue(ctx, [&](Queue& q) {
                 return ops::syev::launch<Back, Scalar>(q, c, A, eigenvalues, jobtype, uplo, workspace, info);
             });
-        });
+        },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -169,10 +173,12 @@ size_t syev_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
                         Span<typename base_type<Scalar>::type> eigenvalues, JobType jobtype, Uplo uplo) {
     ops::syev::validate<Scalar>(A, "syev_buffer_size");
     if (A.batch_size() == 0 || A.rows() == 0) return 0;
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::syev::spec, ctx, ops::syev::key_of<Scalar>(A, jobtype), ops::syev::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::syev::can_run<Back, Scalar>(k, d, A); });
-    return ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo);
+        [&](const auto& k, const auto& d) { return ops::syev::can_run<Back, Scalar>(k, d, A); },
+        [&](const auto& c) {
+            return ops::syev::workspace<Back, Scalar>(ctx, c, A, eigenvalues, jobtype, uplo);
+        });
 }
 
 namespace ops::syev::detail {

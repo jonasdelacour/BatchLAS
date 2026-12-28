@@ -31,9 +31,10 @@ using select::overloaded;
 template <typename Scalar>
 using MV = MatrixView<Scalar, MatrixFormat::Dense>;
 
+// No table reads `batch`; a race times one batch size.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& B) {
-    return {{"n", A.rows()}, {"nrhs", B.cols()}};
+    return {{"n", A.rows()}, {"nrhs", B.cols()}, {"batch", A.batch_size()}};
 }
 
 // Correctness only (R3): false means the driver would throw. Tiny's clauses are the argument
@@ -118,11 +119,14 @@ Event gesv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A_, const 
     if (B.cols() == 0) return getrf<Back, Scalar>(ctx, A, pivots, workspace, info);
     // The coverage row's key: m = k = order, n = nrhs.
     const coverage::Shape shape{.m = A.rows(), .n = B.cols(), .k = A.rows(), .batch = A.batch_size()};
+    auto fits = select::fits_in<ops::gesv::GesvChoice>(
+        workspace.size(), [&](const auto& c) { return ops::gesv::workspace<Back, Scalar>(ctx, c, A, B); });
     return select::run<Back, Scalar>(
         ops::gesv::spec, ctx, ops::gesv::key_of<Scalar>(A, B), ops::gesv::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::gesv::can_run<Back, Scalar>(c, d, A, B); }, shape,
         {{"n", A.rows()}, {"nrhs", B.cols()}, {"batch", A.batch_size()}},
-        [&](const auto& c) { return ops::gesv::launch<Back, Scalar>(ctx, c, A, B, pivots, workspace, info); });
+        [&](const auto& c) { return ops::gesv::launch<Back, Scalar>(ctx, c, A, B, pivots, workspace, info); },
+        fits);
 }
 
 template <Backend Back, typename Scalar>
@@ -136,10 +140,10 @@ size_t gesv_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
     ops::gesv::throw_if_unservable<Scalar>(A, B, "gesv_buffer_size");
     if (A.rows() == 0) return 0;
     if (B.cols() == 0) return getrf_buffer_size<Back, Scalar>(ctx, A);
-    const auto c = select::pick<Back, Scalar>(
+    return select::workspace_of<Back, Scalar>(
         ops::gesv::spec, ctx, ops::gesv::key_of<Scalar>(A, B), ops::gesv::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::gesv::can_run<Back, Scalar>(k, d, A, B); });
-    return ops::gesv::workspace<Back, Scalar>(ctx, c, A, B);
+        [&](const auto& k, const auto& d) { return ops::gesv::can_run<Back, Scalar>(k, d, A, B); },
+        [&](const auto& c) { return ops::gesv::workspace<Back, Scalar>(ctx, c, A, B); });
 }
 
 // Keyed on the device family: gesv has no vendor arm, so every build with the device has it.

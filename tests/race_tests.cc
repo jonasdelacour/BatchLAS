@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: MIT
+// Rules and race (docs/design/rules-and-race.md): the shipped rules, the race on
+// synthetic arms, its cache file, and select::run / workspace_of around it. No GPU, no kernel.
+
+#include <gtest/gtest.h>
+
+#include <batchlas/blas/functions.hh>
+#include <batchlas/error.hh>
+#include <batchlas/util/env.hh>
+
+#include <src/ops/gemm/choice.hh>
+#include <src/ops/gemv/choice.hh>
+#include <src/ops/geqrf/choice.hh>
+#include <src/ops/gesv/choice.hh>
+#include <src/ops/gesvd/choice.hh>
+#include <src/ops/getrf/choice.hh>
+#include <src/ops/getri/choice.hh>
+#include <src/ops/getrs/choice.hh>
+#include <src/ops/hemm/choice.hh>
+#include <src/ops/her2k/choice.hh>
+#include <src/ops/herk/choice.hh>
+#include <src/ops/orgqr/choice.hh>
+#include <src/ops/ormqr/choice.hh>
+#include <src/ops/posv/choice.hh>
+#include <src/ops/potrf/choice.hh>
+#include <src/ops/potri/choice.hh>
+#include <src/ops/potrs/choice.hh>
+#include <src/ops/spmm/choice.hh>
+#include <src/ops/syev/choice.hh>
+#include <src/ops/sygst/choice.hh>
+#include <src/ops/sygvd/choice.hh>
+#include <src/ops/symm/choice.hh>
+#include <src/ops/syr2k/choice.hh>
+#include <src/ops/syrk/choice.hh>
+#include <src/ops/sysv/choice.hh>
+#include <src/ops/sytrf/choice.hh>
+#include <src/ops/sytrs/choice.hh>
+#include <src/ops/trmm/choice.hh>
+#include <src/ops/trsm/choice.hh>
+#include <src/select/race.hh>
+#include <src/select/select.hh>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <complex>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace sel = batchlas::select;
+namespace race = batchlas::select::race;
+using batchlas::ScopedEnvVar;
+
+namespace {
+
+sel::Key syev_key(int n, int batch, std::string_view jobz = "V") {
+    return {{"jobz", jobz}, {"n", n}, {"batch", batch}};
+}
+
+// Spins, so a stalled scheduler can only make an arm look slower, as a real kernel would.
+void work(double ms) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(ms);
+    while (std::chrono::steady_clock::now() < end) {}
+}
+
+class RaceTest : public ::testing::Test {
+protected:
+    RaceTest()
+        : path_(std::filesystem::temp_directory_path() / ("batchlas_race_" + std::to_string(::getpid()) + ".tsv")),
+          cache_("BATCHLAS_RACE_CACHE", path_.c_str()), mode_("BATCHLAS_SELECT", "race") {
+        std::filesystem::remove(path_);
+        race::reset();
+    }
+    ~RaceTest() override {
+        std::filesystem::remove(path_);
+        race::reset();
+    }
+
+    // One call: enter, "run" the arm for its cost, stop. Returns the arm; counts timed calls.
+    std::string call(const sel::Key& key, const std::map<std::string, double>& cost, std::string_view dev = "gpu") {
+        auto t = race::enter(*race::rules_of("syev"), dev, "float", key,
+                             [&](const std::string& s) { return cost.count(s) > 0; });
+        if (!t.timed()) return t.spelling;
+        ++timed_;
+        t.start();
+        work(cost.at(t.spelling));
+        t.stop();
+        return t.spelling;
+    }
+    // Calls until one is not timed; the settled arm.
+    std::string settle(const sel::Key& key, const std::map<std::string, double>& cost, std::string_view dev = "gpu") {
+        for (int i = 0; i < 64; ++i) {
+            const int before = timed_;
+            const std::string s = call(key, cost, dev);
+            if (timed_ == before) return s;
+        }
+        return "never settled";
+    }
+
+    std::filesystem::path path_;
+    ScopedEnvVar cache_, mode_;
+    int timed_ = 0;
+};
+
+// A key with every field of the op's tables, plus the batch every race needs.
+template <std::size_t N>
+sel::Key any_key(const std::array<std::string_view, N>& names) {
+    sel::Key key;
+    bool batch = false;
+    for (const std::string_view f : names) {
+        const std::string_view name = f.substr(0, f.find(':'));
+        batch |= name == "batch";
+        if (f.find(":log") != f.npos)
+            key.emplace_back(name, 100);
+        else
+            key.emplace_back(name, "x");
+    }
+    if (!batch) key.emplace_back("batch", 100);
+    return key;
+}
+
+// A kernel may be compiled for real or for complex only: `real` and `candidates` hold both.
+template <typename Choice, std::size_t R, std::size_t N, std::size_t K>
+void expect_rules_name_candidates(std::string_view op, const std::array<Choice, R>& real,
+                                  const std::array<Choice, N>& candidates,
+                                  const std::array<std::string_view, K>& key_names) {
+    const race::RuleSet* set = race::rules_of(op);
+    ASSERT_NE(set, nullptr) << op;
+    ASSERT_TRUE(set->rules.back().when.empty()) << op << ": the last rule must always hold";
+    const sel::Key key = any_key(key_names);
+    EXPECT_NE(set->weights.find("batch:1"), std::string_view::npos) << op;
+    for (const race::Rule& r : set->rules) {
+        EXPECT_NO_THROW(race::holds(r.when, "float", key)) << op << ": " << r.when;
+        const race::Rule always{"", r.order};
+        for (const std::string& s : race::ranked({op, "", 8, std::span(&always, 1)}, "float", key)) {
+            const auto c = sel::parse<Choice>(s);
+            ASSERT_TRUE(c) << op << ": " << s;
+            EXPECT_TRUE(sel::detail::is_candidate(*c, real) || sel::detail::is_candidate(*c, candidates))
+                << op << ": " << s;
+        }
+    }
+    // Few enough to race them all: then a rule list may order the kernels badly but not hide one.
+    if (N <= set->arms) {
+        const auto all = race::ranked(*set, "float", key);
+        for (const Choice& c : candidates)
+            EXPECT_NE(std::find(all.begin(), all.end(), sel::to_string(c)), all.end())
+                << op << ": " << sel::to_string(c);
+    }
+}
+
+TEST(RaceRules, EveryOpHasRulesThatParseAndNameCandidates) {
+#define CHECK_OP(op)                                                                     \
+    expect_rules_name_candidates(#op, batchlas::ops::op::candidates<float>(),            \
+                                 batchlas::ops::op::candidates<std::complex<float>>(),   \
+                                 batchlas::ops::op::key_names);
+    // clang-format off
+    CHECK_OP(gemm) CHECK_OP(gemv) CHECK_OP(geqrf) CHECK_OP(gesv) CHECK_OP(gesvd) CHECK_OP(getrf)
+    CHECK_OP(getri) CHECK_OP(getrs) CHECK_OP(hemm) CHECK_OP(her2k) CHECK_OP(herk) CHECK_OP(orgqr)
+    CHECK_OP(ormqr) CHECK_OP(posv) CHECK_OP(potrf) CHECK_OP(potri) CHECK_OP(potrs) CHECK_OP(spmm)
+    CHECK_OP(syev) CHECK_OP(sygst) CHECK_OP(sygvd) CHECK_OP(symm) CHECK_OP(syr2k) CHECK_OP(syrk)
+    CHECK_OP(sysv) CHECK_OP(sytrf) CHECK_OP(sytrs) CHECK_OP(trmm) CHECK_OP(trsm)
+    // clang-format on
+#undef CHECK_OP
+                        EXPECT_EQ(race::rules_of("iluk"), nullptr);
+}
+
+TEST(RaceRules, ConditionsAreBoundedOnTheRightSide) {
+    const auto key = syev_key(32, 128);
+    EXPECT_TRUE(race::holds("n<=32 batch>127 jobz=V jobz!=N bytes<=4 real", "float", key));
+    EXPECT_FALSE(race::holds("n<=31", "float", key));
+    EXPECT_FALSE(race::holds("n>32", "float", key));
+    EXPECT_FALSE(race::holds("jobz=N", "float", key));
+    EXPECT_FALSE(race::holds("jobz!=V", "float", key));
+    EXPECT_FALSE(race::holds("bytes<=8", "cdouble", key));
+    EXPECT_FALSE(race::holds("real", "cfloat", key));
+    EXPECT_TRUE(race::holds("complex", "cdouble", key));
+    for (const char* bad : {"m<=3", "n<3", "n!3", "n<=", "n"})
+        EXPECT_THROW((void)race::holds(bad, "float", key), batchlas::internal_error) << bad;
+}
+
+TEST(RaceRules, LaterMatchesFollowTheFirst) {
+    const race::Rule rules[]{{"n<=8", "a b"}, {"n<=16", "b c"}, {"", "d a"}};
+    const race::RuleSet set{"x", "n:1", 4, rules};
+    EXPECT_EQ(race::ranked(set, "float", {{"n", 8}}), (std::vector<std::string>{"a", "b", "c", "d"}));
+    EXPECT_EQ(race::ranked(set, "float", {{"n", 9}}), (std::vector<std::string>{"b", "c", "d", "a"}));
+    EXPECT_EQ(race::ranked(set, "float", {{"n", 17}}), (std::vector<std::string>{"d", "a"}));
+}
+
+TEST_F(RaceTest, StartsWithTheRuleAndSettlesOnTheFastest) {
+    // n = 100: the rules say blocked, cta_fused, vendor, cta; vendor is the fastest here.
+    const std::map<std::string, double> cost{{"blocked", 1.2}, {"cta_fused", 3.0}, {"vendor", 1.0}, {"cta", 12.0}};
+    EXPECT_EQ(call(syev_key(100, 64), cost), "blocked");
+    EXPECT_EQ(settle(syev_key(100, 64), cost), "vendor");
+    EXPECT_EQ(timed_, 3 + 3 + 3 + 2) << "only the arm beyond kHopeless stops after its first timed run";
+}
+
+// An idle GPU runs a kernel several times slower: one such run must not cost the fastest arm its place.
+TEST_F(RaceTest, OneSlowRunDoesNotDropTheFastestArm) {
+    const auto key = syev_key(100, 64);
+    const std::map<std::string, double> idle{{"blocked", 30.0}, {"vendor", 10.0}},
+        busy{{"blocked", 1.0}, {"vendor", 10.0}};
+    for (int i = 0; i < 4; ++i) call(key, idle);
+    EXPECT_EQ(settle(key, busy), "blocked");
+}
+
+TEST_F(RaceTest, OnlyRunnableArmsAndAtMostFourRace) {
+    std::set<std::string> seen;
+    const std::map<std::string, double> cost{{"blocked", .1}, {"cta_fused", .1}, {"vendor", .1},
+                                             {"cta", .1},     {"jacobi", .1},    {"two_stage", .1}};
+    for (int i = 0; i < 40; ++i) seen.insert(call(syev_key(100, 64), cost));
+    EXPECT_EQ(seen, (std::set<std::string>{"blocked", "cta_fused", "vendor", "cta"}));
+    timed_ = 0;
+    EXPECT_EQ(call(syev_key(100, 65), {{"two_stage", .1}}), "two_stage");
+    EXPECT_EQ(timed_, 0) << "a single arm has nothing to time";
+    EXPECT_EQ(call(syev_key(100, 66), {}), "") << "no arm can run: the caller falls back";
+}
+
+TEST_F(RaceTest, AnArmThatStopsRunningLeavesTheRace) {
+    // Same key, but can_run also reads strides: vendor could run only the first two calls.
+    const std::map<std::string, double> all{{"blocked", .2}, {"cta_fused", .3}, {"vendor", .1}};
+    EXPECT_EQ(call(syev_key(100, 64), all), "blocked");
+    EXPECT_EQ(call(syev_key(100, 64), all), "cta_fused");
+    const std::map<std::string, double> without{{"blocked", .2}, {"cta_fused", .3}};
+    EXPECT_EQ(settle(syev_key(100, 64), without), "blocked");
+    EXPECT_EQ(race::open_races(), 0u);
+}
+
+// One key, two kinds of call that share no arm: the race must close, not stay open for good.
+TEST_F(RaceTest, ARaceWithNoArmLeftCloses) {
+    const auto key = syev_key(100, 64);
+    call(key, {{"blocked", 2.0}, {"vendor", .5}});
+    ASSERT_EQ(race::open_races(), 1u);
+    EXPECT_EQ(call(key, {{"jacobi", .5}}), "") << "the caller falls back to the rules";
+    EXPECT_EQ(race::open_races(), 0u);
+}
+
+TEST_F(RaceTest, ANearSettledShapeLeadsAndAFarOneDoesNot) {
+    const std::map<std::string, double> cost{{"blocked", 2.0}, {"cta_fused", 2.0}, {"vendor", .5}, {"cta", 2.0}};
+    ASSERT_EQ(settle(syev_key(100, 64), cost), "vendor");
+    EXPECT_EQ(call(syev_key(110, 64), cost), "vendor");
+    EXPECT_EQ(call(syev_key(300, 64), cost), "blocked") << "weight 3 on n: a ratio of 3 is out of reach";
+    EXPECT_EQ(call(syev_key(110, 64, "N"), cost), "blocked") << "exact keys must match";
+    EXPECT_EQ(call(syev_key(110, 64), cost, "other gpu"), "blocked") << "devices do not share winners";
+}
+
+TEST_F(RaceTest, TheCacheFileCarriesWinnersAndSkipsDamage) {
+    const std::map<std::string, double> cost{{"blocked", 2.0}, {"vendor", .5}};
+    ASSERT_EQ(settle(syev_key(100, 64), cost), "vendor");
+    std::ofstream(path_, std::ios::app) << "gpu\tsyev\tfloat\n\ngpu\tnosuchop\tfloat\tn=1\tvendor\n";
+    race::reset();
+    timed_ = 0;
+    EXPECT_EQ(call(syev_key(100, 64), cost), "vendor");
+    EXPECT_EQ(timed_, 0) << "a cached shape is not raced again";
+    race::reset();
+    std::filesystem::remove(path_);
+    EXPECT_EQ(call(syev_key(100, 64), cost), "blocked");
+    EXPECT_EQ(timed_, 1);
+}
+
+TEST_F(RaceTest, OffKeepsNoFile) {
+    ScopedEnvVar off("BATCHLAS_RACE_CACHE", "off");
+    ASSERT_EQ(settle(syev_key(100, 64), {{"blocked", 1.0}, {"vendor", .3}}), "vendor");
+    EXPECT_FALSE(std::filesystem::exists(path_));
+    EXPECT_FALSE(std::filesystem::exists("off"));
+}
+
+TEST_F(RaceTest, ANestedRaceSpoilsItsParentsTimeOnly) {
+    const auto& set = *race::rules_of("syev");
+    const auto two = [](const std::string& s) { return s == "blocked" || s == "vendor"; };
+    // Every parent call holds a child that is still racing: the parent gets past its untimed runs only.
+    for (int i = 0; i < 12; ++i) {
+        auto parent = race::enter(set, "gpu", "float", syev_key(100, 64), two);
+        ASSERT_TRUE(parent.timed());
+        parent.start();
+        auto child = race::enter(set, "gpu", "float", syev_key(100, 1 << (i + 8)), two);
+        ASSERT_TRUE(child.timed()) << i;
+        child.start();
+        child.stop();
+        parent.stop();
+    }
+    EXPECT_EQ(settle(syev_key(100, 64), {{"blocked", 2.0}, {"vendor", .5}}), "vendor");
+    EXPECT_EQ(timed_, 4) << "both arms twice: every spoiled time was discarded";
+}
+
+// posv's workspace holds potrf's, so sizing posv's arms inside enter() asks for potrf's.
+TEST_F(RaceTest, SizingAnArmMayAskForTheArmsOfAnotherOp) {
+    const sel::Key inner{{"uplo", "L"}, {"n", 64}, {"batch", 8}};
+    const auto any = [](const std::string&) { return true; };
+    const auto runnable = [&](const std::string&) {
+        return race::arms(*race::rules_of("potrf"), "gpu", "float", inner, any).size() == 4;
+    };
+    const auto& set = *race::rules_of("syev");
+    EXPECT_FALSE(race::enter(set, "gpu", "float", syev_key(100, 64), runnable).spelling.empty());
+    EXPECT_FALSE(race::arms(set, "gpu", "float", syev_key(100, 64), runnable).empty());
+    EXPECT_EQ(race::open_races(), 0u) << "nothing ran, so sizing alone begins no race";
+}
+
+TEST_F(RaceTest, AnotherThreadRunsUntimedWhileOneTimes) {
+    const auto& set = *race::rules_of("syev");
+    const auto two = [](const std::string& s) { return s == "blocked" || s == "vendor"; };
+    auto mine = race::enter(set, "gpu", "float", syev_key(100, 64), two);
+    auto later = race::enter(set, "gpu", "float", syev_key(100, 64), two);
+    mine.start();
+    std::thread([&] {
+        EXPECT_FALSE(race::enter(set, "gpu", "float", syev_key(100, 64), two).timed());
+        later.start();  // entered before `mine` started: gives up its timing here
+        later.stop();
+    }).join();
+    EXPECT_FALSE(later.timed());
+    mine.stop();
+}
+
+TEST_F(RaceTest, AThrowingArmReleasesTheClock) {
+    const auto& set = *race::rules_of("syev");
+    const auto any = [](const std::string&) { return true; };
+    try {
+        auto t = race::enter(set, "gpu", "float", syev_key(100, 64), any);
+        t.start();
+        throw 1;
+    } catch (int) {}
+    std::thread([&] { EXPECT_TRUE(race::enter(set, "gpu", "float", syev_key(100, 64), any).timed()); }).join();
+}
+
+TEST(RaceMode, AnUnknownWordThrows) {
+    ScopedEnvVar bad("BATCHLAS_SELECT", "fast");
+    EXPECT_THROW((void)race::mode(), batchlas::invalid_argument);
+}
+
+// select::run and workspace_of on a real queue, with syev's vocabulary and launches that only spin.
+class RaceRunTest : public RaceTest {
+protected:
+    using Choice = batchlas::ops::syev::SyevChoice;
+    static constexpr auto B = batchlas::Backend::NETLIB;
+
+    static bool can_run(const Choice& c, const sel::Device&) {
+        const std::string s = sel::to_string(c);
+        return s == "blocked" || s == "vendor";
+    }
+    std::string run(int n) {
+        std::string ran;
+        (void)sel::run<B, float>(
+            batchlas::ops::syev::spec, q_, syev_key(n, 64), batchlas::ops::syev::candidates<float>(), can_run,
+            {.m = n, .n = n, .k = n, .batch = 64}, {}, [&](const Choice& c) {
+                ran = sel::to_string(c);
+                work(ran == "vendor" ? .5 : 2.0);
+                if (inner_ > 0) nested(inner_);
+                return q_.create_event_after_external_work();
+            },
+            [&](const Choice& c) { return need(c, 100) <= space_; });
+        return ran;
+    }
+    // A gemm inside the launch above; every candidate counts as runnable.
+    void nested(int n) {
+        const sel::Key key{{"ta", "N"}, {"tb", "N"}, {"layout", "packed"}, {"m", n}, {"n", n}, {"k", n}, {"batch", 64}};
+        (void)sel::run<B, float>(
+            batchlas::ops::gemm::spec, q_, key, batchlas::ops::gemm::candidates<float>(),
+            [](const auto&, const sel::Device&) { return true; }, {.m = n, .n = n, .k = n, .batch = 64}, {},
+            [&](const auto&) { return q_.create_event_after_external_work(); });
+    }
+    static std::size_t need(const Choice& c, std::size_t vendor) { return sel::to_string(c) == "vendor" ? vendor : 7; }
+    std::size_t size(int n, std::size_t vendor = 100) {
+        return sel::workspace_of<B, float>(
+            batchlas::ops::syev::spec, q_, syev_key(n, 64), batchlas::ops::syev::candidates<float>(), can_run,
+            [&](const Choice& c) { return need(c, vendor); });
+    }
+    batchlas::Queue q_{"cpu"};
+    std::size_t space_ = 100;
+    int inner_ = 0;
+};
+
+TEST_F(RaceRunTest, RunSettlesAndAPinWins) {
+    EXPECT_EQ(run(100), "blocked");
+    for (int i = 0; i < 8; ++i) run(100);
+    EXPECT_EQ(run(100), "vendor");
+    sel::ScopedPin<Choice> pin("syev", std::string_view("blocked"));
+    EXPECT_EQ(run(100), "blocked");
+}
+
+TEST_F(RaceRunTest, ASizeTakenAtAnyMomentCoversEveryArm) {
+    EXPECT_EQ(size(100), 100u) << "before the first call: the larger arm, though the rules lead with the smaller";
+    for (int i = 0; i < 8; ++i) run(100);
+    EXPECT_EQ(size(100), 100u);
+    ScopedEnvVar rules("BATCHLAS_SELECT", "rules");
+    EXPECT_EQ(size(100), 7u);
+    EXPECT_EQ(run(100), "blocked");
+}
+
+TEST_F(RaceRunTest, ASettledShapeSizesItsWinnerOnly) {
+    int asked = 0;
+    const auto count = [&] {
+        asked = 0;
+        (void)sel::workspace_of<B, float>(batchlas::ops::syev::spec, q_, syev_key(100, 64),
+                                          batchlas::ops::syev::candidates<float>(), can_run,
+                                          [&](const Choice& c) { return ++asked, need(c, 100); });
+        return asked;
+    };
+    EXPECT_GT(count(), 1);
+    for (int i = 0; i < 8; ++i) run(100);
+    ASSERT_EQ(run(100), "vendor");
+    EXPECT_EQ(count(), 1) << "a losing arm's size can cost more than the call: spmm's walks host memory";
+}
+
+TEST_F(RaceTest, AnOpWithOneArmDoesNotRace) {
+    const auto& spmm = *race::rules_of("spmm");
+    const sel::Key key{{"transA", "N"}, {"transB", "N"}, {"m", 64}, {"nrhs", 4}, {"batch", 64}};
+    const auto any = [](const std::string&) { return true; };
+    EXPECT_FALSE(race::enter(spmm, "gpu", "float", key, any).timed());
+    EXPECT_TRUE(race::enter(spmm, "gpu", "float", key, any).spelling.empty()) << "the caller takes the rules";
+    EXPECT_TRUE(race::arms(spmm, "gpu", "float", key, any).empty());
+}
+
+TEST_F(RaceRunTest, AnArmAboveTheScratchBudgetIsNotSizedFor) {
+    const auto budget = static_cast<std::size_t>(sel::describe(q_.device(), B, false).scratch_budget);
+    ASSERT_GT(budget, 100u);
+    EXPECT_EQ(size(100, budget), budget);
+    EXPECT_EQ(size(101, budget + 1), 7u);
+}
+
+TEST_F(RaceRunTest, AnArmThatDoesNotFitTheWorkspaceNeverRuns) {
+    space_ = 7;
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(run(100), "blocked");
+    space_ = 100;
+    EXPECT_EQ(run(101), "blocked");
+    EXPECT_EQ(run(101), "vendor") << "with room, the second call runs the second arm";
+}
+
+// potri runs a plain and a transposed trmm of one size: sharing a race, they compared unlike work.
+TEST_F(RaceRunTest, CallsThatDoDifferentWorkRaceApart) {
+    using namespace batchlas;
+    using C32 = std::complex<float>;
+    using Mat = Matrix<C32, MatrixFormat::Dense>;
+    constexpr int n = 4, batch = 3;
+    Mat A = Mat::Identity(n, batch), X = Mat::Identity(n, batch), Y = Mat::Identity(n, batch);
+    UnifiedVector<std::int64_t> piv(n * batch);
+    for (std::size_t i = 0; i < piv.size(); ++i) piv[i] = std::int64_t(i % n) + 1;
+    const auto a = A.view(), x = X.view(), y = Y.view();
+    const C32 one(1), zero(0);
+    const std::map<std::string, std::function<void(bool)>> ops{
+        {"trmm", [&](bool f) { trmm<B>(q_, a, x, y, one, Side::Left, Uplo::Lower,
+                                       f ? Transpose::ConjTrans : Transpose::NoTrans, Diag::NonUnit); }},
+        {"getrs", [&](bool f) {
+             getrs(q_, a, x, piv.to_span(), {.trans = f ? Transpose::ConjTrans : Transpose::NoTrans});
+         }},
+        {"syr2k", [&](bool f) { syr2k<B>(q_, a, x, y, one, zero, Uplo::Lower,
+                                         f ? Transpose::Trans : Transpose::NoTrans); }},
+        {"her2k", [&](bool f) { her2k<B>(q_, a, x, y, one, 0.0f, Uplo::Lower,
+                                         f ? Transpose::ConjTrans : Transpose::NoTrans); }},
+        {"symm", [&](bool f) { symm<B>(q_, a, x, y, one, zero, f ? Side::Right : Side::Left, Uplo::Lower); }},
+        {"hemm", [&](bool f) { hemm<B>(q_, a, x, y, one, zero, f ? Side::Right : Side::Left, Uplo::Lower); }},
+    };
+    const ScopedEnvVar trace("BATCHLAS_SELECT_TRACE", "1");
+    for (const auto& [op, call] : ops) {
+        std::array<std::string, 2> key;
+        for (int i : {0, 1}) {
+            ::testing::internal::CaptureStderr();
+            call(i == 1);
+            q_.wait();
+            const std::string err = ::testing::internal::GetCapturedStderr();
+            const auto at = err.find(op);
+            ASSERT_NE(at, std::string::npos) << op << ": " << err;
+            key[std::size_t(i)] = err.substr(at, err.find("->", at) - at);
+        }
+        EXPECT_NE(key[0], key[1]) << op;
+    }
+}
+
+TEST_F(RaceRunTest, NothingRacesInsideAPinnedCall) {
+    inner_ = 50;
+    {
+        sel::ScopedPin<batchlas::ops::trsm::TrsmChoice> other("trsm", std::string_view("blocked"));
+        run(100);
+        EXPECT_EQ(race::open_races(), 2u) << "a pin on another op changes nothing here";
+    }
+    race::reset();
+    ScopedEnvVar pin("BATCHLAS_SYEV_ROUTE", "blocked");
+    for (int i = 0; i < 4; ++i) run(100);
+    EXPECT_EQ(race::open_races(), 0u);
+}
+
+}  // namespace
