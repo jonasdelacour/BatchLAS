@@ -232,8 +232,9 @@ struct SelectionSettings {
     /// `syr2k` and `her2k` select one route.
     EnvValue sytrd_trailing_update{};
 
-    /// `BATCHLAS_SELECT` = `tables` (default) | `rules` | `race`: how every op chooses
-    /// its kernel. Any other word throws at the first call. evidence: docs/design/rules-and-race.md
+    /// `BATCHLAS_SELECT` = `tables` | `rules` | `race`: how every op chooses its kernel. Unset: `race` on
+    /// a GPU queue, `tables` on a CPU queue or when `tuned_dir` is set. Any other word throws at the
+    /// first call. evidence: docs/design/rules-and-race.md
     EnvValue select_mode{};
 
     /// `BATCHLAS_RACE_CACHE`: the file that keeps race winners between runs, or `off`. Unset:

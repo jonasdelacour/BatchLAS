@@ -32,10 +32,11 @@ using Key = std::vector<KeyField>;
 
 namespace batchlas::select::race {
 
-/// `BATCHLAS_SELECT`: the tuned tables (default), the rules alone, or the rules plus the race.
 enum class Mode { tables, rules, race };
 
-BATCHLAS_API Mode mode();  ///< @throws batchlas::invalid_argument for any other word
+/// `BATCHLAS_SELECT`; unset: race on a GPU queue, but tables where the caller brings their own
+/// (`BATCHLAS_TUNED_DIR`) and on a CPU queue. @throws batchlas::invalid_argument for any other word
+BATCHLAS_API Mode mode(bool gpu);
 
 struct Rule {
     std::string_view when;   ///< conditions that must all hold, e.g. "n<=16 jobz=V bytes>4 real"
@@ -116,6 +117,18 @@ public:
 
 private:
     bool on_;
+};
+
+/// Around the parts of one split batch: a nested op settled in one part keeps that winner in the later
+/// ones, whose batch may differ. @p split false, or inside another Parts: does nothing.
+class BATCHLAS_API Parts {
+public:
+    explicit Parts(bool split);
+    ~Parts();
+    Parts(const Parts&) = delete;
+
+private:
+    bool owner_;
 };
 
 BATCHLAS_API std::size_t raced_calls();  ///< so far in this process; a call that adds none has settled

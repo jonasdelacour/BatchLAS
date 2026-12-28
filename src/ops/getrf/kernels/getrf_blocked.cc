@@ -4,6 +4,7 @@
 // (P) calls a device symbol from getrf_cta.cc and the two share one device-code cluster.
 // evidence: docs/perf/lu.md#getrf-window-evidence
 
+#include <src/select/race.hh>
 #include <src/ops/getrf/getrf_native.hh>
 #include <src/kernels/common/info_target.hh>
 #include <src/kernels/common/launch.hh>
@@ -261,6 +262,7 @@ Event getrf_blocked_dispatch(Queue& ctx,
     const int stride = A.stride();
     const auto mask = batchlas::detail::call_mask("getrf_blocked", A);
 
+    const select::race::Parts one_winner(chunk < batch);
     for (int b0 = 0, cb = 0; b0 < batch; b0 += cb) {
         cb = batch - b0 < 2 * chunk ? batch - b0 : chunk;   // the last part takes the remainder
         Scalar* const a_ptr = A.data_ptr() + static_cast<std::ptrdiff_t>(b0) * stride;
