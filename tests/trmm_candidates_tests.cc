@@ -436,7 +436,7 @@ TYPED_TEST(TrmmCandidates, PinnedCandidatesStraddleTheirLimits) {
 TYPED_TEST(TrmmCandidates, ExpandFitStraddlesTheScratchBudget) {
     using T = typename TestFixture::T;
     const OrderGuard restore;
-    this->rank_trmm("expand 1 | triangular 2 | vendor 3", "expand 1 | vendor 2");
+    this->rank_trmm("expand | triangular | vendor", "expand | vendor");
     for (Side side : {Side::Left, Side::Right}) {
         Spec s{side, Uplo::Upper, Transpose::Trans, Diag::Unit, 37, 6, 4};
         const std::size_t bytes = this->expand_bytes(s.n, 1);
@@ -597,7 +597,7 @@ TYPED_TEST(TrmmCandidates, TriangularTileGridCeiling) {
     } else {
         const ScopedEnvVar tile("BATCHLAS_TRMM_TILE_M", nullptr);
         const OrderGuard restore;
-        this->rank_trmm("triangular 1 | expand 2 | vendor 3", "expand 1 | vendor 2");
+        this->rank_trmm("triangular | expand | vendor", "expand | vendor");
         auto& q = batchlas::sycl_queue(*this->ctx);
         for (const auto [n, row_tiles] : {std::pair{16, 1}, std::pair{65, 2}}) {
             const int last = int(test_utils::kCudaGridYZ / row_tiles) * 128;
@@ -975,7 +975,7 @@ TYPED_TEST(TrmmCandidates, CoverageRowCarriesBackendKeyAndNativeFlags) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     const OrderGuard restore;
-    this->rank_trmm("triangular 1 | expand 2 | vendor 3", "expand 1 | vendor 2");
+    this->rank_trmm("triangular | expand | vendor", "expand | vendor");
     const Spec lo{Side::Left, Uplo::Lower, Transpose::NoTrans, Diag::NonUnit, 16, 4, 2};
     const Spec hi{Side::Right, Uplo::Upper, Transpose::ConjTrans, Diag::Unit, 48, 3, 2};
     const auto lines = test_support::coverage_lines([&] {
