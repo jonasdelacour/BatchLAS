@@ -1,6 +1,6 @@
 # CI: what it proves, and how to stand the runner up {#dev_ci}
 
-> **Status:** current · no GPU runner is registered yet, so CUDA is not tested by CI
+> **Status:** current · CUDA is tested on the self-hosted runner `jrhnbr` since 2026-12-27
 
 Two jobs run tests. `acpp-compile` builds everything with AdaptiveCpp on a GitHub-hosted machine and
 runs the suite on its CPU. `gpu-gate` builds with DPC++ and CUDA and runs the full suite on a
@@ -46,7 +46,7 @@ or CUDA toolkit and has no device link; it catches DPC++-only spellings.
 
 Blind spot: with CUDA off, `src/backends/{cublas,cusolver,cusparse}.cc` and every `#if BATCHLAS_HAS_CUDA_BACKEND` block are not compiled. The tests run the
 NETLIB instantiations on AdaptiveCpp's OpenMP device, whose sub-group size is 1, so kernels that need
-32 lanes are refused there, and the `slow` label and three cases named in `acpp_test.sh` do not run.
+32 lanes are refused there, and the `slow` label and two cases named in `acpp_test.sh` do not run.
 
 ```bash
 .github/ci/build_adaptivecpp.sh "$HOME/acpp-ci"          # or reuse an existing 25.10 install
@@ -67,21 +67,19 @@ target `batchlas_components`. Asserts: `backend_config.h` has `BATCHLAS_HAS_CUDA
 
 ## Standing up the self-hosted runner
 
-> **Warning:** no runner has yet been observed working end to end. Expect to iterate on the first run.
-
-Do these in order; the first keeps strangers' code off the machine.
+`jrhnbr` was set up this way on 2026-12-27. Do these in order; the first keeps strangers' code off the machine.
 
 1. **Approval for forks.** Settings → Actions → General → "Approval for running fork pull request
    workflows from contributors": choose **Require approval for all external contributors**, Save.
 2. **The hook.** On the workstation, from a checkout of `main`:
 
    ```bash
-   mkdir -p ~/actions-runner
    install -m 755 .github/ci/runner_job_started.sh ~/batchlas-runner-hook.sh
    ```
 
-3. **The runner.** Settings → Actions → Runners → New self-hosted runner → Linux, x64. Run the page's
-   download and extract commands inside `~/actions-runner`, then, with the page's one-hour token:
+3. **The runner.** Settings → Actions → Runners → New self-hosted runner → Linux, x64 (a 404
+   means the browser is signed out). In the home directory run the page's "Download" commands only,
+   which create `~/actions-runner`, then, with the page's one-hour token:
 
    ```bash
    cd ~/actions-runner

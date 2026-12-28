@@ -21,14 +21,13 @@ traps. Linking an installed package is in [the C++ API](../cpp-api.md); build-sp
 
 ## Tested platforms
 
-CI ([what it runs](../ci.md)) builds and tests one row, AdaptiveCpp on a CPU. The CUDA row is tested by
-CI only while its self-hosted runner is registered, which it is not yet; until then it is tested by
-hand before each release, and a run without it shows "CUDA NOT TESTED". The other rows are built and
-tested by hand, or untested.
+CI ([what it runs](../ci.md)) builds and tests two rows: AdaptiveCpp on a CPU, and the primary CUDA row
+on a self-hosted RTX 4090 machine. A run without that machine shows "CUDA NOT TESTED". The other rows
+are built and tested by hand, or untested.
 
 | | Compiler | GPU / arch | Status |
 | --- | --- | --- | --- |
-| Primary | `intel/llvm` DPC++ (clang 22) built `--cuda`, CUDA 13.3, Ubuntu 26.04 | RTX 4090, `sm_89` | Library, tests, benchmarks; `scripts/gate.sh` before each release |
+| Primary | `intel/llvm` DPC++ (clang 22) built `--cuda`, CUDA 13.3, Ubuntu 26.04 | RTX 4090, `sm_89` | Library, tests, benchmarks; `scripts/gate.sh` in CI and before each release |
 | Second GPU box | same toolchain | RTX PRO 6000, `sm_120` | Built and tested; `sm_120` tables measured here |
 | AdaptiveCpp generic | AdaptiveCpp 25.10.0, LLVM 20, SSCP, CUDA 13.2 | RTX PRO 6000, `sm_120` | Experimental: built and tested; ledger `tests/known-failures-acpp.txt` |
 | AdaptiveCpp multipass CUDA | AdaptiveCpp `develop` (25.10.0+), `BATCHLAS_ACPP_TARGETS=cuda:sm_89`, CUDA 12.8 | RTX 4090, `sm_89` | Experimental: built and tested; ledger `tests/known-failures-acpp-cuda.txt` ([multipass CUDA](../design/sycl-implementations.md#sycl-impl-cuda-aot)) |
