@@ -55,7 +55,14 @@ namespace detail {
 template <typename A> struct container_elem { using type = void; };
 // A one-parameter class template over the scalar (StedcParams<T>, GemmOptions<T>) names the
 // op's type as well: stedc_buffer_size(ctx, n, batch, job, StedcParams<double>) has no container.
-template <template <typename> class P, typename T> struct container_elem<P<T>> { using type = T; };
+// Matrix and MatrixView are excluded by name: clang 19 lets P bind a template whose second
+// parameter has a default, which makes this ambiguous with their own specializations below.
+template <typename A> inline constexpr bool is_matrix_container_v = false;
+template <typename T, MatrixFormat F> inline constexpr bool is_matrix_container_v<Matrix<T, F>> = true;
+template <typename T, MatrixFormat F> inline constexpr bool is_matrix_container_v<MatrixView<T, F>> = true;
+template <template <typename> class P, typename T>
+    requires(!is_matrix_container_v<P<T>>)
+struct container_elem<P<T>> { using type = T; };
 template <typename Real> struct container_elem<std::complex<Real>> { using type = void; };
 template <typename Scalar, MatrixFormat F> struct container_elem<Matrix<Scalar, F>> { using type = Scalar; };
 template <typename T, MatrixFormat F> struct container_elem<MatrixView<T, F>> { using type = T; };
