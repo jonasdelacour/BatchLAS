@@ -190,6 +190,15 @@ print(" ".join("%s=%s->%s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(s
         rm -f "$dir/gate-seed-cache.txt" "$dir/gate-seed-config.h"
     fi
 
+    # TEMPORARY diagnostic (PR 304): why an unchanged tree relinks everything.
+    cmake --build "$dir" -- -n --debug=b 2>/dev/null | grep -E "newer than target|does not exist" |
+        grep -vE "compiler_depend|depend.internal" > "$dir/gate/why-build.txt" || true
+    note "$kind: why: $(grep -c . "$dir/gate/why-build.txt") lines"
+    { grep newer "$dir/gate/why-build.txt" | sed "s/.*Prerequisite '\([^']*\)'.*/\1/" | sort | uniq -c | sort -rn | head -n 25
+      grep "target '[^']*\.so" "$dir/gate/why-build.txt" | head -n 25
+      grep -E "File '[^']*\.(so[.0-9]*|a|cc|hh|h|txt|cmake|o)' does not" "$dir/gate/why-build.txt" | head -n 25
+      ls -la --time-style=full-iso -t "$dir/src/" 2>/dev/null | grep '\.so\.' | head -n 30; } | sed "s#^#why: #" || true
+
     t0=$(date +%s); rc=0
     BATCHLAS_FULL_BUILD=1 "$here/b" -B "$dir" > "$dir/gate/build.out" 2>&1 || rc=$?
     note "$kind: build exit $rc in $(elapsed $(( $(date +%s) - t0 ))) ($(grep -o '[^ ]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1))"
