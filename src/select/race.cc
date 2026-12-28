@@ -248,7 +248,7 @@ std::shared_ptr<const std::vector<std::string>> shipped_order(const RuleSet& set
                                                               const Key& key) {
     static std::mutex mu;
     static std::unordered_map<std::string, std::shared_ptr<const std::vector<std::string>>> memo;
-    const std::string id = memo_key(set, "", dtype, key);
+    const std::string id = memo_key(set, &set == rules_of(set.op) ? "gpu" : "cpu", dtype, key);
     std::lock_guard<std::mutex> lock(mu);
     if (memo.size() >= kMemoCap) memo.clear();
     auto& order = memo[id];

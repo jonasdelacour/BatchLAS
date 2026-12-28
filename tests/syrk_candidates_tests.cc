@@ -385,7 +385,7 @@ TYPED_TEST(SyrkCandidates, PinnedCandidatesStraddleTheirLimits) {
 }
 
 // Every (uplo, trans) on every candidate, ConjTrans included: real C is T, so every kernel runs
-// it. Auto keeps C on the vendor (the trans=C rows); vendor-free it takes the native kernel.
+// it. Auto takes gram at n = 48, and at n = 200, batch 2 the vendor, or triangular without one.
 TYPED_TEST(SyrkCandidates, EveryCombinationOnEveryCandidate) {
     using T = typename TestFixture::T;
     for (const Spec base : {Spec{48, 37, 3}, Spec{200, 53, 2}})
@@ -409,7 +409,7 @@ TYPED_TEST(SyrkCandidates, EveryCombinationOnEveryCandidate) {
                 }
                 const std::string got = this->auto_choice(p);
                 if (t == Transpose::ConjTrans)
-                    EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : (s.n <= 128 ? "gram" : "triangular")) << label(s);
+                    EXPECT_EQ(got, s.n <= 128 ? "gram" : TestFixture::kVendor ? "vendor" : "triangular") << label(s);
                 EXPECT_TRUE(correct(*this->ctx, p)) << "auto " << label(s) << " -> " << got;
             }
 }

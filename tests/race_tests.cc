@@ -199,6 +199,11 @@ TEST(RaceRules, CpuQueuesHaveRulesForSpmmOnly) {
     EXPECT_EQ(first("N", "T", "cdouble"), "direct");
     EXPECT_EQ(first("T", "N", "double"), "vendor");
     for (const char* op : {"gemm", "syev", "trsm", "iluk"}) EXPECT_EQ(race::rules_of(op, false), nullptr) << op;
+
+    // One shape on both devices, CPU first: the memo must not hand the GPU queue the CPU's order.
+    const sel::Key key{{"transA", "T"}, {"transB", "N"}, {"m", 300}, {"nrhs", 2}, {"batch", 200}};
+    EXPECT_EQ(race::shipped_order(*set, "float", key)->front(), "vendor");
+    EXPECT_EQ(race::shipped_order(*race::rules_of("spmm"), "float", key)->front(), "direct");
 }
 
 TEST(RaceRules, ConditionsAreBoundedOnTheRightSide) {

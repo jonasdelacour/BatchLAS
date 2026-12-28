@@ -65,6 +65,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- `gemm` on a CUDA device threw "Number of work-groups exceed limit" for very long matrices (from about half
+  a million rows or a million columns, depending on the kernel). It now picks a kernel that can run them.
 - `potrs`, `potri` and `sysv` throw `invalid_argument` for a heterogeneous batch. They threw
   `internal_error`, which means a defect in BatchLAS.
 - `gemv` throws `invalid_argument` when `x` or `y` does not match `A` in length or batch size. Such a

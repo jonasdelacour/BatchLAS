@@ -125,11 +125,12 @@ bool can_run(const GemmChoice& c, const select::Device& d, const MV<Scalar>& A, 
     const bool native = device && native_serves_precision<Scalar>(precision, d.has_vendor) && s.m > 0 && s.n > 0 && s.k > 0 &&
                         A.batch_size() >= 1 && !A.is_heterogeneous() && !B.is_heterogeneous() &&
                         !C.is_heterogeneous();
-    // The 3-D launches put the batch in grid z (65535 on CUDA); launch() chunks a larger batch.
-    const bool grid = native;
+    // The 3-D launches put the batch in grid z (65535 on CUDA), where launch() chunks a larger batch, and
+    // one extent's tiles in grid y, which nothing chunks.
+    auto grid = [&](std::int64_t extent, int tile) { return native && (extent + tile - 1) / tile <= d.max_groups_yz; };
     return std::visit(overloaded{
-        [&](Direct) { return grid && d.max_wg >= kDirectWg; },
-        [&](Tiled) { return grid && d.max_wg >= kTiledWg; },
+        [&](Direct) { return grid(s.m, 8) && d.max_wg >= kDirectWg; },
+        [&](Tiled) { return grid(s.m, 16) && d.max_wg >= kTiledWg; },
         [&](Small) {
             const bool nn = ta == Transpose::NoTrans && tb == Transpose::NoTrans;
             return native && small_fits<Scalar>(d, nn, std::max({s.m, s.n, s.k}));
@@ -139,13 +140,15 @@ bool can_run(const GemmChoice& c, const select::Device& d, const MV<Scalar>& A, 
             const auto* cfg = std::find_if(reg_configs.begin(), reg_configs.end(), [&](const RegCfg& g) {
                 return g.m == r.m && g.n == r.n && g.k == r.k && g.u == r.u;
             });
-            return grid && cfg != reg_configs.end() && reg_form(*cfg, ta, tb) && d.max_wg >= cfg->threads() &&
+            return cfg != reg_configs.end() && grid(s.m, cfg->m) && reg_form(*cfg, ta, tb) && d.max_wg >= cfg->threads() &&
                    d.slm_budget_for(cfg->threads()) >= cfg->slm_bytes();
         },
         [&](const Wide& w) {
             const auto* cfg = std::find_if(wide_configs.begin(), wide_configs.end(),
                                            [&](const WideCfg& g) { return g.m == w.m && g.n == w.n && g.k == w.k; });
-            return grid && cfg != wide_configs.end() && wide_form<Scalar>(*cfg, ta, tb) && d.max_wg >= cfg->threads() &&
+            if (cfg == wide_configs.end()) return false;
+            const bool tiles = wide_v2_row<Scalar>(*cfg) ? grid(s.m, cfg->m) : grid(s.n, cfg->n);
+            return tiles && wide_form<Scalar>(*cfg, ta, tb) && d.max_wg >= cfg->threads() &&
                    d.slm_budget_for(cfg->threads()) >= wide_slm_bytes<Scalar>(*cfg);
         },
         [&](const SplitK& sk) {
@@ -155,8 +158,8 @@ bool can_run(const GemmChoice& c, const select::Device& d, const MV<Scalar>& A, 
                                            [&](const WideCfg& g) { return g.m == sk.m && g.n == sk.n && g.k == sk.k; });
             const bool slices = std::find(kSplitKSlices.begin(), kSplitKSlices.end(), sk.s) != kSplitKSlices.end();
             const std::int64_t batch = A.batch_size();
-            return grid && slices && sk.s <= d.max_groups_yz &&
-                   cfg != wide_configs.end() && splitk_host(*cfg) && wide_form<Scalar>(*cfg, ta, tb) &&
+            return slices && sk.s <= d.max_groups_yz &&
+                   cfg != wide_configs.end() && grid(s.n, cfg->n) && splitk_host(*cfg) && wide_form<Scalar>(*cfg, ta, tb) &&
                    d.max_wg >= cfg->threads() && d.slm_budget_for(cfg->threads()) >= wide_slm_bytes<Scalar>(*cfg) &&
                    splitk_ld(s.m) * s.n <= std::numeric_limits<int>::max() &&
                    splitk_item_bytes<Scalar>(s.m, s.n, sk.s) <= d.scratch_budget / batch;

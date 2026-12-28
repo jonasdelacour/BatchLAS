@@ -347,7 +347,8 @@ TYPED_TEST(CondTest, RandomHermitianTridiagonalLogCondSpectral) {
     constexpr Backend B = TestFixture::BackendType;
     const int n = 32;
     const int batch_size = 4;
-    const real_t log10_cond = real_t(8);
+    // 1e8 is past float's 1/eps (8e6): the smallest eigenvalue would be rounding noise.
+    const real_t log10_cond = std::is_same_v<real_t, float> ? real_t(4) : real_t(8);
 
     auto mat = random_hermitian_tridiagonal_with_log10_cond_metric<B, T>(*this->ctx, n, log10_cond, NormType::Spectral, batch_size, /*seed=*/17);
 

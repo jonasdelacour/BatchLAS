@@ -2579,6 +2579,31 @@ TYPED_TEST(GemmCandidates, GridCeilingIsServedByBatchChunking) {
     expect_gemm(*this->ctx, p, "auto past the grid ceiling");
 }
 
+// One extent's tiles are in grid y, which nothing chunks: rows for direct, tiled, reg and wide v2, columns for
+// the other wide kernels and split-k. Past the ceiling a pin is refused; at it, it runs.
+TYPED_TEST(GemmCandidates, TilesPastTheGridCeilingAreRefused) {
+    using T = typename TestFixture::T;
+    if constexpr (!std::is_same_v<T, float>) {
+        GTEST_SKIP() << "one dtype exercises the term";
+    } else {
+        const std::int64_t cap = select::device_of<TestFixture::B>(*this->ctx).max_groups_yz;
+        if (cap != test_utils::kCudaGridYZ) GTEST_SKIP() << "no grid ceiling on this device";
+        struct Case { C pin; int tile; bool rows; };
+        for (const Case& k : {Case{og::Direct{}, 8, true}, Case{og::Tiled{}, 16, true}, Case{og::Wide{16, 16, 16}, 16, false}})
+            for (int past : {0, 1}) {
+                const int len = int(cap) * k.tile + past;
+                const Spec s{kN, kN, k.rows ? len : 2, k.rows ? 2 : len, 2, 1, Layout::Packed};
+                auto p = make_problem<T>(s);
+                EXPECT_EQ(this->pin_accepted(k.pin, p), !past) << name(k.pin, s);
+                if (!past) expect_gemm(*this->ctx, p, name(k.pin, s));
+            }
+        const ScopedEnvVar clear("BATCHLAS_GEMM_ROUTE", nullptr);
+        auto p = make_problem<T>(Spec{kN, kN, 2, int(cap) * 16 + 1, 2, 1, Layout::Packed});
+        this->run(p);
+        expect_gemm(*this->ctx, p, "auto past the tile ceiling");
+    }
+}
+
 // An empty batch is a no-op under Auto and every pin, vendor-free too (the old native range
 // launched nothing; can_run's batch >= 1 term alone would leave it no route).
 TYPED_TEST(GemmCandidates, EmptyBatchIsANoOp) {

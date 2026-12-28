@@ -583,7 +583,7 @@ TYPED_TEST(Syr2kCandidates, InvalidShapesThrowBeforeChoosing) {
 // their class fall back to Auto with a warning.
 TYPED_TEST(Syr2kCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
-    const Spec s{Uplo::Lower, Transpose::NoTrans, 40, 9, 1};  // batch 1: the vendor's row
+    const Spec s{Uplo::Lower, Transpose::NoTrans, 40, 64, 1};  // batch 1, k > 48: the vendor's rule
     const bool routed = TestFixture::kNative || TestFixture::kVendor;
     const std::string auto_pick = !routed ? "<no route>" : (TestFixture::kVendor ? "vendor" : "triangular");
     const std::string native_pick = TestFixture::kNative ? "triangular" : auto_pick;
@@ -783,10 +783,8 @@ TYPED_TEST(Syr2kCandidates, CoverageRowCarriesBackendKeyAndNativeFlags) {
                                                      : "?";
     auto as_int = [](auto e) { return std::to_string(static_cast<int>(e)); };
     const bool f = TestFixture::kNative;
-    const std::string algo_lo = std::is_same_v<T, float> || !TestFixture::kVendor ? "triangular" : "vendor";
-    const std::string algo_hi = f && !TestFixture::kVendor ? "triangular" : "vendor";
-    for (const auto& [key, s, algo] : {std::tuple{std::string("20 20 7"), lo, algo_lo},
-                                       std::tuple{std::string("48 48 3"), hi, algo_hi}}) {
+    const std::string algo = f ? "triangular" : "vendor";
+    for (const auto& [key, s] : {std::pair{std::string("20 20 7"), lo}, std::pair{std::string("48 48 3"), hi}}) {
         ASSERT_TRUE(rows.count(key)) << "no " << key << " row";
         const auto& r = rows[key];
         EXPECT_EQ(r[2], dt) << key << ": the scalar column";

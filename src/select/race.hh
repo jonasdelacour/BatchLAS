@@ -59,7 +59,7 @@ BATCHLAS_API bool holds(std::string_view when, std::string_view dtype, const Key
 /// Every spelling of the matching rules, first match first, without repeats.
 BATCHLAS_API std::vector<std::string> ranked(const RuleSet& set, std::string_view dtype, const Key& key);
 
-/// ranked() of a rules_of() set, memoized by op, dtype and key: rules mode asks on every call.
+/// ranked() of a rules_of() set, memoized by op, device type, dtype and key: rules mode asks on every call.
 BATCHLAS_API std::shared_ptr<const std::vector<std::string>> shipped_order(const RuleSet& set, std::string_view dtype,
                                                                            const Key& key);
 
