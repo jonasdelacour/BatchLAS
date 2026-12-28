@@ -23,6 +23,11 @@ sygvd have no timed row on any device, so their lists repeat the ranking in the 
 least certain. Two gemm kernels were added after the first RTX 4090 timings, where they won shapes the
 lists did not reach. The lists are not a tuning product: no build step, hash or generator follows them.
 
+The vendor arms of orgqr, sygvd and sytrf call cuSOLVER once per matrix, so their time grows with the batch.
+They race only up to batch 4 (orgqr also where its first rule names the vendor), or near a shape one has won. They won none
+of the 80 random shapes timed per op on an RTX 4090, all in batches of dozens to thousands, where two runs
+of one took up to seconds.
+
 ## Rules and race: the race {#rules-and-race-the-race}
 
 In `race` mode the first call of a shape fixes its arms, at most eight kernels for gemm

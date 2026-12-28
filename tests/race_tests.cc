@@ -126,6 +126,12 @@ sel::Key any_key(const std::array<std::string_view, N>& names) {
     return key;
 }
 
+sel::Key with_batch(sel::Key key, int batch) {
+    std::replace_if(
+        key.begin(), key.end(), [](const sel::KeyField& f) { return f.name == "batch"; }, sel::KeyField("batch", batch));
+    return key;
+}
+
 // A kernel may be compiled for real or for complex only: `real` and `candidates` hold both.
 template <typename Choice, std::size_t R, std::size_t N, std::size_t K>
 void expect_rules_name_candidates(std::string_view op, const std::array<Choice, R>& real,
@@ -148,7 +154,7 @@ void expect_rules_name_candidates(std::string_view op, const std::array<Choice, 
     }
     // Few enough to race them all: then a rule list may order the kernels badly but not hide one.
     if (N <= set->arms) {
-        const auto all = race::ranked(*set, "float", key);
+        const auto all = race::ranked(*set, "float", with_batch(key, 4)); // a per-item vendor loop needs a tiny batch
         for (const Choice& c : candidates)
             EXPECT_NE(std::find(all.begin(), all.end(), sel::to_string(c)), all.end())
                 << op << ": " << sel::to_string(c);
@@ -183,6 +189,17 @@ TEST(RaceRules, ConditionsAreBoundedOnTheRightSide) {
     EXPECT_TRUE(race::holds("complex", "cdouble", key));
     for (const char* bad : {"m<=3", "n<3", "n!3", "n<=", "n"})
         EXPECT_THROW((void)race::holds(bad, "float", key), batchlas::internal_error) << bad;
+}
+
+TEST(RaceRules, PerItemVendorLoopsRaceOnlyAtTinyBatches) {
+    const std::map<std::string, sel::Key> keys{{"orgqr", {{"m", 80}, {"n", 80}, {"batch", 0}}},
+                                               {"sygvd", {{"jobz", "V"}, {"n", 80}, {"batch", 0}}},
+                                               {"sytrf", {{"n", 80}, {"batch", 0}}}};
+    for (const auto& [op, key] : keys)
+        for (const int batch : {1, 4, 5, 3000}) {
+            const auto all = race::ranked(*race::rules_of(op), "float", with_batch(key, batch));
+            EXPECT_EQ(std::count(all.begin(), all.end(), "vendor"), batch <= 4) << op << " batch " << batch;
+        }
 }
 
 TEST(RaceRules, LaterMatchesFollowTheFirst) {
