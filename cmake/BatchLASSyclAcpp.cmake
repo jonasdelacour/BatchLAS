@@ -216,13 +216,13 @@ foreach(_dev IN LISTS _acpp_devices)
         message(STATUS "Detected ${_backend} ${_type}: ${_name} (${_arch})")
     endif()
 endforeach()
-# An explicit cuda:sm_XX target names the device, so a GPU-less box (hosted CI) still builds the
-# CUDA backend for it; the install must have acpp's CUDA runtime backend to run it anywhere.
-if(BATCHLAS_ACPP_CUDA_AOT_ARCH AND NOT BATCHLAS_DETECTED_NVIDIA_GPU
+# An explicit cuda:sm_XX target or BATCHLAS_ENABLE_CUDA=ON asks for CUDA, so a GPU-less box (hosted
+# CI, a package build) still builds the backend; acpp must have its CUDA runtime backend.
+if((BATCHLAS_ACPP_CUDA_AOT_ARCH OR BATCHLAS_ENABLE_CUDA_MODE STREQUAL "ON") AND NOT BATCHLAS_DETECTED_NVIDIA_GPU
    AND EXISTS "${_acpp_root}/lib/hipSYCL/librt-backend-cuda${CMAKE_SHARED_LIBRARY_SUFFIX}")
     set(BATCHLAS_DETECTED_NVIDIA_GPU TRUE)
-    message(STATUS "No CUDA device visible; building the CUDA backend for --acpp-targets "
-        "${BATCHLAS_ACPP_CUDA_AOT_ARCH}")
+    message(STATUS "No CUDA device visible; building the CUDA backend for --acpp-targets="
+        "${BATCHLAS_ACPP_TARGETS}")
 endif()
 
 # Same AUTO|ON|OFF contract as the DPC++ module: ON without a CUDA device is an error.

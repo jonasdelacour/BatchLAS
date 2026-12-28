@@ -248,6 +248,22 @@ exception hierarchy and route pins (`set_route`, `route`, `route_pin`). `cmake -
 `<prefix>/<BATCHLAS_PYTHON_INSTALL_DIR>/batchlas`. Twelve self-checking notebooks are in
 `python/examples/` (`python3 run_all.py` runs them all).
 
+## Conda package {#guide_build_conda}
+
+`packaging/conda/recipe.yaml` builds one Linux x86-64 package with the library, headers, CMake package
+and Python module. The compiler is conda-forge's AdaptiveCpp 25.10 (LLVM 19), so nothing else has to be
+installed, and no GPU is needed to build. It is not published yet; build and install it locally:
+
+```bash
+rattler-build build --recipe packaging/conda -c conda-forge      # about 16 min on 4 cores
+conda create -n batchlas -c ./output -c conda-forge batchlas
+conda activate batchlas
+python -c "import batchlas; print(batchlas.available_devices())"
+```
+
+The same package runs on a CPU and on an NVIDIA GPU: kernels are compiled for the device at first
+launch. A GPU needs a driver for CUDA 13 (580 or newer). C++ projects use the compiler it brings: `-DCMAKE_CXX_COMPILER="$CONDA_PREFIX/bin/acpp"`.
+
 ## Install traps
 
 Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](../cpp-api.md);
