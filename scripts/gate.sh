@@ -225,17 +225,18 @@ test_tree() {
 
     # The plan names the tests to run and the fingerprints to remember if they pass. Its failure
     # costs only the saving: every test runs then.
-    local plan="$abs/gate/plan.json" store="$abs/passed-tests.json" picked=""
+    local plan="$abs/gate/plan.json" store="$abs/passed-tests.json" picked="" xml=gtest
     local -a sel=(select --build-dir "$dir" --store "$store" --plan "$plan")
     [ "$reachable" = 1 ] || sel+=(--all)
     [ "$kind" = full ] || sel+=(--label-exclude slow)
     rm -f "$plan"
     if [ -d /proc/self ] && env "${envp[@]}" python3 "$here/reachable_tests.py" "${sel[@]}" > "$dir/gate/plan.out" 2>&1; then
         if [ "$reachable" = 1 ]; then
-            picked=$(python3 -c 'import json, sys; p = json.load(open(sys.argv[1])); print(len(p["selected"]), p["ctest_i"])' "$plan")
+            picked=$(python3 -c 'import json, sys; p = json.load(open(sys.argv[1])); print(len(p["selected"]), p["ctest_i"], "gtest" if p["gtest"] else "none")' "$plan")
             tnote "$kind: $(tail -n 1 "$dir/gate/plan.out")"
-            [ "${picked%% *}" != 0 ] || return 0
-            filter=(-I "${picked#* }")
+            case $picked in "0 "*) return 0 ;; esac
+            # shellcheck disable=SC2206
+            filter=($picked); xml=${filter[2]}; filter=(-I "${filter[1]}")
         fi
     else
         rm -f "$plan"
@@ -269,8 +270,14 @@ test_tree() {
     failing_names "$junit" > "$dir/gate/failing.txt"
     tnote "$kind: $(grep -c . "$dir/gate/failing.txt" || true) failing ctest test(s): $(tr '\n' ' ' < "$dir/gate/failing.txt")"
 
-    local -a cmp=(python3 .github/ci/compare_failures.py --junit "$junit" --gtest-dir "$gx"
-                  --build-dir "$dir")
+    tnote "$kind: slowest: $(python3 -c '
+import sys, xml.etree.ElementTree as ET
+t = sorted(((float(c.get("time") or 0), c.get("name")) for c in ET.parse(sys.argv[1]).getroot().iter("testcase")), reverse=True)
+print(", ".join("%s %.0f s" % (n, s) for s, n in t[:5]))' "$junit")"
+
+    local -a cmp=(python3 .github/ci/compare_failures.py --junit "$junit" --build-dir "$dir")
+    # Selected scripts alone write no googletest report, and compare_failures.py refuses an empty one.
+    [ "$xml" = none ] || cmp+=(--gtest-dir "$gx")
     if [ -n "$picked" ]; then
         cmp+=(--expected-tests "${picked%% *}")
     elif [ "$kind" = full ]; then

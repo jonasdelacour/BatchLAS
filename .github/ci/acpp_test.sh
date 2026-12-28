@@ -30,16 +30,17 @@ export GTEST_FILTER='-DeviceApiStebzStein/*.StebzMatchesHostRoute:DeviceApiStebz
 # on syev_blocked_tests. A fresh ACPP_APPDB_DIR keeps an earlier build's kernels out.
 export ACPP_ADAPTIVITY_LEVEL=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
+gtest=yes
 if [ -n "$store" ]; then
     # shellcheck disable=SC2046
     python3 "$src/scripts/reachable_tests.py" select --build-dir "$build" --store "$store" \
         --plan "$report/plan.json" --label-exclude slow $([ "${ALL_TESTS:-0}" = 0 ] || echo --all)
     # shellcheck disable=SC2046
-    set -- $(python3 -c 'import json, sys; p = json.load(open(sys.argv[1])); print(len(p["selected"]), p["ctest_i"])' "$report/plan.json")
+    set -- $(python3 -c 'import json, sys; p = json.load(open(sys.argv[1])); print(len(p["selected"]), p["ctest_i"], p["gtest"])' "$report/plan.json")
     [ "$1" != 0 ] || exit 0
-    expected=$1
-    set -- -I "$2"
-    set -- "$@" -- --expected-tests "$expected"
+    # Selected scripts alone write no googletest report, and compare_failures.py refuses an empty one.
+    [ "$3" = True ] || gtest=""
+    set -- -I "$2" -- --expected-tests "$1"
 else
     set -- -LE slow -- --expected-tests-from "$build" --label-exclude slow --min-tests 240
 fi
@@ -53,6 +54,7 @@ echo "acpp_test: ctest exit $rc; the ledger decides"
     --plan "$report/plan.json" --junit "$report/ctest-junit.xml"
 
 shift 3
+[ -z "$gtest" ] || set -- "$@" --gtest-dir "$report/gtest-xml"
 python3 "$src/.github/ci/compare_failures.py" \
-    --junit "$report/ctest-junit.xml" --gtest-dir "$report/gtest-xml" \
+    --junit "$report/ctest-junit.xml" \
     --known "$src/tests/known-failures-acpp-cpu.txt" "$@"

@@ -151,6 +151,10 @@ class Tree:
                 todo.append(o)
         return seen
 
+    def gtest(self, exe):
+        """Whether EXE is a googletest binary, which writes an XML report."""
+        return any(s.startswith("_ZN7testing") for o in self.exes[exe] for s in self.syms.get(o, ((), ()))[1])
+
     def external(self, exe):
         """Shared libraries of EXE outside the tree, by path, size and time."""
         libs = re.findall(r"=> (/\S+)", run("ldd", exe))
@@ -244,11 +248,15 @@ def load(store):
 def select(args):
     build = os.path.realpath(args.build_dir)
     entries = registered(build, args.label_exclude)
-    prints, _ = fingerprints(build, entries)
+    prints, tree = fingerprints(build, entries)
     passed = {} if args.all else load(args.store)
     chosen = [(i, n) for i, n, _, _ in entries if prints[n] is None or prints[n] not in passed.get(n, [])]
+    names = {n for _, n in chosen}
+    gtest = tree is None or any(tree.gtest(a) for _, n, command, _ in entries if n in names
+                                for a in map(os.path.realpath, command) if a in tree.exes)
     with open(args.plan, "w", encoding="utf-8") as f:
         json.dump({"fingerprints": prints, "selected": [n for _, n in chosen], "registered": len(entries),
+                   "gtest": gtest,  # false: no selected entry writes a googletest report
                    # -I start,end,stride,number,...: the range names the first entry only.
                    "ctest_i": ",".join(str(i) for i in [chosen[0][0]] * 2 + [1] + [i for i, _ in chosen[1:]])
                    if chosen else ""}, f, indent=1)
@@ -296,10 +304,12 @@ add_test(NAME data COMMAND t_data)
 add_test(NAME script COMMAND sh -c true)
 """,
     "a.cc": "int shared(); int a() { return shared() - 1; }\n",
-    "b.cc": "int shared() { return 1; } int unused() { return 5; }\n",
+    "b.cc": "int shared() { return 1; } int unused() { return 5; }\n"
+            "namespace testing { int init() { return 0; } }\n",
     "start.cc": "int two(); int two() { return 2; }\n",
     "t_a.cc": "int a(); int main() { return a(); }\n",
-    "t_b.cc": "int two(); int main() { return two() - 2; }\n",
+    "t_b.cc": "namespace testing { int init(); }\n"
+              "int two(); int main() { return testing::init() + two() - 2; }\n",
     "t_data.cc": "#include <cstdio>\nint main() { std::FILE* f = std::fopen(DATA, \"r\"); return !f; }\n",
     "data.txt": "1\n",
     "wrap.sh": 'exec "$1"\n',
@@ -341,7 +351,7 @@ def self_test():
         cases = [("first run", run_and_record(), (every, every)), ("nothing changed", set(picked()["selected"]), always)]
         for name, old, new, want in (
                 ("a.cc", "- 1", "- 1 + 0 * shared()", {"a", "a_again"}),
-                ("b.cc", "return 5", "return 6", {"a", "a_again"}),
+                ("b.cc", "return 5", "return 6", {"a", "a_again", "b"}),
                 ("start.cc", "return 2", "int x = 2; return x", {"b"}),
                 ("start.cc", "int two();", "int shared(); int early = shared(); int two();", every),
                 ("t_data.cc", "!f", "f == nullptr ? 2 : 0", {"data"}),
@@ -351,7 +361,8 @@ def self_test():
                 ("CMakeLists.txt", "COMMAND t_data)", "COMMAND t_data)\nset_tests_properties(data PROPERTIES TIMEOUT 9)",
                  {"data"})):
             edit(name, old, new)
-            cases.append(("%s: %s" % (name, new), set(picked()["selected"]), always | want))
+            got = picked()
+            cases.append(("%s: %s" % (name, new), (set(got["selected"]), got["gtest"]), (always | want, "b" in want)))
             write(name, SELF_TEST[name])
             cases.append(("%s restored" % name, set(picked()["selected"]), always))
         cases.append(("link flags", set(picked("-DLIB_FLAGS=-Wl,-z,now")["selected"]), {"a", "a_again", "b"} | always))
