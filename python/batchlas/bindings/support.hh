@@ -17,6 +17,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <map>
 #include <memory>
 #include <optional>
@@ -352,6 +353,26 @@ decltype(auto) visit_iluk(const ILUKHandle& handle, F&& fn) {
     });
 }
 
+// An op can throw after it launched kernels, and those kernels still use the binding's local buffers.
+// Declare one after the buffers and before the call: an unwind then waits before it frees them.
+class WaitOnUnwind {
+public:
+    explicit WaitOnUnwind(Queue& queue) : queue_(queue), exceptions_(std::uncaught_exceptions()) {}
+    WaitOnUnwind(const WaitOnUnwind&) = delete;
+    WaitOnUnwind& operator=(const WaitOnUnwind&) = delete;
+    ~WaitOnUnwind() {
+        if (std::uncaught_exceptions() == exceptions_) return;
+        try {
+            queue_.wait();
+        } catch (...) {  // the exception already in flight is the one to report
+        }
+    }
+
+private:
+    Queue& queue_;
+    int exceptions_;
+};
+
 // Turn the queue's backend into a compile-time tag.
 //
 // This used to be a switch over a `Backend` argument, duplicating the table in
@@ -368,6 +389,7 @@ decltype(auto) visit_iluk(const ILUKHandle& handle, F&& fn) {
 // and throws batchlas::unsupported at run time instead.
 template <typename Scalar, typename F>
 decltype(auto) visit_backend(Queue& queue, F&& fn) {
+    const WaitOnUnwind guard(queue);
     return batchlas::with_backend_for<Scalar>(queue, nullptr, std::forward<F>(fn));
 }
 
@@ -854,6 +876,29 @@ DenseMatrixT<Scalar> heterogeneous_dense_matrix_from_sequence_t(const py::sequen
     return matrix;
 }
 
+// SciPy does not check a matrix whose arrays were edited in place, and the kernels index with these.
+inline void validate_csr(const py::array_t<int, py::array::forcecast>& indptr,
+                         const py::array_t<int, py::array::forcecast>& indices,
+                         py::ssize_t values, int rows, int cols) {
+    if (indptr.ndim() != 1 || indices.ndim() != 1 || indptr.shape(0) != static_cast<py::ssize_t>(rows) + 1) {
+        throw py::value_error("sparse matrix: indptr must have rows + 1 entries");
+    }
+    const auto offsets = indptr.unchecked<1>();
+    const auto columns = indices.unchecked<1>();
+    if (offsets(0) != 0) throw py::value_error("sparse matrix: indptr must start at 0");
+    for (py::ssize_t row = 0; row < rows; ++row) {
+        if (offsets(row + 1) < offsets(row)) throw py::value_error("sparse matrix: indptr must not decrease");
+    }
+    if (offsets(rows) > values || values != indices.shape(0)) {
+        throw py::value_error("sparse matrix: indptr, indices and data disagree on the number of entries");
+    }
+    for (py::ssize_t entry = 0; entry < offsets(rows); ++entry) {
+        if (columns(entry) < 0 || columns(entry) >= cols) {
+            throw py::value_error("sparse matrix: column index out of range");
+        }
+    }
+}
+
 template <typename Scalar>
 SparseMatrixT<Scalar> sparse_matrix_from_csr_objects_t(const std::vector<py::object>& items) {
     if (items.empty()) {
@@ -887,7 +932,9 @@ SparseMatrixT<Scalar> sparse_matrix_from_csr_objects_t(const std::vector<py::obj
             py::array_t<int, py::array::forcecast>(item.attr("indices")),
             py::array_t<int, py::array::forcecast>(item.attr("indptr")),
         };
-        max_nnz = std::max(max_nnz, static_cast<int>(payload.data.request().shape[0]));
+        if (payload.data.ndim() != 1) throw py::value_error("sparse matrix: data must be one-dimensional");
+        validate_csr(payload.indptr, payload.indices, payload.data.shape(0), item_rows, item_cols);
+        max_nnz = std::max(max_nnz, static_cast<int>(payload.data.shape(0)));
         payloads.push_back(std::move(payload));
     }
 

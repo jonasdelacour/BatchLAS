@@ -39,7 +39,14 @@ UnifiedVector<int64_t> pivots_from_numpy(const py::array_t<int64_t, py::array::f
     }
 
     UnifiedVector<int64_t> pivots(static_cast<std::size_t>(pivots_per_batch * batch_size), int64_t(0));
-    auto write = [&](std::size_t index, int64_t value) { pivots[index] = value; };
+    auto write = [&](std::size_t index, int64_t value) {
+        // The solve swaps rows by these, so one out of range writes outside the matrix.
+        if (value < 1 || value > pivots_per_batch) {
+            throw py::value_error("pivots must be 1-based row indices between 1 and " +
+                                  std::to_string(pivots_per_batch) + ", got " + std::to_string(value));
+        }
+        pivots[index] = value;
+    };
     if (info.ndim == 1) {
         auto view = pivots_array.unchecked<1>();
         for (int index = 0; index < pivots_per_batch; ++index) {
@@ -57,6 +64,13 @@ UnifiedVector<int64_t> pivots_from_numpy(const py::array_t<int64_t, py::array::f
 }
 
 template <typename Scalar>
+void check_tau(const DenseMatrixT<Scalar>& qr, const Vector<Scalar>& tau) {
+    if (tau.size() != std::min(qr.rows(), qr.cols()) || tau.batch_size() != qr.batch_size()) {
+        throw py::value_error("tau shape does not match QR factors");
+    }
+}
+
+template <typename Scalar>
 py::object dense_potrf_impl(const DenseMatrix& a_wrapper,
                             Uplo uplo,
                             Backend backend,
@@ -66,6 +80,7 @@ py::object dense_potrf_impl(const DenseMatrix& a_wrapper,
     const int batch_size = out.batch_size();
     UnifiedVector<int32_t> info = requested_info(return_info, batch_size);
     Queue& queue = acquire_queue(device_name, backend);
+    const WaitOnUnwind guard(queue);
     batchlas::potrf(queue, out.view(), PotrfOptions{.uplo = uplo, .info = info.to_span()});
     queue.wait();
     return with_info(py::cast(wrap_dense(std::move(out))), info, batch_size, return_info);
@@ -144,6 +159,7 @@ py::tuple dense_getrf_impl(const DenseMatrix& a_wrapper,
     const int pivots_per_batch = out.rows();
     UnifiedVector<int64_t> pivots(static_cast<std::size_t>(pivots_per_batch * out.batch_size()));
     Queue& queue = acquire_queue(device_name, backend);
+    const WaitOnUnwind guard(queue);
     batchlas::getrf(queue, out.view(), pivots.to_span());
     queue.wait();
     py::array_t<int64_t> pivots_out =
@@ -166,6 +182,7 @@ DenseMatrix dense_getrs_impl(const DenseMatrix& lu_wrapper,
     Queue& queue = acquire_queue(device_name, backend);
     UnifiedVector<int64_t> pivots =
         pivots_from_numpy(pivots_array, pivots_per_batch, batch_size);
+    const WaitOnUnwind guard(queue);
     batchlas::getrs(queue, lu.view(), out.view(), pivots.to_span(), {.trans = trans_a});
     queue.wait();
     return wrap_dense(std::move(out));
@@ -185,6 +202,7 @@ py::object dense_getri_impl(const DenseMatrix& lu_wrapper,
     Queue& queue = acquire_queue(device_name, backend);
     UnifiedVector<int64_t> pivots =
         pivots_from_numpy(pivots_array, pivots_per_batch, batch_size);
+    const WaitOnUnwind guard(queue);
     batchlas::getri(queue, lu.view(), out.view(), pivots.to_span(), info.to_span());
     queue.wait();
     return with_info(py::cast(wrap_dense(std::move(out))), info, batch_size, return_info);
@@ -197,6 +215,7 @@ py::tuple dense_geqrf_impl(const DenseMatrix& a_wrapper,
     DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
     Vector<Scalar> tau(std::min(out.rows(), out.cols()), out.batch_size());
     Queue& queue = acquire_queue(device_name, backend);
+    const WaitOnUnwind guard(queue);
     batchlas::geqrf(queue, out.view(), tau.data());
     queue.wait();
     return py::make_tuple(wrap_dense(std::move(out)), wrap_vector(std::move(tau)));
@@ -211,6 +230,8 @@ DenseMatrix dense_orgqr_impl(const DenseMatrix& qr_wrapper,
     DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(qr_wrapper.storage).clone();
     const auto& tau = std::get<Vector<Scalar>>(tau_wrapper.storage);
     Queue& queue = acquire_queue(device_name, backend);
+    check_tau(out, tau);
+    const WaitOnUnwind guard(queue);
     batchlas::orgqr(queue, out.view(), tau.data());
     queue.wait();
     return wrap_dense(std::move(out));
@@ -230,16 +251,9 @@ DenseMatrix dense_ormqr_impl(const DenseMatrix& qr_wrapper,
     DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(c_wrapper.storage).clone();
     const auto& tau = std::get<Vector<Scalar>>(tau_wrapper.storage);
     Queue& queue = acquire_queue(device_name, backend);
-    run_backend_with_workspace<Scalar>(
-        queue,
-        [&](auto backend_tag) {
-            constexpr Backend B = decltype(backend_tag)::value;
-            return batchlas::ormqr_buffer_size<B, Scalar>(queue, qr.view(), out.view(), side, trans, tau.data());
-        },
-        [&](auto backend_tag, Span<std::byte> workspace) {
-            constexpr Backend B = decltype(backend_tag)::value;
-            batchlas::ormqr<B, Scalar>(queue, qr.view(), out.view(), side, trans, tau.data(), workspace);
-        });
+    check_tau(qr, tau);
+    const WaitOnUnwind guard(queue);
+    batchlas::ormqr(queue, qr.view(), out.view(), tau.data(), {.side = side, .trans = trans});
     queue.wait();
     return wrap_dense(std::move(out));
 }

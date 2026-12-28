@@ -60,6 +60,19 @@ TYPED_TEST(InverseInfo, SingularItemIsReportedAndOthersInvert) {
     for (int b = 0; b < batch; ++b) EXPECT_EQ(leased[b], info[b]) << b;
 }
 
+// getrf and getri take their order from the rows: a tall A was read past its columns.
+TYPED_TEST(InverseInfo, NonSquareIsRejected) {
+    using T = TypeParam;
+    Queue ctx(Device::default_device());
+    Matrix<T, MatrixFormat::Dense> tall(6, 4, 2), wide(4, 6, 2);
+    UnifiedVector<std::byte> ws(1 << 16);
+    for (const auto* A : {&tall, &wide}) {
+        EXPECT_THROW((void)inv_buffer_size(ctx, *A), batchlas::invalid_argument);
+        EXPECT_THROW((void)inv(ctx, *A), batchlas::invalid_argument);
+        EXPECT_THROW((void)inv(ctx, *A, *A, ws.to_span()), batchlas::invalid_argument);
+    }
+}
+
 // Sizes only, on null views: n * batch passes 2^31 pivots. Every term is linear in the batch, so an
 // overflow shows against a multiple of the size at a small one. `fixed` covers the padding that does not
 // grow with the batch (93 KB on Metal, counted 64 times); an overflow is short by gigabytes.
