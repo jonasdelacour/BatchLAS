@@ -76,6 +76,17 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - `ortho_buffer_size`, `lanczos_buffer_size`, `ritz_values_buffer_size`, `inv_buffer_size` and the
   routines themselves no longer overflow 32-bit element counts at large batch sizes (1024 x 256 `ortho`
   against an external basis at batch 32768, `lanczos` with n = 2048 at batch 512).
+- `inv` and `inv_buffer_size` throw `invalid_argument` for a matrix that is not square. A tall one was
+  read and written out of bounds.
+- The option overloads of `ormqr` throw `invalid_argument` when `C` does not have the order of `Q` on the
+  side it is applied to, and those of `orgqr` when `A` has fewer rows than columns. The host LAPACK
+  refused such a call without an error and left the input as the result.
+- `cond` in the spectral norm returns 0 for an empty matrix, as the other norms do. It could crash.
+- Python: `getrs` and `getri` check that the pivots are row indices, `orgqr` and `ormqr` check the shape of
+  `tau`, and a sparse matrix with an inconsistent `indptr` or a column index out of range is refused.
+  These calls could corrupt memory or crash the interpreter; they raise `ValueError` now.
+- Python: when an operation fails after it started work on the device, the call waits for that work
+  before it raises. Its buffers were freed under the running kernels before, which could crash later.
 - `trmm` in single precision on CUDA no longer calls cuBLAS for a left-side matrix of order 64 or more
   with 2097152 to 4194303 columns, where cuBLAS fails with an error. It takes a native kernel instead.
 
