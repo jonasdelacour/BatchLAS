@@ -44,9 +44,9 @@ class Row:
     def __init__(self, rec):
         self.op, self.dtype, self.shape = rec["op"], rec["dtype"], rec["shape"]
         self.arm, self.best = rec["best_arm"], float(rec["best_ms"])
-        self.behind = float(rec["race"])
+        self.behind = float(rec.get("race") or rec["rules"])  # the default: a CPU queue does not race
         self.ms = self.best * self.behind
-        self.lost_ms = float(rec["race_lost_calls"]) * self.best
+        self.lost_ms = float(rec.get("race_lost_calls") or 0) * self.best
         self.dims = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", self.shape)}
         # What precedes the sizes (side, transpose, job) selects a different problem.
         self.kind = self.shape.split("=")[0].rpartition(" ")[0]
@@ -136,10 +136,12 @@ def report(new, device, old=None, top=20):
             picked.append((r.op, r.dtype, r.shape, f"`{r.arm}`", f"{r.rate:.0f}", f"{o.rate:.0f} at {o.shape}",
                            f"{factor:.1f}x"))
     out.append(table(["op", "dtype", "shape", "fastest", "Gflop/s", "smaller problem", "headroom"], picked[:top]))
+    costly = [r for r in sorted(rows, key=lambda r: -r.lost_ms) if r.lost_ms > 0][: top // 2]
+    if not costly:
+        return "\n".join(out)
     out.append("## Time lost while racing\n")
-    costly = sorted(rows, key=lambda r: -r.lost_ms)[: top // 2]
     out.append(table(["op", "dtype", "shape", "lost"],
-                     [(r.op, r.dtype, r.shape, f"{r.lost_ms / 1e3:.2f} s") for r in costly if r.lost_ms > 0]))
+                     [(r.op, r.dtype, r.shape, f"{r.lost_ms / 1e3:.2f} s") for r in costly]))
     return "\n".join(out)
 
 
@@ -158,6 +160,9 @@ def self_test():
     text = report(new, "d", old)
     assert "1 shapes are over 1.15x" in text and "| potrf | float | n=200 r=3 batch=200 | 26.000 ms | 31.200 ms | 1.20x |" in text
     assert "0 shapes are over 1.15x" in report(new, "d", new)
+    # A CPU run has no race columns.
+    cpu = Row(dict(op="potrf", dtype="float", shape="n=9 r=1 batch=200", best_arm="a", best_ms="2", rules="1.5"))
+    assert cpu.ms == 3 and "racing" not in report({cpu.key: cpu}, "c")
     print("perf_watch self-test: ok")
 
 

@@ -70,6 +70,7 @@ set(BENCHMARK_TARGETS
     sytrs_benchmark
     band_benchmark
     select_pilot_benchmark
+    select_pilot_cpu_benchmark
     gtsv_benchmark
 )
 

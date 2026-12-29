@@ -1,4 +1,4 @@
-# Times every op on the self-hosted CUDA workstation once a week and reports what got slower and
+# Times every op on the self-hosted CUDA workstation, GPU and CPU, once a week and reports what got slower and
 # where a kernel is weak. It judges nothing: a slow result does not fail the run.
 # docs/ci.md, "The performance check".
 name: Performance
@@ -28,13 +28,14 @@ on:
       - .github/workflows/perf.yml
       - .github/ci/perf_check.sh
       - scripts/perf_watch.py
+      - benchmarks/select_pilot_cpu_benchmark.cc
 
 permissions:
   contents: read
 
 jobs:
   perf:
-    name: Time every op (self-hosted, sm_89)
+    name: Time every op on GPU and CPU (self-hosted, sm_89)
     runs-on: [self-hosted, linux, x64, cuda]
     # As for gpu-gate in ci.yml: the protection against forks is the runner's hook, not this line.
     if: >-
