@@ -245,6 +245,35 @@ TEST_F(RaceTest, OneSlowRunDoesNotDropTheFastestArm) {
     EXPECT_EQ(settle(key, busy), "blocked");
 }
 
+// A first launch may compile its kernel: the race waits until calls of the leader have paid for it.
+TEST_F(RaceTest, ACostlyFirstLaunchIsPaidForBeforeTheNextArm) {
+    const auto key = syev_key(100, 64);
+    const std::map<std::string, double> cost{{"blocked", 20.0}, {"cta_fused", 60.0}, {"vendor", 5.0}};
+    std::set<std::string> launched;
+    double lost = 0.0, useful = 0.0;  // ms; a loss is what a call takes beyond the fastest arm so far
+    std::vector<std::string> order;
+    for (int i = 0; i < 400 && race::winner(*race::rules_of("syev"), "gpu", "float", key).empty(); ++i) {
+        auto t = race::enter(*race::rules_of("syev"), "gpu", "float", key,
+                             [&](const std::string& s) { return cost.count(s) > 0; });
+        const bool first = launched.insert(t.spelling).second;
+        double best = 1e9;
+        for (const std::string& s : launched) best = std::min(best, cost.at(s));
+        if (first && launched.size() > 1) {
+            EXPECT_LE(lost, useful + 1e3 * race::kFreeLoss + 1.0) << t.spelling << " came too early, at call " << i;
+            order.push_back(t.spelling);
+        }
+        const double ms = cost.at(t.spelling) + (first ? 400.0 : 0.0);
+        useful += best;
+        lost += ms - best;
+        if (!t.timed()) continue;  // the leader, whose time is known
+        t.start();
+        work(ms);
+        t.stop();
+    }
+    EXPECT_EQ(order, (std::vector<std::string>{"cta_fused", "vendor"}));
+    EXPECT_EQ(race::winner(*race::rules_of("syev"), "gpu", "float", key), "vendor") << "it still finds the fastest";
+}
+
 TEST_F(RaceTest, OnlyRunnableArmsAndAtMostFourRace) {
     std::set<std::string> seen;
     const std::map<std::string, double> cost{{"blocked", .1}, {"cta_fused", .1}, {"vendor", .1},

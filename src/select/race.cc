@@ -37,6 +37,8 @@ struct Entry {
     std::vector<double> pos;  // weighted log2 of the log keys
     std::vector<Arm> arms;
     std::string winner;  // empty until settled
+    double spent_s = 0.0;  // on this key's calls so far, first launches included
+    double calls = 0.0;
 };
 using EntryPtr = std::shared_ptr<Entry>;
 
@@ -144,6 +146,9 @@ void save(const Entry& e) {
     out << (e.key + "\t" + e.winner + "\n") << std::flush;
     if (!out) ::batchlas::detail::warn_once("race_cache", "cannot write the race cache " + path.string());
 }
+
+// An arm has had enough timed runs once `runs` exceeds this.
+int wanted_runs(double best) { return best > 0.0 && best < kShort ? kShortRuns : kTimedRuns; }
 
 void settle(State& s, const EntryPtr& e) {
     double best = 0.0;
@@ -283,18 +288,28 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
         return t;
     }
     // Next: the least-run arm in rule order. A call that is not timed takes the leader so far.
-    const bool timed = s.depth == 0 || s.owner == std::this_thread::get_id();
-    const Arm* pick = nullptr;
+    bool timed = s.depth == 0 || s.owner == std::this_thread::get_id();
+    const Arm *pick = nullptr, *lead = nullptr;
     for (Arm& a : e->arms) {
         a.dropped = a.dropped || !runnable(a.spelling);  // can_run may read more than the key, as a stride
         if (a.dropped) continue;
-        const bool better = pick && (timed ? a.runs < pick->runs
-                                           : a.runs > 1 && (pick->runs <= 1 || a.best_s < pick->best_s));
-        if (!pick || better) pick = &a;
+        if (!pick || a.runs < pick->runs) pick = &a;
+        if (!lead || (a.runs > 1 && (lead->runs <= 1 || a.best_s < lead->best_s))) lead = &a;
     }
     if (!pick) {  // calls of one key can differ in what runs: with no arm left for all of them, close the race
         settle(s, e);
         return t;
+    }
+    // Every call but the leader's is a loss, and a first launch that compiles its kernel can lose seconds. Past
+    // kFreeLoss the race may lose no more than the leader's own time, so it waits until enough calls have come.
+    const double best = lead->runs > 1 ? lead->best_s : 0.0;
+    if (e->spent_s > 2.0 * e->calls * best + kFreeLoss) {
+        pick = lead;
+        timed = timed && lead->runs <= wanted_runs(best);
+    }
+    if (!timed) {
+        pick = lead;
+        if (best > 0.0) ++e->calls, e->spent_s += best;
     }
     t.tag = "race";
     ++s.raced;
@@ -369,13 +384,15 @@ void Ticket::stop() {
     const bool spoiled = t_spoiled[depth_ - 1] != 0;
     const auto e = std::static_pointer_cast<Entry>(entry_);
     if (!e->winner.empty()) return;
+    ++e->calls;
+    e->spent_s += seconds;
     Arm& a = e->arms[arm_];
     if (a.runs > 0 && spoiled) return;
     if (a.runs++ > 0) a.best_s = a.runs == 2 ? seconds : std::min(a.best_s, seconds);
     double best = 0.0;
     for (const Arm& o : e->arms)
         if (o.runs > 1 && (best == 0.0 || o.best_s < best)) best = o.best_s;
-    const int runs = best > 0.0 && best < kShort ? kShortRuns : kTimedRuns;
+    const int runs = wanted_runs(best);
     bool done = true;
     for (Arm& o : e->arms) {
         if (o.runs > 1 && o.best_s > (o.runs > 2 ? kGrossLoser : kHopeless) * best) o.dropped = true;
