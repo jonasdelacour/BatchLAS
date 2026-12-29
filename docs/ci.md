@@ -167,8 +167,12 @@ holder that recorded itself.
 
 `.github/workflows/perf.yml` runs `.github/ci/perf_check.sh` on the workstation every Saturday (06:43
 UTC), or by hand from the Actions tab on any branch, with a choice of ops. It holds the build lock,
-times every kernel of every op on random shapes with `select_pilot_benchmark`, and puts a report on the
-run page (`scripts/perf_watch.py`):
+times every kernel of every op on random shapes with `select_pilot_benchmark`, first on the RTX 4090 and
+then on the CPU (`select_pilot_cpu_benchmark`, operands up to 64 MiB instead of 512), and puts a report on the run
+page (`scripts/perf_watch.py`).
+The same script times Metal and the CPU on a Mac (`acpp-metal`, macOS has no runner). Jonas's Mac Studio runs it from
+launchd on Saturdays and keeps its reports in `~/.cache/batchlas-ci/perf`. No machine covers Blackwell, AMD
+or Intel GPUs. The report lists:
 
 - shapes over 1.15x the time of the previous weekly run, and the average per op;
 - shapes where the default choice trails the fastest kernel, and what racing cost;

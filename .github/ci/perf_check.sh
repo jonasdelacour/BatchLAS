@@ -33,7 +33,7 @@ else perl -MFcntl=:flock -e 'open(my $f, "<&=", 9) or exit 2; exit(flock($f, LOC
 export BATCHLAS_BUILD_LOCK_HELD=1
 
 if [ "$os" = Darwin ]; then
-    configure=(--preset acpp-metal -DBATCHLAS_BUILD_BENCHMARKS=ON)
+    configure=(--preset acpp-metal -DCMAKE_BUILD_TYPE=Release -DBATCHLAS_BUILD_BENCHMARKS=ON)
     want='Native SYCL GPU backend (Metal): TRUE'
 else
     configure=(--preset benchmarks -DCMAKE_CXX_COMPILER="${BATCHLAS_GATE_CXX:-/opt/dpcpp-cuda/bin/clang++}"
@@ -90,6 +90,12 @@ for d in $devices; do
     python3 scripts/perf_watch.py "$out/$d"-seed*.csv ${against[@]+"${against[@]}"} >> "$out/report.md"
     [ "${#against[@]}" = 0 ] || printf '\nPrevious run: %s\n\n' "$(basename "$previous")" >> "$out/report.md"
 done
+
+cat >> "$out/report.md" <<'END'
+
+Not covered, for want of a machine: NVIDIA Blackwell, AMD and Intel GPUs. Not timed: double precision,
+`gtsv` and the band solves.
+END
 
 if [ "${BATCHLAS_PERF_KEEP:-0}" = 1 ] && ls "$out"/*-seed*.csv > /dev/null 2>&1; then
     name=$(date -u +%Y%m%dT%H%M)-$(git rev-parse --short=8 HEAD)
