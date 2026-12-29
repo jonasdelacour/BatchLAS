@@ -70,6 +70,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- `bdsqr`, `sytrd_blocked` and `sytrd_sy2sb` honour the increment of their vector arguments. They read
+  and wrote the entries as if they were adjacent, so a call with `inc > 1` got wrong numbers without an
+  error, or `bdsqr` reported that it did not converge.
 - `gemm` on a CUDA device threw "Number of work-groups exceed limit" for very long matrices (from about half
   a million rows or a million columns, depending on the kernel). It now picks a kernel that can run them.
 - `potrs`, `potri` and `sysv` throw `invalid_argument` for a heterogeneous batch. They threw

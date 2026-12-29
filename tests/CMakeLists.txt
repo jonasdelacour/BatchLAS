@@ -190,6 +190,7 @@ set(TEST_TARGETS
     util_device_queue_tests
     util_span_tests
     util_vector_tests
+    vector_increment_tests
     vendor_ptr_array_tests
     verify_tests
 )
@@ -382,7 +383,7 @@ set(BATCHLAS_TEST_LABELS_tridiag
     device_lapack_steqr_tests
     device_lapack_sytrd_tests
     device_lapack_sy2sb_tests
-    sytrd_cta_tests sytrd_blocked_tests)
+    sytrd_cta_tests sytrd_blocked_tests vector_increment_tests)
 set(BATCHLAS_TEST_LABELS_eig
     syev_tests syevx_tests syevx_range_tests syev_cta_tests syev_jacobi_cta_tests
     syev_cta_fused_tests syev_blocked_tests syev_two_stage_tests device_lapack_syev_tests device_lapack_syevd_tests
