@@ -89,6 +89,11 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   before it raises. Its buffers were freed under the running kernels before, which could crash later.
 - `trmm` in single precision on CUDA no longer calls cuBLAS for a left-side matrix of order 64 or more
   with 2097152 to 4194303 columns, where cuBLAS fails with an error. It takes a native kernel instead.
+- Calls that take a `Matrix` or `MatrixView`, such as `potrf(ctx, A, PotrfOptions{})`, compile with
+  clang 19, which AdaptiveCpp 25.10 can be built on. They stopped at an ambiguous specialization of
+  `container_elem`.
+- `make install CMAKE_ARGS=-DBATCHLAS_BUILD_PYTHON=ON` builds the Python module before installing it. It
+  stopped at the install step because the `release` presets built only the library.
 
 ## [2.0.1] - 2026-12-26 {#changelog-2-0-1}
 
