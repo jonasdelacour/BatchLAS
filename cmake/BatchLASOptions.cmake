@@ -142,6 +142,11 @@ else()
     set(CMAKE_LINK_DEPENDS_NO_SHARED OFF)
 endif()
 
+# CMake 3.27+ makes a link depend on every file the linker read. A DPC++ link reads temporary
+# objects that are deleted afterwards, so make saw each library as out of date at every build and,
+# with the option above OFF, relinked all executables (8 min in the gate).
+set(CMAKE_LINK_DEPENDS_USE_LINKER OFF)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

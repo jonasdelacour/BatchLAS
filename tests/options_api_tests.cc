@@ -594,6 +594,15 @@ TEST(OptionsShapeChecks, OrdinarySpellingRejectsShortOutputs) {
 
     EXPECT_THROW((void)syev(q, A, short_out, SyevOptions{}), batchlas::invalid_argument);
     EXPECT_THROW((void)ormqr(q, A, C, short_out, OrmqrOptions{}), batchlas::invalid_argument);
+    // Q has order n: C may not have fewer rows (Left) or columns (Right), and orgqr cannot form
+    // more columns of Q than Q has.
+    MatrixView<float, MatrixFormat::Dense> flat(wide.data_ptr(), n - 3, n, n, n * n, batch);
+    EXPECT_THROW((void)ormqr(q, A, flat, full.to_span(), OrmqrOptions{}), batchlas::invalid_argument);
+    EXPECT_THROW((void)ormqr(q, A, oblong, full.to_span(), {.side = Side::Right}), batchlas::invalid_argument);
+    EXPECT_NO_THROW((void)ormqr(q, A, oblong, full.to_span(), OrmqrOptions{}));
+    EXPECT_NO_THROW((void)ormqr(q, A, flat, full.to_span(), {.side = Side::Right}));
+    q.wait();
+    EXPECT_THROW((void)orgqr(q, flat, full.to_span()), batchlas::invalid_argument);
     EXPECT_THROW((void)gesvd(q, A, short_out, U, Vh, GesvdOptions{}), batchlas::invalid_argument);
     EXPECT_THROW((void)getrs(q, oblong, C, pivots.to_span(), GetrsOptions{}, ws),
                  batchlas::invalid_argument);
@@ -606,6 +615,14 @@ TEST(OptionsShapeChecks, OrdinarySpellingRejectsShortOutputs) {
                  batchlas::invalid_argument);
     EXPECT_THROW((void)explicit_backend([&](auto B) { return syev<B.value>(q, A, short_out, SyevOptions{}, ws); }),
                  batchlas::invalid_argument);
+    EXPECT_THROW((void)explicit_backend([&](auto B) { return orgqr<B.value>(q, flat, full.to_span()); }),
+                 batchlas::invalid_argument);
+    EXPECT_THROW(
+        (void)explicit_backend([&](auto B) { return ormqr<B.value>(q, A, flat, full.to_span(), OrmqrOptions{}); }),
+        batchlas::invalid_argument);
+    EXPECT_THROW(
+        (void)explicit_backend([&](auto B) { return ormqr<B.value>(q, A, flat, full.to_span(), OrmqrOptions{}, ws); }),
+        batchlas::invalid_argument);
     EXPECT_THROW((void)explicit_backend([&](auto B) { return ormqr<B.value>(q, A, C, short_out, OrmqrOptions{}); }),
                  batchlas::invalid_argument);
     EXPECT_THROW(

@@ -237,17 +237,11 @@
     },
     {
       "name": "release",
-      "configurePreset": "release",
-      "targets": [
-        "batchlas"
-      ]
+      "configurePreset": "release"
     },
     {
       "name": "release-metal",
-      "configurePreset": "release-metal",
-      "targets": [
-        "batchlas"
-      ]
+      "configurePreset": "release-metal"
     }
   ],
   "testPresets": [

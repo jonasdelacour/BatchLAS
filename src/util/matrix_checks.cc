@@ -25,6 +25,7 @@
 #include <src/select/select.hh>
 #include <src/sycl/device_scalar.hh>
 #include <src/util/batch_mask.hh>
+#include <src/util/lange_norm.hh>
 
 namespace batchlas {
 namespace {
@@ -77,7 +78,7 @@ template <typename P> MV<P> window(const MV<P>& A, int rows, int cols) {
 
 template <typename P> void frobenius(Queue& ctx, const MV<P>& A, double* out) {
     if (std::size_t(A.rows()) * A.cols() == 0) { std::fill(out, out + A.batch_size(), 0.0); return; }
-    (void)norm(ctx, A, NormType::Frobenius, Span<double>(out, std::size_t(A.batch_size())));
+    (void)detail::lange_norm(ctx, A, NormType::Frobenius, Span<double>(out, std::size_t(A.batch_size())));
 }
 
 // R := R - a T, both masked to `mask` when given; then ||R||_F and ||T||_F per item into num, den.

@@ -132,7 +132,8 @@ constexpr std::array herk{
 
 constexpr std::array orgqr{
     Rule{"complex n>256 m>1024", "vendor"},
-    Rule{"", "blocked vendor"},
+    Rule{"batch<=4", "blocked vendor"},
+    Rule{"", "blocked"},
 };
 
 constexpr std::array ormqr{
@@ -194,7 +195,8 @@ constexpr std::array sygst{
 };
 
 constexpr std::array sygvd{
-    Rule{"", "compose vendor"},
+    Rule{"batch<=4", "compose vendor"},
+    Rule{"", "compose"},
 };
 
 constexpr std::array symm{
@@ -234,7 +236,8 @@ constexpr std::array sytrf{
     Rule{"n<=64 batch<=1024", "wg blocked"},
     Rule{"bytes<=4 batch>32", "cta blocked wg"},
     Rule{"n<=64", "wg cta blocked"},
-    Rule{"", "blocked wg cta vendor"},
+    Rule{"batch<=4", "blocked wg cta vendor"},
+    Rule{"", "blocked wg cta"},
 };
 
 constexpr std::array sytrs{

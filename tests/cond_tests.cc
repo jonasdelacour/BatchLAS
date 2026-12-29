@@ -117,6 +117,17 @@ TYPED_TEST(CondTest, IdentityMatrix) {
     }
 }
 
+TYPED_TEST(CondTest, EmptyMatrixIsZeroInEveryNorm) {
+    using T = typename TestFixture::ScalarType;
+    constexpr Backend B = TestFixture::BackendType;
+    Matrix<T, MatrixFormat::Dense> mat(0, 0, 3);
+    for (auto nt : {NormType::Spectral, NormType::Frobenius, NormType::One, NormType::Inf, NormType::Max}) {
+        const auto conds = cond<B>(*this->ctx, mat, nt);
+        ASSERT_EQ(conds.size(), 3u);
+        for (const auto value : conds) EXPECT_EQ(value, T(0)) << int(nt);
+    }
+}
+
 TYPED_TEST(CondTest, DiagonalMatrix) {
     using T = typename TestFixture::ScalarType;
     using real_t = typename base_type<T>::type;

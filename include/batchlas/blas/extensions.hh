@@ -2753,7 +2753,7 @@ BATCHLAS_API size_t ritz_values_buffer_size(Queue& ctx,
 ///                       \f$i > 0\f$ if \f$U_{ii}\f$ is exactly zero, so the item has no inverse (its
 ///                       `Ainv` is not meaningful). Empty span = not requested
 /// @return event to track operation completion
-/// @throws batchlas::invalid_argument if @p info is not empty and shorter than the batch
+/// @throws batchlas::invalid_argument if `A` is not square, or @p info is not empty and shorter than the batch
 template <Backend B, typename Scalar>
 BATCHLAS_API Event inv(Queue& ctx,
                  const MatrixView<Scalar, MatrixFormat::Dense>& A,
@@ -2777,6 +2777,7 @@ BATCHLAS_API Event inv(Queue& ctx,
 /// @param[in] ctx queue the call will run on
 /// @param[in] A   matrices the call will invert (shape only)
 /// @return the workspace size in bytes
+/// @throws batchlas::invalid_argument if `A` is not square
 /// @ingroup api_extra_lowlevel
 template <Backend B, typename Scalar>
 BATCHLAS_API size_t inv_buffer_size(Queue& ctx,
@@ -2787,6 +2788,7 @@ BATCHLAS_API size_t inv_buffer_size(Queue& ctx,
 /// @param[in] ctx queue the work is enqueued on
 /// @param[in] A   matrices to invert, \f$n \times n\f$ per item; read only
 /// @return a new batch holding \f$A^{-1}\f$, \f$n \times n\f$ per item
+/// @throws batchlas::invalid_argument if `A` is not square
 template <Backend B, typename Scalar>
 BATCHLAS_API Matrix<Scalar, MatrixFormat::Dense> inv(Queue& ctx,
                  const MatrixView<Scalar, MatrixFormat::Dense>& A);

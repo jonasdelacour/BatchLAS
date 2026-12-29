@@ -59,6 +59,9 @@ against BatchLAS").
   (about 150 executables, 2.5 min, relinked on every library change before) and links with
   `-Wl,-z,now`, so a stale executable missing a removed symbol fails at load. `scripts/gate.sh` turns
   it off.
+- **No relinks of an unchanged tree.** `CMAKE_LINK_DEPENDS_USE_LINKER` is off: from CMake 3.27, make
+  otherwise relinks after every DPC++ link, because the linker's dependency file names deleted
+  temporaries (185 binaries and 8 min per gate, 2026-12-28).
 - **Private TMPDIR.** A killed or failed DPC++ link leaves `<tu>-sm_89-<hash>.*` in `$TMPDIR`; on the
   box's tmpfs `/tmp` that reached 38-43 GiB of RAM. `BATCHLAS_PRIVATE_TMPDIR=ON` runs every compile
   and link through `<build>/batchlas-tmpdir`, a fresh directory under `<build>/.tmp` removed on exit.

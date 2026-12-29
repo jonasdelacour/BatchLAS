@@ -66,6 +66,10 @@ Event cond_spectral_impl(Queue& ctx,
                     ctx->parallel_for<CondSpectralKernel<B, Scalar>>(sycl::range<1>(static_cast<size_t>(batch_size)), [=](sycl::id<1> idx) {
                         const size_t b = idx[0];
                         if (masked && !mk[b]) return;
+                        if (n == 0) {
+                            conds[b] = Scalar(0);  // what the other norms give an empty matrix
+                            return;
+                        }
                         const Real* ev = eig_span.data() + b * n;
                         Real max_v = sycl::fabs(ev[0]);
                         Real min_v = max_v;
