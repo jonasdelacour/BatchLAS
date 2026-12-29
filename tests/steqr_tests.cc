@@ -1674,3 +1674,25 @@ TYPED_TEST(SteqrTest, SteqrWgSortScratchIgnoresEigenvaluePadding) {
     const auto ref = lapacke_spectra(dense_A, norm2);
     expect_values(evals, ref, norm2, n, std::nullopt, dense_A.all_items());
 }
+
+// NoEigenVectors with a 1 x 1 eigenvector stand-in, as the Python binding passes: the sort scratch
+// follows n, not the stand-in. n = 16 takes steqr_cta on a GPU.
+TYPED_TEST(SteqrTest, SortScratchIgnoresAnEigenvectorStandIn) {
+    using Real = typename base_type<typename TestFixture::ScalarType>::type;
+    constexpr Backend B = TestFixture::BackendType;
+    const int n = 16, batch = 4;
+    Vector<Real> diag = Vector<Real>::random(n, batch);
+    Vector<Real> sub = Vector<Real>::random(n - 1, batch);
+    Vector<Real> evals(n, batch);
+    Matrix<Real> stand_in(1, 1, batch);
+    auto dense_A = Matrix<Real>::Zeros(n, n, batch);
+    dense_A.fill_tridiag(*this->ctx, sub, diag, sub).wait();
+    SteqrParams<Real> params = {};
+    params.sort = true;
+    UnifiedVector<std::byte> ws(steqr_buffer_size<Real>(*this->ctx, diag, sub, evals, JobType::NoEigenVectors, params));
+    (void)steqr<B, Real>(*this->ctx, diag, sub, evals, ws.to_span(), JobType::NoEigenVectors, params, stand_in.view());
+    this->ctx->wait();
+    double norm2 = 0;
+    const auto ref = lapacke_spectra(dense_A, norm2);
+    expect_values(VectorView<Real>(evals), ref, norm2, n, std::nullopt, dense_A.all_items());
+}

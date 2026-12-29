@@ -45,30 +45,10 @@ _DENSE_VECTOR_TYPE = _ext._DenseVector
 _SPARSE_MATRIX_TYPE = _ext._SparseMatrix
 
 
-def _available_backend_set() -> set[str]:
-    return {str(name).lower() for name in _ext.available_backends()}
-
-
 def _normalize_backend(backend: str | None, device: str | None = None) -> str:
-    if backend is not None and str(backend).lower() != "auto":
-        return str(backend)
-    available = _available_backend_set()
-    preferred: list[str]
-    normalized_device = None if device is None else str(device).lower()
-    if normalized_device == "cpu":
-        preferred = ["netlib"]
-    elif normalized_device == "gpu":
-        preferred = ["cuda", "rocm"]
-    elif normalized_device == "accelerator":
-        preferred = ["cuda", "rocm"]
-    else:
-        # No netlib here: the default device may be a GPU (Metal), and "auto" lets
-        # the Queue resolve the backend from the device it actually got.
-        preferred = ["cuda", "rocm"]
-    for candidate in preferred:
-        if candidate in available:
-            return candidate
-    return "auto"
+    # "auto" goes to the Queue, which picks the backend of the device it got. Naming a compiled
+    # backend here would send a machine without that GPU to its vendor library.
+    return "auto" if backend is None else str(backend)
 
 
 def _normalize_device(device: str | None) -> str | None:

@@ -1,0 +1,72 @@
+# Conda package: the library, its headers and CMake package, and the Python module, built with
+# conda-forge's AdaptiveCpp. One build serves the CPU and every NVIDIA GPU: kernels are compiled
+# for the device at first launch. Needs no GPU to build.
+#
+#   rattler-build build --recipe packaging/conda -c conda-forge
+schema_version: 1
+
+context:
+  version: "2.0.1"
+
+package:
+  name: batchlas
+  version: ${{ version }}
+
+source:
+  path: ../..
+  use_gitignore: true
+
+build:
+  number: 0
+  script: build.sh
+
+requirements:
+  host:
+    - sysroot_linux-64 2.28.*  # the oldest glibc conda-forge's CUDA 13 packages accept
+    - adaptivecpp 25.10.* cuda130_llvm19*
+    - cuda-version 13.0.*
+    - cuda-nvcc-impl
+    - cuda-cudart-dev
+    - cuda-driver-dev
+    - libcublas-dev
+    - libcusolver-dev
+    - libcusparse-dev
+    - libcblas
+    - liblapacke
+    - openblas
+    - cmake >=3.21
+    - ninja
+    - python 3.12.*
+    - pybind11
+    - numpy
+  run:
+    - adaptivecpp 25.10.* cuda130_llvm19*
+    - libcublas
+    - libcusolver
+    - libcusparse
+    - python
+    - numpy
+
+tests:
+  - script:
+      - python test_install.py ${{ version }}
+    files:
+      recipe:
+        - test_install.py
+  - script:
+      - cmake -S examples/consumer -B build -DCMAKE_CXX_COMPILER="$CONDA_PREFIX/bin/acpp"
+      - cmake --build build
+      - ./build/hello_batched_gemm
+    requirements:
+      run:
+        - cmake
+        - make
+    files:
+      source:
+        - examples/consumer/
+
+about:
+  homepage: https://github.com/jonasdelacour/BatchLAS
+  license: MIT
+  license_file: LICENSE
+  summary: Batched dense and sparse linear algebra in SYCL, for the CPU and NVIDIA GPUs
