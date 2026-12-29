@@ -191,7 +191,7 @@ Event copy_tau_panel_to_out(Queue& q,
                             int i0,
                             int pk,
                             const std::uint8_t* mask) {
-    const int stride_tau_out = tau_out.stride();
+    const int stride_tau_out = tau_out.stride(), inc_tau_out = tau_out.inc();
     Scalar* tau_out_ptr = tau_out.data_ptr();
     const int batch = tau_out.batch_size();
 
@@ -202,7 +202,7 @@ Event copy_tau_panel_to_out(Queue& q,
                 const int b = static_cast<int>(idx[0]);
                 const int j = static_cast<int>(idx[1]);
                 if (mask != nullptr && mask[b] == 0) return;  // I3
-                tau_out_ptr[b * stride_tau_out + (i0 + j)] = tau_panel[b * tau_panel_ld + j];
+                tau_out_ptr[b * stride_tau_out + (i0 + j) * inc_tau_out] = tau_panel[b * tau_panel_ld + j];
             });
     });
 
