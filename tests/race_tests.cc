@@ -291,6 +291,22 @@ TEST_F(RaceTest, ACostlyFirstLaunchIsPaidForBeforeTheNextArm) {
     EXPECT_EQ(race::winner(*race::rules_of("syev"), "gpu", "float", key), "vendor") << "it still finds the fastest";
 }
 
+// Keys share compiled kernels, so a cheap first call says nothing of the next kernel: what new ones cost elsewhere does.
+TEST_F(RaceTest, AKernelNewToTheProcessIsPaidForInAdvance) {
+    const std::map<std::string, double> cost{{"blocked", 2.0}, {"vendor", 1.0}};
+    auto t = race::enter(*race::rules_of("syev"), "gpu", "float", syev_key(100, 64),
+                         [&](const std::string& s) { return cost.count(s) > 0; });
+    ASSERT_EQ(t.spelling, "blocked");
+    t.start();
+    work(500.0);  // compiles
+    t.stop();
+    const auto other = syev_key(1000, 64);
+    for (int i = 0; i < 50; ++i) ASSERT_EQ(call(other, cost), "blocked") << "100 ms cannot pay for 500, call " << i;
+    std::set<std::string> later;
+    for (int i = 0; i < 400; ++i) later.insert(call(other, cost));
+    EXPECT_EQ(later.count("vendor"), 1u) << "but enough calls can";
+}
+
 TEST_F(RaceTest, OnlyRunnableArmsAndAtMostFourRace) {
     std::set<std::string> seen;
     const std::map<std::string, double> cost{{"blocked", .1}, {"cta_fused", .1}, {"vendor", .1},

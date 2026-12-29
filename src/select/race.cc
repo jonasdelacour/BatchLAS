@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -30,6 +31,7 @@ struct Arm {
     int runs = 0;  // the first is untimed: it pays for the JIT and the module load
     double best_s = 0.0;
     bool dropped = false;
+    double first_s = 0.0;  // of the first run, if no key had run this kernel before
 };
 
 struct Entry {
@@ -51,6 +53,9 @@ struct State {
     std::map<std::string, std::vector<EntryPtr>> settled;  // by group, for the neighbours
     std::thread::id owner;                                 // one thread times at a time
     int depth = 0;                                         // its nested timed calls
+    // Kernels launched in this process, by group and spelling, and the seconds their first launch cost extra.
+    std::set<std::string> launched;
+    double new_kernels = 0.0, new_kernels_s = 0.0;
 };
 
 State& state() {
@@ -80,6 +85,12 @@ const std::string* field(const Key& key, std::string_view name) {
 double number(const std::string& s) { return std::strtod(s.c_str(), nullptr); }
 
 int scalar_bytes(std::string_view dtype) { return dtype == "float" ? 4 : dtype == "cdouble" ? 16 : 8; }
+
+// The compiled kernel behind an arm: an op's other keys run the same one.
+std::string kernel_id(const Entry& e, const Arm& a) {
+    const auto op = e.key.find('\t'), dtype = e.key.find('\t', op + 1);
+    return e.key.substr(0, e.key.find('\t', dtype + 1) + 1) + a.spelling;
+}
 
 EntryPtr make_entry(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key) {
     auto e = std::make_shared<Entry>();
@@ -302,8 +313,11 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
     }
     // Every call but the leader's is a loss, and a first launch that compiles its kernel can lose seconds. Past
     // kFreeLoss the race may lose no more than the leader's own time, so it waits until enough calls have come.
+    // A kernel new to the process counts beforehand, at what the new ones cost on average.
     const double best = lead->runs > 1 ? lead->best_s : 0.0;
-    if (e->spent_s > 2.0 * e->calls * best + kFreeLoss) {
+    const bool is_new = pick->runs == 0 && s.new_kernels > 0.0 && !s.launched.count(kernel_id(*e, *pick));
+    const double ahead = is_new ? s.new_kernels_s / s.new_kernels : 0.0;
+    if (e->spent_s + ahead > 2.0 * e->calls * best + kFreeLoss) {
         pick = lead;
         timed = timed && lead->runs <= wanted_runs(best);
     }
@@ -388,6 +402,13 @@ void Ticket::stop() {
     e->spent_s += seconds;
     Arm& a = e->arms[arm_];
     if (a.runs > 0 && spoiled) return;
+    if (a.runs == 0 && s.launched.insert(kernel_id(*e, a)).second && !spoiled) {  // spoiled: holds other launches
+        a.first_s = seconds;
+        ++s.new_kernels;
+        s.new_kernels_s += seconds;
+    } else if (a.runs == 1) {
+        s.new_kernels_s -= std::min(a.first_s, seconds);  // the run itself was no extra
+    }
     if (a.runs++ > 0) a.best_s = a.runs == 2 ? seconds : std::min(a.best_s, seconds);
     double best = 0.0;
     for (const Arm& o : e->arms)
@@ -444,6 +465,8 @@ void reset() {
     s.entries.clear();
     s.fast.clear();
     s.settled.clear();
+    s.launched.clear();
+    s.new_kernels = s.new_kernels_s = 0.0;
     s.loaded = false;
 }
 
