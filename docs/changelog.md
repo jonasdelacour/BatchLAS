@@ -99,6 +99,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   `container_elem`.
 - Python calls without `backend=` use the backend of the device they run on. A library built with CUDA
   called cuBLAS on a machine without an NVIDIA GPU, which failed with a `DeviceError`.
+- `steqr` and `steqr_cta` with `JobType::NoEigenVectors` accept a workspace of the size their `_buffer_size`
+  returns when the eigenvector argument is a 1 x 1 stand-in. They threw `workspace_error` on GPU queues for
+  n <= 32, also from Python with `compute_vectors=False`.
 - `make install CMAKE_ARGS=-DBATCHLAS_BUILD_PYTHON=ON` builds the Python module before installing it. It
   stopped at the install step because the `release` presets built only the library.
 
