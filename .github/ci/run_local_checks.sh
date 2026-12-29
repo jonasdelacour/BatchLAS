@@ -51,6 +51,8 @@ run python3 "$here/check_lfs_pointers.py" --self-test
 run python3 "$here/check_lfs_pointers.py"
 # The ctest failure gate's registered-test count, against a fixture (needs ctest, no build).
 run python3 "$here/compare_failures.py" --self-test
+# Which tests a CI run may skip, on a small generated project (needs cmake and a C++ compiler).
+[ "$(uname -s)" != Linux ] || run python3 "$_root/scripts/reachable_tests.py" --self-test
 # release.yml's notes extractor against its fixture (it otherwise runs only on a tag push).
 run python3 "$here/release_notes.py" --self-test
 # Plans and write-ups outside docs/ are what the documentation site replaced.

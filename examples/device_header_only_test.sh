@@ -66,9 +66,18 @@ trap cleanup EXIT
 
 cxx=("${compiler}" "-std=${std}" -O2 -I "${source_dir}/include" "${flags[@]}")
 say "compiler : ${cxx[*]}"
-# build SRC EXE: compile, then link, as a build system does. One compile-and-link call makes some
+# build_once SRC EXE: compile, then link, as a build system does. One compile-and-link call makes some
 # clang drivers (acpp on an apt LLVM 20) want clang-linker-wrapper, which a consumer may not have.
-build() { "${cxx[@]}" -c "$1" -o "$2.o" && "${cxx[@]}" "$2.o" -o "$2"; }
+build_once() { "${cxx[@]}" -c "$1" -o "$2.o" && "${cxx[@]}" "$2.o" -o "$2"; }
+# build SRC EXE LOG: build_once, and once more if a compiler process died of a signal. DPC++'s
+# device tools do so at random; a source error is never retried.
+build() {
+    build_once "$1" "$2" >"$3" 2>&1 && return 0
+    grep -qE 'command failed (due to signal|with exit code 254)|^llvm-foreach: ' "$3" || return 1
+    mv "$3" "$3.crash"
+    say "RETRY: the compiler crashed on $(basename "$1"): $(grep -m 1 -E 'command failed|^llvm-foreach: ' "$3.crash")"
+    build_once "$1" "$2" >"$3" 2>&1
+}
 
 # Phase 1: every public device header, header-only.
 all_tu="${work_dir}/all_device_headers.cc"
@@ -80,7 +89,7 @@ all_tu="${work_dir}/all_device_headers.cc"
 } >"${all_tu}"
 n_headers="$(grep -c '^#include' "${all_tu}")"
 [[ ${n_headers} -gt 20 ]] || fail "found only ${n_headers} device headers under ${source_dir}/include"
-build "${all_tu}" "${work_dir}/all_device_headers" >"${work_dir}/all.log" 2>&1 || {
+build "${all_tu}" "${work_dir}/all_device_headers" "${work_dir}/all.log" || {
     tail -n 40 "${work_dir}/all.log" >&2
     fail "the ${n_headers} public device headers do not compile and link header-only (log: ${work_dir}/all.log)"
 }
@@ -103,7 +112,7 @@ ran=0
 for src in "${source_dir}"/examples/device/*.cc; do
     name="$(basename "${src}" .cc)"
     exe="${work_dir}/${name}"
-    build "${src}" "${exe}" >"${work_dir}/${name}.build.log" 2>&1 || {
+    build "${src}" "${exe}" "${work_dir}/${name}.build.log" || {
         tail -n 40 "${work_dir}/${name}.build.log" >&2
         fail "${name} does not build header-only (log: ${work_dir}/${name}.build.log)"
     }

@@ -27,6 +27,10 @@ template <Backend B, typename Scalar>
 InvWorkspace<Scalar> inv_layout(Queue& ctx,
                                 BumpAllocator& pool,
                                 const MatrixView<Scalar, MatrixFormat::Dense>& A) {
+    // getrf and getri read rows x rows out of A whatever A.cols() says.
+    if (A.rows() != A.cols())
+        throw batchlas::invalid_argument("inv: A must be square, got " + std::to_string(A.rows()) + "x" +
+                                         std::to_string(A.cols()));
     auto data = pool.allocate<Scalar>(ctx, A.data().size());
     auto ptrs = pool.allocate<Scalar*>(ctx, A.batch_size());
     // A raw-pointer view starts unmasked: Acopy re-attaches A's mask for getrf and getri.

@@ -196,6 +196,8 @@ Findings and before/after tables: @ref design_build_performance.
   -> `-LE 'slow|heavy'` -> `-LE slow` -> full only before pushing or after touching shared code
   (`Queue`, `Matrix`/`MatrixView`, mempool, `sg_partition`, `include/batchlas/util`).
   `scripts/affected_tests.py` maps a diff to binaries (callers included; over-selects by design).
+  On a built tree, `scripts/gate.sh --reachable` skips what already passed with the same reachable
+  code, as CI does ([which tests run](../ci.md#which-tests-run)).
   The in-kernel API's tests have no `device` label: select them with `-R '^device_'`
   (`device_core_*`, `device_lapack_*` and the `device_example_*` programs of `examples/device/`).
 - **Case tiers.** A binary in `BATCHLAS_HEAVY_TESTS` is two entries: `X` (quick cases) and

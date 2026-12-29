@@ -1049,6 +1049,9 @@ if(BATCHLAS_TEST_TARGET_SET STREQUAL "all" AND BATCHLAS_BASH_PROGRAM)
                 --compiler "${CMAKE_CXX_COMPILER}"
                 --build-include "${PROJECT_BINARY_DIR}/include"
                 -- ${_header_only_flags})
+    # The files it reads: scripts/reachable_tests.py reruns it when their contents change.
+    set_property(TEST device_header_only_tests PROPERTY REQUIRED_FILES
+        "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/examples/device" "${PROJECT_BINARY_DIR}/include")
     set_tests_properties(device_header_only_tests PROPERTIES
         LABELS "packaging;slow" SKIP_RETURN_CODE 77 TIMEOUT 1800)
     batchlas_test_needs_gpu(device_header_only_tests)

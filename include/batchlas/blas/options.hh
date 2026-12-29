@@ -150,6 +150,20 @@ inline void require_same_batch(const char* fn, const char* an, const MA& A,
             std::to_string(B.batch_size()) + ")");
 }
 
+/// @brief Throws unless ormqr()'s `C` has the order of \f$Q\f$ on the side \f$Q\f$ is applied to.
+/// @param[in] A     geqrf()'s output, `A.rows()` being the order of \f$Q\f$
+/// @param[in] C     the matrix \f$Q\f$ is applied to
+/// @param[in] side  the side \f$Q\f$ is on
+/// @throws batchlas::invalid_argument if `C` has another number of rows (Left) or columns (Right)
+template <typename MA, typename MC>
+inline void require_order_of_q(const MA& A, const MC& C, Side side) {
+    const bool left = side == Side::Left;
+    const auto have = left ? C.rows() : C.cols();
+    if (A.rows() != have)
+        throw batchlas::invalid_argument(std::string("ormqr: C must have A.rows() (") + std::to_string(A.rows()) +
+            (left ? ") rows, got " : ") columns, got ") + std::to_string(have));
+}
+
 // `>=`, not `==`: a caller may slice one big pivot/tau arena across several calls.
 /// @brief Throws unless a span holds at least @p need elements.
 /// @param[in] fn    op name that opens the error message
@@ -1010,14 +1024,17 @@ inline Event geqrf(Queue& ctx, const MA& A, Span<Scalar> tau) {
 /// @brief orgqr with a compile-time backend; workspace leased from the arena.
 /// @tparam B  backend to run on
 /// @param[in]     ctx  queue the kernels are enqueued on; supplies the arena
-/// @param[in,out] A    \f$m \times n\f$ per item, \f$m \ge n\f$ (not checked), as left by geqrf();
+/// @param[in,out] A    \f$m \times n\f$ per item, \f$m \ge n\f$, as left by geqrf();
 ///                     overwritten with \f$Q\f$
 /// @param[in]     tau  geqrf()'s scalars, at least `min(m, n) * batch_size` entries
 /// @return        event of the last enqueued kernel
-/// @throws batchlas::invalid_argument if `tau` is too short
+/// @throws batchlas::invalid_argument if \f$m < n\f$ or `tau` is too short
 template <Backend B, detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event orgqr(Queue& ctx, const MA& A, Span<Scalar> tau) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
+    if (A.rows() < A.cols())
+        throw batchlas::invalid_argument("orgqr: A must have at least as many rows as columns, got " +
+            std::to_string(A.rows()) + "x" + std::to_string(A.cols()));
     detail::require_span_at_least("orgqr", "tau", tau.size(),
                                   static_cast<size_t>(std::min(A.rows(), A.cols())) * A.batch_size());
     auto lease = ctx.workspace(orgqr_buffer_size<B, Scalar>(ctx, V(A), tau));
@@ -1029,15 +1046,18 @@ inline Event orgqr(Queue& ctx, const MA& A, Span<Scalar> tau) {
 /// Overwrites `A` (holding geqrf()'s reflectors) with the first \f$n\f$ columns
 /// of \f$Q\f$. Workspace is leased from the arena.
 /// @param[in]     ctx  queue; supplies the backend and the arena
-/// @param[in,out] A    \f$m \times n\f$ per item, \f$m \ge n\f$ (not checked), as left by geqrf();
+/// @param[in,out] A    \f$m \times n\f$ per item, \f$m \ge n\f$, as left by geqrf();
 ///                     overwritten with \f$Q\f$
 /// @param[in]     tau  geqrf()'s scalars, at least `min(m, n) * batch_size` entries
 /// @return        event of the last enqueued kernel
-/// @throws batchlas::invalid_argument if `tau` is too short
+/// @throws batchlas::invalid_argument if \f$m < n\f$ or `tau` is too short
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, typename Scalar = detail::dense_scalar_t<MA>>
 inline Event orgqr(Queue& ctx, const MA& A, Span<Scalar> tau) {
     BATCHLAS_CHECK_ARGS(ctx, "orgqr", A, tau);
+    if (A.rows() < A.cols())
+        throw batchlas::invalid_argument("orgqr: A must have at least as many rows as columns, got " +
+            std::to_string(A.rows()) + "x" + std::to_string(A.cols()));
     detail::require_span_at_least("orgqr", "tau", tau.size(),
                                   static_cast<size_t>(std::min(A.rows(), A.cols())) * A.batch_size());
     return with_backend_for<Scalar>(ctx, "orgqr",
@@ -1160,6 +1180,7 @@ inline Event ormqr(Queue& ctx, const MA& A, const MC& C, Span<Scalar> tau,
                    const OrmqrOptions& opts, Span<std::byte> ws) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     detail::require_same_batch("ormqr", "A", A, "C", C);
+    detail::require_order_of_q(A, C, opts.side);
     detail::require_span_at_least("ormqr", "tau", tau.size(),
                                   static_cast<size_t>(std::min(A.rows(), A.cols())) * A.batch_size());
     return ormqr<B, Scalar>(ctx, V(A), V(C), opts.side, opts.trans, tau, ws, opts.block_size_hint);
@@ -1182,6 +1203,7 @@ inline Event ormqr(Queue& ctx, const MA& A, const MC& C, Span<Scalar> tau,
                    const OrmqrOptions& opts = {}) {
     using V = BATCHLAS_DENSE_VIEW(Scalar);
     detail::require_same_batch("ormqr", "A", A, "C", C);
+    detail::require_order_of_q(A, C, opts.side);
     detail::require_span_at_least("ormqr", "tau", tau.size(),
                                   static_cast<size_t>(std::min(A.rows(), A.cols())) * A.batch_size());
     // Size with the same hint the call uses, or the buffer is under-sized.
@@ -1208,6 +1230,7 @@ inline Event ormqr(Queue& ctx, const MA& A, const MC& C, Span<Scalar> tau,
                    const OrmqrOptions& opts, Span<std::byte> ws) {
     BATCHLAS_CHECK_ARGS(ctx, "ormqr", A, C, tau, ws);
     detail::require_same_batch("ormqr", "A", A, "C", C);
+    detail::require_order_of_q(A, C, opts.side);
     detail::require_span_at_least("ormqr", "tau", tau.size(),
                                   static_cast<size_t>(std::min(A.rows(), A.cols())) * A.batch_size());
     return with_backend_for<Scalar>(ctx, "ormqr",
@@ -1225,7 +1248,8 @@ inline Event ormqr(Queue& ctx, const MA& A, const MC& C, Span<Scalar> tau,
 /// @param[in]     tau   geqrf()'s scalars, at least `min(A.rows(), A.cols()) * batch_size`
 /// @param[in]     opts  side, trans, block_size_hint
 /// @return        event of the last enqueued kernel
-/// @throws batchlas::invalid_argument if `A` and `C` differ in batch size or `tau` is too short
+/// @throws batchlas::invalid_argument if `A` and `C` differ in batch size, `C` does not have the order of
+///         \f$Q\f$ on the side it is applied to, or `tau` is too short
 /// @throws std::invalid_argument if a pointer is not reachable from the queue's device
 template <detail::DenseMatrixLike MA, detail::DenseMatrixLike MC,
           typename Scalar = detail::dense_scalar_t<MA>>
@@ -1234,6 +1258,7 @@ inline Event ormqr(Queue& ctx, const MA& A, const MC& C, Span<Scalar> tau,
     BATCHLAS_CHECK_ARGS(ctx, "ormqr", A, C, tau);
     // tau is indexed at stride min(m, n): short = out of bounds (validate_ormqr_dims).
     detail::require_same_batch("ormqr", "A", A, "C", C);
+    detail::require_order_of_q(A, C, opts.side);
     detail::require_span_at_least("ormqr", "tau", tau.size(),
                                   static_cast<size_t>(std::min(A.rows(), A.cols())) * A.batch_size());
     return with_backend_for<Scalar>(ctx, "ormqr",
