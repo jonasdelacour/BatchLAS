@@ -262,6 +262,59 @@ TEST_F(RaceTest, OneSlowRunDoesNotDropTheFastestArm) {
     EXPECT_EQ(settle(key, busy), "blocked");
 }
 
+// A first launch may compile its kernel: the race waits until calls of the leader have paid for it.
+TEST_F(RaceTest, ACostlyFirstLaunchIsPaidForBeforeTheNextArm) {
+    const auto key = syev_key(100, 64);
+    const std::map<std::string, double> cost{{"blocked", 20.0}, {"cta_fused", 60.0}, {"vendor", 5.0}};
+    std::set<std::string> launched;
+    double lost = 0.0, useful = 0.0;  // ms; a loss is what a call takes beyond the fastest arm so far
+    std::vector<std::string> order;
+    for (int i = 0; i < 400 && race::winner(*race::rules_of("syev"), "gpu", "float", key).empty(); ++i) {
+        auto t = race::enter(*race::rules_of("syev"), "gpu", "float", key,
+                             [&](const std::string& s) { return cost.count(s) > 0; });
+        const bool first = launched.insert(t.spelling).second;
+        double best = 1e9;
+        for (const std::string& s : launched) best = std::min(best, cost.at(s));
+        if (first && launched.size() > 1) {
+            EXPECT_LE(lost, useful + 1e3 * race::kFreeLoss + 1.0) << t.spelling << " came too early, at call " << i;
+            order.push_back(t.spelling);
+        }
+        const double ms = cost.at(t.spelling) + (first ? 400.0 : 0.0);
+        useful += best;
+        lost += ms - best;
+        if (!t.timed()) continue;  // the leader, whose time is known
+        t.start();
+        work(ms);
+        t.stop();
+    }
+    EXPECT_EQ(order, (std::vector<std::string>{"cta_fused", "vendor"}));
+    EXPECT_EQ(race::winner(*race::rules_of("syev"), "gpu", "float", key), "vendor") << "it still finds the fastest";
+}
+
+// The small ops inside one syev are dozens of keys: each may have kernels to compile, but one budget pays.
+TEST_F(RaceTest, AllKeysPayForFirstLaunchesTogether) {
+    const auto& set = *race::rules_of("syev");
+    const auto two = [](const std::string& s) { return s == "blocked" || s == "vendor"; };
+    std::set<int> compiled;  // keys whose second kernel was launched
+    const auto parent = [&](int keys) {
+        auto t = race::enter(set, "gpu", "float", syev_key(2000, 64), two);
+        if (t.timed()) t.start();
+        for (int k = 0; k < keys; ++k) {
+            auto c = race::enter(set, "gpu", "float", syev_key(100, 1 << (k + 8)), two);
+            if (!c.timed()) continue;
+            c.start();
+            if (c.spelling == "vendor" && compiled.insert(k).second) work(300.0);
+            work(1.0);
+            c.stop();
+        }
+        if (t.timed()) t.stop();
+    };
+    for (int i = 0; i < 10; ++i) parent(6);
+    EXPECT_EQ(compiled.size(), 1u) << "60 ms of calls cannot pay for a second one";
+    for (int i = 0; i < 300 && compiled.size() < 2; ++i) parent(6);
+    EXPECT_EQ(compiled.size(), 2u) << "but enough calls can";
+}
+
 TEST_F(RaceTest, OnlyRunnableArmsAndAtMostFourRace) {
     std::set<std::string> seen;
     const std::map<std::string, double> cost{{"blocked", .1}, {"cta_fused", .1}, {"vendor", .1},

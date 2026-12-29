@@ -69,6 +69,7 @@ inline constexpr double kShort = 2e-4;
 inline constexpr double kGrossLoser = 1.5;  ///< an arm this far behind the leader after two timed runs leaves
 inline constexpr double kHopeless = 8.0;    ///< the same after one: an idle GPU alone costs a run 4x
 inline constexpr double kTie = 1.03;        ///< ties keep the arms' order
+inline constexpr double kFreeLoss = 0.2;    ///< seconds a race may lose before it waits for calls that pay for it
 inline constexpr double kReach = 3.0;       ///< weighted log2 distance to a settled neighbour
 
 /// One call's part in a race. While `timed`, the caller drains the queue, launches, drains it
