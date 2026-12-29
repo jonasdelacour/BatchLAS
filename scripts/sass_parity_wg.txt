@@ -13,7 +13,7 @@
 # src/ops/gesvd/bdsdc/bdsdc.cc bdsdc_extract_vectors: sycl::range<1>(kGroup), kGroup = 64
 64  ::BdsdcExtract<
 
-# src/util/norm.cc norm_launch: sycl::nd_range<1>(batch * WG, WG), WG = the last template argument
+# src/util/lange_norm.cc norm_launch: sycl::nd_range<1>(batch * WG, WG), WG = the last template argument
 \1  ^batchlas::NormKernel<[^,]+, [^,]+, [^,]+, (\d+)>$
 # src/util/transpose.cc transpose_impl: sycl::range<3>(1, TILE, TILE), TILE = 16
 256  ^batchlas::TransposeKernel<
