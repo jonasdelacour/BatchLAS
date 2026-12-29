@@ -1219,11 +1219,9 @@ size_t getrs_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A,
                          const MatrixView<Scalar, MatrixFormat::Dense>& B,
                          Transpose transA) {
-    static_cast<void>(ctx);
-    static_cast<void>(A);
     static_cast<void>(B);
     static_cast<void>(transA);
-    return BumpAllocator::allocation_size<int>(ctx, A.rows() * A.batch_size());
+    return workspace_bytes([&](BumpAllocator& p) { return ::batchlas::detail::pivot_scratch(ctx, p, A.rows(), A.batch_size()); });
 }
 
 }  // namespace backend
@@ -1274,9 +1272,9 @@ namespace backend {
 template <Backend B, typename Scalar>
 size_t getrf_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A) {
-    static_cast<void>(ctx);
-    static_cast<void>(A);
-    return BumpAllocator::allocation_size<int>(ctx, static_cast<std::size_t>(A.batch_size()) * std::min(A.rows(), A.cols()));
+    return workspace_bytes([&](BumpAllocator& p) {
+        return ::batchlas::detail::pivot_scratch(ctx, p, std::min(A.rows(), A.cols()), A.batch_size());
+    });
 }
 
 }  // namespace backend
@@ -1299,7 +1297,7 @@ Event getri_vendor(Queue& ctx,
     auto piv = pivots;
     const int n = A_view.rows();
     const int batch = A_view.batch_size();
-    auto piv_i32 = pool.allocate<int>(ctx, n * batch);
+    auto piv_i32 = ::batchlas::detail::pivot_scratch(ctx, pool, n, batch);
     // See potrf above: the LAPACKE return was discarded, so an item with no
     // inverse was indistinguishable from one that inverted (issue #73).
     auto info = info_out;
@@ -1334,9 +1332,7 @@ namespace backend {
 template <Backend B, typename Scalar>
 size_t getri_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A) {
-    static_cast<void>(ctx);
-    static_cast<void>(A);
-    return BumpAllocator::allocation_size<int>(ctx, static_cast<std::size_t>(A.batch_size()) * A.rows());
+    return workspace_bytes([&](BumpAllocator& p) { return ::batchlas::detail::pivot_scratch(ctx, p, A.rows(), A.batch_size()); });
 }
 
 }  // namespace backend
