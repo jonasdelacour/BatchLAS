@@ -50,6 +50,8 @@ with_backend(ctx, [&](auto B) { return gemm<B.value, T>(ctx, ...); });
 - Output spans use `>=`, not `==`. A caller may slice one arena across several calls.
 - `geqrf` has no squareness check. Every backend indexes `tau.data() + i * min(m, n)`, so a
   shorter `tau` is read out of bounds.
+- `ormqr` also checks the order of `C` on `opts.side`, and `orgqr` that \f$m \ge n\f$: the host LAPACK
+  returns an error code for either, which the call does not report.
 - `gesvd` checks only `A`. A default-constructed `U` or `Vh` means `SvdVectors::None`.
 - Positional primaries in `blas/functions/*.hh` that take an explicit workspace are unchecked.
   Native drivers under `src/ops/` call them per iteration.
@@ -216,4 +218,4 @@ devices, builds, compilers or vendor-library versions.
 - **Other ops:** untested. Floating-point atomic sums break the property and exist in the native
   `spmm` scatter (`src/ops/spmm/kernels/spmm_native.cc`), the LOBPCG projections
   (`src/ops/syevx/kernels/syevx_lobpcg.cc`) and the column sums of `norm`
-  (`src/util/norm.cc`, work-group local): those results may differ in the last bits between runs.
+  (`src/util/lange_norm.cc`, work-group local): those results may differ in the last bits between runs.

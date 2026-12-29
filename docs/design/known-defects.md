@@ -329,7 +329,7 @@ Located to a line, not confirmed by a test.
   [toolchain traps](#known-defects-toolchain-traps)): `ortho`'s normalisation (`ortho.hh:80`),
   `lanczos`' beta (`lanczos.cc:152`), `ritz_values.hh:50`, `syevx` LOBPCG
   (`syevx_lobpcg.cc:730-732`, `:931`, `:1118`), `house2` (`scalar.hh:463`, tridiagonal solver) and
-  `lange` Frobenius (`src/util/norm.cc`). Each loses accuracy only when every entry of the vector is
+  `lange` Frobenius (`src/util/lange_norm.cc`). Each loses accuracy only when every entry of the vector is
   below about \f$2^{-63}\f$ on a device that flushes subnormals; each needs its own graded test,
   scheduled for 1.x. The reflector norms (`larfg_lanes`, `latrd`, `sb2st`, `gebrd`, legacy `sytrd`)
   are scaled.

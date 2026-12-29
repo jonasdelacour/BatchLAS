@@ -1,10 +1,10 @@
 # CI: what it proves, and how to stand the runner up {#dev_ci}
 
-> **Status:** current · no GPU runner is registered yet, so CUDA is not tested by CI
+> **Status:** current · CUDA is tested on the self-hosted runner `jrhnbr` since 2026-12-27
 
 Two jobs run tests. `acpp-compile` builds everything with AdaptiveCpp on a GitHub-hosted machine and
-runs the suite on its CPU. `gpu-gate` builds with DPC++ and CUDA and runs the full suite on a
-self-hosted workstation, only while the repository variable `GPU_RUNNER` is `true`; when it does not
+runs the suite on its CPU. `gpu-gate` builds with DPC++ and CUDA and tests on a self-hosted
+workstation. Both skip the tests a change [cannot affect](#which-tests-run). `gpu-gate` runs only while the repository variable `GPU_RUNNER` is `true`; when it does not
 run, the check list shows "CUDA NOT TESTED". `.github/workflows/ci.yml` is the authority.
 
 ## The jobs
@@ -16,15 +16,15 @@ Triggers: push to `main`, pull requests, `workflow_dispatch` (input `run_nightly
 | `cmake-lint` | `ubuntu-latest` | always | `check_cmake_syntax.py`; `cmake --list-presets=all` (no configure) |
 | `exported-package` | `ubuntu-latest` | always | `check_exported_package.py --source`: no host paths in the export |
 | `public-headers` | `ubuntu-latest` | always | `check_public_headers.py` (no `src/` includes), `check_no_unprefixed_includes.py`, `check_no_global_names.py` |
-| `comment-density` | `ubuntu-latest` | always | `check_comment_density.py` (18% per file), `check_evidence_anchors.py`, `compare_failures.py --self-test`, `check_markdown_locations.py`, each after its `--self-test` |
+| `comment-density` | `ubuntu-latest` | always | `check_comment_density.py` (18% per file), `check_evidence_anchors.py`, `compare_failures.py --self-test`, `reachable_tests.py --self-test`, `check_markdown_locations.py`, each after its `--self-test` |
 | `lfs-pointers` | `ubuntu-latest` | always | `check_lfs_pointers.py`: no raw content under an LFS path |
 | `tuned-tables` | `ubuntu-latest` | always | `check_tuned_tables.py --self-test`, then the stale-table report (warning only) |
 | `tuned-tables-ledgers` | `ubuntu-latest` | always | Fetches ledger LFS objects, `sweep_to_table.py --self-test` and `--check` ([generation and the check](design/tuning-data.md#tuning-data-generation-and-check)) |
 | `docs` | `ubuntu-latest` | always | `gen_db_pages.py --self-test`, pinned Doxygen 1.18.0, `BATCHLAS_DOCS_STRICT=1 sh scripts/build_docs.sh build/docs` (fails on any warning or dead cited anchor); uploads `docs-html` |
 | `docs-deploy` | `ubuntu-latest` | push to `main` | Publishes the Pages artifact; fails until an admin sets Settings → Pages → Source to "GitHub Actions" |
-| `acpp-compile` | `ubuntu-24.04` | always | AdaptiveCpp 25.10 generic target, CUDA off: compiles every target, then runs `ctest -LE slow` on the CPU against `tests/known-failures-acpp-cpu.txt`. 120 min |
+| `acpp-compile` | `ubuntu-24.04` | always | AdaptiveCpp 25.10 generic target, CUDA off: compiles every target, then runs the [selected](#which-tests-run) tests of `ctest -LE slow` on the CPU against `tests/known-failures-acpp-cpu.txt`. 120 min |
 | `acpp-cuda-consumer` | `ubuntu-24.04` | always | Vendor-free BatchLAS for `cuda:sm_89` via acpp, installed, consumed as C++23. Nothing runs. 120 min |
-| `gpu-gate` | `[self-hosted, linux, x64, cuda]` | push, pull requests from this repository's branches, cron | `scripts/gate.sh --only full` ([locally](#running-all-of-it-locally)): CUDA required at configure, full `ctest`, the ledger; asserts `nvidia_gpu_sm_89`; `cmake --install` + `run_local_checks.sh <prefix>`. Cron and `run_nightly` add the vendor-free tree (build gated, tests reported). The gate summary is on the run page |
+| `gpu-gate` | `[self-hosted, linux, x64, cuda]` | push, pull requests from this repository's branches, cron | `scripts/gate.sh --only full --reachable` ([locally](#running-all-of-it-locally)): CUDA required at configure, the [selected](#which-tests-run) tests, the ledger; asserts `nvidia_gpu_sm_89`; `cmake --install` + `run_local_checks.sh <prefix>`. Cron and `run_nightly` run every test and add the vendor-free tree (build gated, tests reported). The gate summary is on the run page |
 | `gpu-coverage` | `ubuntu-latest` | always | Named "CUDA NOT TESTED (no GPU runner)", with a warning, when `gpu-gate` cannot run |
 
 Doxygen version bumps: [Building the site](developer/documentation.md#building-the-site).
@@ -32,6 +32,40 @@ Doxygen version bumps: [Building the site](developer/documentation.md#building-t
 **Not covered:** AMD/ROCm; Apple GPUs; CPU-only DPC++/`icpx` builds (reasoning at the foot of
 `ci.yml`); macOS, Windows; Python bindings and benchmarks under DPC++; performance; other NVIDIA
 architectures and CUDA versions; multi-GPU; flakiness; anything a skipped test would cover.
+
+### Which tests run {#which-tests-run}
+
+A push or pull request runs a test only if the code it can reach has not passed before. After the
+build, `scripts/reachable_tests.py` gives each ctest entry a fingerprint, and skips the entry when that
+fingerprint is among those that passed on the same machine. So a new benchmark runs no kernel test,
+a change to one kernel runs the tests whose binaries can call it, and a comment runs none.
+
+| Part of the fingerprint | How it is found |
+| --- | --- |
+| Compiled code | The objects of the test binary, then every library object that defines a symbol one of them leaves undefined, transitively (`nm`), and the link commands. A library object whose static initialiser calls another library object counts for every test |
+| The entry | Command, arguments and ctest properties; the scripts and repository files it names |
+| The machine | SYCL toolchain, external shared libraries, GPU and OpenCL drivers, `BATCHLAS_*` and runtime environment variables |
+
+The link is what the code *can* call, not what it did call, so a kernel chosen at run time counts for
+every test that reaches the choice: a change to `gemm` still runs more than half of the suite.
+
+**Every test runs** on the nightly, with `run_nightly` ticked, when `include/batchlas/version.hh`
+changes (a release), and when the build tree or the record cannot be read. These always run: tests
+that failed last time, and entries that run no binary of the tree (scripts, `consumer_package_tests`),
+unless the ctest property `REQUIRED_FILES` lists what they read (`device_header_only_tests`).
+The run page says how many were selected. A skipped test passed with this same code, but maybe by
+luck: the nightly is what catches a flaky one.
+
+The record is `passed-tests.json` in the gate's persistent tree, and an Actions cache entry for
+`acpp-compile`; deleting it runs everything once. AdaptiveCpp puts a random id in each object, so there
+a recompiled object always counts as changed, and only a ccache hit as unchanged.
+
+### The nightly
+
+It waits on `jrhnbr` until nobody uses the machine (`.github/ci/wait_until_quiet.sh`): the build lock
+free, both GPUs idle, at most an eighth of the cores busy, twice a minute apart. After two hours it gives
+up until the next night, with a warning on the run page. It also skips a night when `main` is still the
+commit of the last full run that passed (`~/.cache/batchlas-ci/full-run-passed`).
 
 ### The acpp-compile job
 
@@ -44,12 +78,12 @@ or CUDA toolkit and has no device link; it catches DPC++-only spellings.
 | AdaptiveCpp | `.github/ci/build_adaptivecpp.sh`: tag `v25.10.0` (must resolve to `9f842c70`), OpenMP + generic only; cached on tag, commit, `llvm-20-dev` version, script hash |
 | BatchLAS | `.github/ci/acpp_compile.sh`: preset `acpp-tests`, `Release`, `-Werror=unknown-attributes`, `BATCHLAS_ENABLE_CUDA=OFF`, benchmarks on; asserts `Using AdaptiveCpp targets: generic`, `Using AdaptiveCpp for SYCL:`, `Found LAPACKE:`; builds `all` |
 | Completeness | `.github/ci/check_built_tests.py`: every registered ctest executable exists |
-| Tests | `.github/ci/acpp_test.sh`: `ctest -LE slow`, one test per core, each on one thread; `compare_failures.py` against `tests/known-failures-acpp-cpu.txt`, `--min-tests 240` |
+| Tests | `.github/ci/acpp_test.sh`: `ctest -LE slow`, one test per core, each on one thread; `compare_failures.py` against `tests/known-failures-acpp-cpu.txt`. With a third argument, the record of passed tests, only the [selected](#which-tests-run) ones |
 
 Blind spot: with CUDA off, `src/backends/{cublas,cusolver,cusparse}.cc`, `tools/tune`,
 `tune_race_gpu_tests` and every `#if BATCHLAS_HAS_CUDA_BACKEND` block are not compiled. The tests run the
 NETLIB instantiations on AdaptiveCpp's OpenMP device, whose sub-group size is 1, so kernels that need
-32 lanes are refused there, and the `slow` label and three cases named in `acpp_test.sh` do not run.
+32 lanes are refused there, and the `slow` label and two cases named in `acpp_test.sh` do not run.
 
 ```bash
 .github/ci/build_adaptivecpp.sh "$HOME/acpp-ci"          # or reuse an existing 25.10 install
@@ -70,21 +104,19 @@ target `batchlas_components`. Asserts: `backend_config.h` has `BATCHLAS_HAS_CUDA
 
 ## Standing up the self-hosted runner
 
-> **Warning:** no runner has yet been observed working end to end. Expect to iterate on the first run.
-
-Do these in order; the first keeps strangers' code off the machine.
+`jrhnbr` was set up this way on 2026-12-27. Do these in order; the first keeps strangers' code off the machine.
 
 1. **Approval for forks.** Settings → Actions → General → "Approval for running fork pull request
    workflows from contributors": choose **Require approval for all external contributors**, Save.
 2. **The hook.** On the workstation, from a checkout of `main`:
 
    ```bash
-   mkdir -p ~/actions-runner
    install -m 755 .github/ci/runner_job_started.sh ~/batchlas-runner-hook.sh
    ```
 
-3. **The runner.** Settings → Actions → Runners → New self-hosted runner → Linux, x64. Run the page's
-   download and extract commands inside `~/actions-runner`, then, with the page's one-hour token:
+3. **The runner.** Settings → Actions → Runners → New self-hosted runner → Linux, x64 (a 404
+   means the browser is signed out). In the home directory run the page's "Download" commands only,
+   which create `~/actions-runner`, then, with the page's one-hour token:
 
    ```bash
    cd ~/actions-runner
@@ -243,7 +275,8 @@ so the gate's own build does not count) or another process above 200% CPU (the s
 visible GPU (`CUDA_VISIBLE_DEVICES=0`), `--parallel` or
 `--only` run one tree at a time. `--no-build` tests the trees as built (the summary header says
 `no-build`), and `BATCHLAS_GATE_DIR` / `BATCHLAS_GATE_VF_DIR` / `BATCHLAS_BUILD_LOCK` point
-the gate at other trees and another lock.
+the gate at other trees and another lock. `--reachable` runs only the [tests whose code
+changed](#which-tests-run) since they last passed in that tree.
 
 Each ctest writes `<tree>/gate/rss.tsv` (`scripts/gate_rss.py`; Linux): peak summed RSS per ctest
 entry, death-test children included, the box's lowest `MemAvailable`, and a cross-check against

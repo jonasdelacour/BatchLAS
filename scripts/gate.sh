@@ -2,7 +2,7 @@
 # Pre-push gate on persistent trees: configure once, rebuild incrementally, full ctest, ledger diff.
 #
 #   scripts/gate.sh [--only full|vf] [--serial] [--no-build] [--seed-from TREE [--seed-allow-dirty]]
-#                   [--parallel]
+#                   [--parallel] [--reachable]
 #
 #   build-gate     full targets, preset dev-tests (the ledger tests/known-failures.txt was
 #                  recorded under it); full ctest, slow suites included; gated by
@@ -26,6 +26,8 @@
 #                  only when T's BATCHLAS_ENABLE_VENDOR_BLAS matches that tree's
 #   --seed-allow-dirty  pass --allow-dirty to the seeding (T's checkout has uncommitted files)
 #   --parallel     scripts/ctest_gpus.sh instead of serial ctest (validated on threadripper02 only)
+#   --reachable    run only the tests whose reachable code has not passed before in that tree
+#                  (scripts/reachable_tests.py); without it every test runs, and is recorded
 #
 # Environment: BATCHLAS_GATE_CUDA (default ON), BATCHLAS_GATE_PRESET (default dev-tests),
 # BATCHLAS_GATE_DIR / BATCHLAS_GATE_VF_DIR (default build-gate / build-gate-vf),
@@ -50,6 +52,7 @@ only=""
 seed_from=""
 seed_dirty=()
 parallel=0
+reachable=0
 serial=0
 build=1
 while [ "$#" -gt 0 ]; do
@@ -58,9 +61,10 @@ while [ "$#" -gt 0 ]; do
         --seed-from) seed_from=$(cd "$2" && pwd); shift 2 ;;
         --seed-allow-dirty) seed_dirty=(--allow-dirty); shift ;;
         --parallel) parallel=1; shift ;;
+        --reachable) reachable=1; shift ;;
         --serial) serial=1; shift ;;
         --no-build) build=0; shift ;;
-        -h|--help) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "gate: unknown argument $1" >&2; exit 64 ;;
     esac
 done
@@ -189,6 +193,8 @@ print(" ".join("%s=%s->%s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(s
     t0=$(date +%s); rc=0
     BATCHLAS_FULL_BUILD=1 "$here/b" -B "$dir" > "$dir/gate/build.out" 2>&1 || rc=$?
     note "$kind: build exit $rc in $(elapsed $(( $(date +%s) - t0 ))) ($(grep -o '[^ ]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1))"
+    local log; log=$(grep -o '[^ (]*/logs/[^ )]*' "$dir/gate/build.out" | tail -n 1)
+    [ ! -f "$log" ] || note "$kind: $(grep -c 'Building CXX object' "$log") objects compiled, $(grep -c 'Linking CXX' "$log") binaries linked$(sed -n 's/.*Building CXX object \(.*\)/ \1/p' "$log" | head -n 3 | tr -d '\n' | sed 's/^/; first compiled:/')"
     [ "$rc" -eq 0 ]
 }
 
@@ -216,6 +222,27 @@ test_tree() {
     rm -f "$dir/gate/ctest-maxrss.txt" "$dir/gate/rss.tsv"
     [ -z "$gnu_time" ] || timer=("$gnu_time" -f 'maxrss_kb %M' -o "$dir/gate/ctest-maxrss.txt")
     rm -rf "$gx" "$junit" "$tmp"; mkdir -p "$gx" "$tmp"
+
+    # The plan names the tests to run and the fingerprints to remember if they pass. Its failure
+    # costs only the saving: every test runs then.
+    local plan="$abs/gate/plan.json" store="$abs/passed-tests.json" picked="" xml=gtest
+    local -a sel=(select --build-dir "$dir" --store "$store" --plan "$plan")
+    [ "$reachable" = 1 ] || sel+=(--all)
+    [ "$kind" = full ] || sel+=(--label-exclude slow)
+    rm -f "$plan"
+    if [ -d /proc/self ] && env "${envp[@]}" python3 "$here/reachable_tests.py" "${sel[@]}" > "$dir/gate/plan.out" 2>&1; then
+        if [ "$reachable" = 1 ]; then
+            picked=$(python3 -c 'import json, sys; p = json.load(open(sys.argv[1])); print(len(p["selected"]), p["ctest_i"], "gtest" if p["gtest"] else "none")' "$plan")
+            tnote "$kind: $(tail -n 1 "$dir/gate/plan.out")"
+            case $picked in "0 "*) return 0 ;; esac
+            # shellcheck disable=SC2206
+            filter=($picked); xml=${filter[2]}; filter=(-I "${filter[1]}")
+        fi
+    else
+        rm -f "$plan"
+        [ "$reachable" = 0 ] || tnote "$kind: no test selection ($dir/gate/plan.out), so every test runs"
+    fi
+
     t0=$(date +%s); rc=0
     ${setsid[@]+"${setsid[@]}"} env "${envp[@]}" ${timer[@]+"${timer[@]}"} "${runner[@]}" \
         --output-junit "$junit" ${filter[@]+"${filter[@]}"} > "$dir/gate/ctest.out" 2>&1 &
@@ -230,21 +257,35 @@ test_tree() {
     [ -z "$spid" ] || wait "$spid" || true
     children=()
     reset_cost_data "$dir" "$junit"
+    [ -z "$picked" ] || filter=("(selected)")
     tnote "$kind: ctest ${filter[*]:-(full)}${gpu:+ on CUDA_VISIBLE_DEVICES=$gpu}${cus:+ DPCPP_CPU_NUM_CUS=$cus} exit $rc in $(elapsed $(( $(date +%s) - t0 ))): $(grep -E 'tests passed|tests failed' "$dir/gate/ctest.out" | tail -n 1)"
     if [ -f "$dir/gate/rss.tsv" ]; then
         tnote "$kind: $(python3 "$here/gate_rss.py" --summary "$dir/gate/rss.tsv" --exact "$dir/gate/ctest-maxrss.txt") ($dir/gate/rss.tsv)"
     fi
     [ -f "$junit" ] || { tnote "$kind: no junit report written"; return 1; }
+    [ ! -f "$plan" ] || python3 "$here/reachable_tests.py" record --store "$store" --plan "$plan" --junit "$junit" ||
+        tnote "$kind: could not record which tests passed"
 
     [ ! -f "$dir/gate/failing.txt" ] || mv "$dir/gate/failing.txt" "$dir/gate/failing.prev.txt"
     failing_names "$junit" > "$dir/gate/failing.txt"
     tnote "$kind: $(grep -c . "$dir/gate/failing.txt" || true) failing ctest test(s): $(tr '\n' ' ' < "$dir/gate/failing.txt")"
 
-    local -a cmp=(python3 .github/ci/compare_failures.py --junit "$junit" --gtest-dir "$gx"
-                  --build-dir "$dir" --expected-tests-from "$dir")
-    if [ "$kind" = full ]; then
-        cmp+=(--min-tests 100 --require consumer_package_tests)
+    tnote "$kind: slowest: $(python3 -c '
+import sys, xml.etree.ElementTree as ET
+t = sorted(((float(c.get("time") or 0), c.get("name")) for c in ET.parse(sys.argv[1]).getroot().iter("testcase")), reverse=True)
+print(", ".join("%s %.0f s" % (n, s) for s, n in t[:5]))' "$junit")"
+
+    local -a cmp=(python3 .github/ci/compare_failures.py --junit "$junit" --build-dir "$dir")
+    # Selected scripts alone write no googletest report, and compare_failures.py refuses an empty one.
+    [ "$xml" = none ] || cmp+=(--gtest-dir "$gx")
+    if [ -n "$picked" ]; then
+        cmp+=(--expected-tests "${picked%% *}")
+    elif [ "$kind" = full ]; then
+        cmp+=(--expected-tests-from "$dir" --min-tests 100 --require consumer_package_tests)
     else
+        cmp+=(--expected-tests-from "$dir")
+    fi
+    if [ "$kind" != full ]; then
         cmp+=(--label-exclude slow)
     fi
     rc=0

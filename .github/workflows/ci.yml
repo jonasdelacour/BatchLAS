@@ -5,7 +5,7 @@
 #   * acpp-compile (hosted): AdaptiveCpp compiles every target with CUDA off, and the tests run
 #     on the runner's CPU, against tests/known-failures-acpp-cpu.txt.
 #   * gpu-gate (self-hosted, 2x RTX 4090, sm_89): scripts/gate.sh with the DPC++ the project ships
-#     on, CUDA 13.3; the full ctest against tests/known-failures.txt; the installed package. It
+#     on, CUDA 13.3; the tests against tests/known-failures.txt; the installed package. It
 #     runs only when the repository variable GPU_RUNNER is true; the gpu-coverage job names itself
 #     "CUDA NOT TESTED" when it did not.
 #   * acpp-cuda-consumer (hosted): compiles the library (vendor-free) for acpp's multipass
@@ -42,12 +42,12 @@ on:
   workflow_dispatch:
     inputs:
       run_nightly:
-        description: "Also build and test the vendor-free tree on the GPU runner, as the nightly does"
+        description: "Run every test, and the vendor-free tree on the GPU runner, as the nightly does"
         type: boolean
         default: false
   schedule:
-    # 03:17 UTC. Off-hour on purpose: the GPU job shares a workstation with a
-    # human, and the odd minute keeps it out of the on-the-hour scheduler crowd.
+    # 03:17 UTC, night in Copenhagen: the GPU job shares a workstation, and waits there until
+    # nobody uses it. The odd minute keeps it out of the on-the-hour scheduler crowd.
     - cron: "17 3 * * *"
 
 permissions:
@@ -160,6 +160,9 @@ jobs:
         run: python3 .github/ci/compare_failures.py --self-test
       - name: The performance report still ranks a known set of timings
         run: python3 scripts/perf_watch.py --self-test
+      - name: The test selection still finds every kind of dependency
+        # docs/ci.md#which-tests-run, on a small project it generates, builds and changes.
+        run: python3 scripts/reachable_tests.py --self-test
       - name: The release-notes extractor still reads the changelog
         # release.yml runs it only on a tag push, so a regression would surface
         # at the moment of release. The fixture pins Keep a Changelog headings,
@@ -355,6 +358,8 @@ jobs:
       ACPP_SHA: 9f842c701a599107cc6d117d3539f971036363a1
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # .github/ci/full_run.sh compares with the parent
 
       - name: Install LLVM 20, OpenMP, netlib LAPACKE/CBLAS and ccache
         # LLVM 20 from the Ubuntu archive (noble-updates): 20 is AdaptiveCpp 25.10's ceiling,
@@ -403,10 +408,30 @@ jobs:
           .github/ci/acpp_compile.sh "$ACPP_PREFIX" build/acpp-ci -DBATCHLAS_CCACHE_MAXSIZE=1G
           ccache -s
 
+      - name: Restore the record of tests that passed
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/acpp-passed.json
+          key: acpp-passed-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: acpp-passed-
+
       - name: Run the tests on the CPU (ctest -LE slow)
         # Judged against tests/known-failures-acpp-cpu.txt. The kernels run on AdaptiveCpp's
         # OpenMP device, so this checks the algorithms and the NETLIB routes, not CUDA.
-        run: .github/ci/acpp_test.sh build/acpp-ci "$RUNNER_TEMP/acpp-tests"
+        # Which tests run: docs/ci.md#which-tests-run.
+        env:
+          FULL_RUN: ${{ inputs.run_nightly }}
+        run: |
+          set -eu
+          [ "$(.github/ci/full_run.sh)" = reachable ] || export ALL_TESTS=1
+          .github/ci/acpp_test.sh build/acpp-ci "$RUNNER_TEMP/acpp-tests" "$RUNNER_TEMP/acpp-passed.json"
+
+      - name: Save the record of tests that passed
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/acpp-passed.json
+          key: acpp-passed-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload the logs and test reports
         if: failure()
@@ -607,7 +632,7 @@ jobs:
   # CUDA. Everything above this line runs without a GPU.
   # ---------------------------------------------------------------------------
   gpu-gate:
-    name: CUDA build and full ctest (self-hosted, sm_89)
+    name: CUDA build and tests (self-hosted, sm_89)
     runs-on: [self-hosted, linux, x64, cuda]
 
     # The runner executes the job as its owner, so it takes this repository's own branches only.
@@ -644,6 +669,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # .github/ci/full_run.sh compares with the parent
 
       - name: Fetch the tuning ledgers
         # run_local_checks.sh re-derives the tuned tables from them.
@@ -659,14 +686,30 @@ jobs:
           sycl-ls
           scripts/agent/gpu_health.sh
 
+      - name: Wait until nobody uses the machine (nightly)
+        id: quiet
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          state=$(.github/ci/wait_until_quiet.sh "$HOME/.cache/batchlas-ci/full-run-passed")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          case $state in
+            unchanged) echo "::notice title=Nightly skipped::main has not changed since the last full run that passed." ;;
+            busy) echo "::warning title=Nightly skipped::The machine was in use for the whole wait, so tonight's full CUDA run did not happen." ;;
+          esac
+
       - name: Gate
         # The same script as the pre-push and release gates: it holds the box's build lock, picks
         # an idle GPU, selects opencl:cpu over native_cpu, requires CUDA at configure, and judges
-        # the full ctest against the ledger. The nightly run adds the vendor-free tree.
+        # the ctest against the ledger. A push runs the tests whose reachable code changed
+        # (docs/ci.md#which-tests-run); the nightly runs all, and adds the vendor-free tree.
         # The trees live outside the checkout, which actions/checkout wipes, so builds stay
         # incremental.
+        id: gate
+        if: steps.quiet.outputs.state != 'unchanged' && steps.quiet.outputs.state != 'busy'
         env:
-          GATE_ARGS: ${{ (github.event_name == 'schedule' || inputs.run_nightly) && ' ' || '--only full' }}
+          FULL_RUN: ${{ inputs.run_nightly }}
+          BOTH_TREES: ${{ github.event_name == 'schedule' || inputs.run_nightly }}
         run: |
           set -euo pipefail
           trees="$HOME/.cache/batchlas-ci"
@@ -676,15 +719,20 @@ jobs:
             echo "BATCHLAS_GATE_VF_DIR=$trees/build-gate-vf"
           } >> "$GITHUB_ENV"
           export BATCHLAS_GATE_DIR="$trees/build-gate" BATCHLAS_GATE_VF_DIR="$trees/build-gate-vf"
-          # shellcheck disable=SC2086
-          scripts/gate.sh $GATE_ARGS
+          args=()
+          [ "$BOTH_TREES" = true ] || args+=(--only full)
+          [ "$(.github/ci/full_run.sh)" = all ] || args+=(--reachable)
+          scripts/gate.sh ${args[@]+"${args[@]}"}
+          [ "$BOTH_TREES" != true ] || git rev-parse HEAD > "$trees/full-run-passed"
 
       - name: The gate built for the GPU
+        if: steps.gate.outcome == 'success'
         run: |
           grep 'Using SYCL targets:.*nvidia_gpu_sm_89' "$BATCHLAS_GATE_DIR/gate/configure.log" \
             || { echo "::error::configure did not select nvidia_gpu_sm_89"; exit 1; }
 
       - name: Install to a temp prefix and check the generated export
+        if: steps.gate.outcome == 'success'
         # The half of check_exported_package.py the hosted exported-package job cannot reach: a
         # machine path that arrives through a variable shows only in a generated package.
         run: |
@@ -693,7 +741,7 @@ jobs:
           .github/ci/run_local_checks.sh "$RUNNER_TEMP/inst"
 
       - name: Show the verdict on the run page
-        if: always()
+        if: always() && steps.gate.outcome != 'skipped'
         run: |
           {
             echo '```'
@@ -702,7 +750,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the gate reports
-        if: always()
+        if: always() && steps.gate.outcome != 'skipped'
         uses: actions/upload-artifact@v4
         with:
           name: gpu-gate-reports

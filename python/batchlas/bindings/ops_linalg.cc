@@ -114,6 +114,7 @@ py::object svd_impl(const DenseMatrixT<Scalar>& a,
     UnifiedVector<real_type> s(static_cast<std::size_t>(k) * static_cast<std::size_t>(batch));
     UnifiedVector<int32_t> info(static_cast<std::size_t>(batch));
     const MatrixView<Scalar, MatrixFormat::Dense> none;
+    const WaitOnUnwind guard(queue);
     if (hermitian_uplo) {
         (void)work.hermitize(queue, *hermitian_uplo);
         auto lease = queue.workspace(batchlas::gesvd_buffer_size(queue, work.view(), s.to_span(), none, none,
