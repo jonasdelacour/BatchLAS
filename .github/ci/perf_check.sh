@@ -36,11 +36,20 @@ grep 'Using SYCL targets:.*nvidia_gpu_sm_89' "$out/configure.log" \
 scripts/b -B "$tree" select_pilot_benchmark
 bench=$(find "$tree" -type f -name select_pilot_benchmark -perm -u+x | head -n 1)
 
-gpu=$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv,noheader,nounits \
-    | sort -t, -k2,2n -k3,3n | head -n 1 | cut -d, -f1)
+# gpu_guard refuses a GPU that any other process has open, so take the one with the fewest.
+gpu=$(for g in $(nvidia-smi --query-gpu=index --format=csv,noheader); do
+    echo "$(nvidia-smi --id="$g" --query-compute-apps=pid --format=csv,noheader | grep -c '[0-9]') $g"
+done | sort -n | head -n 1 | cut -d' ' -f2)
 # An idle GPU clocks at 210 MHz: a run of a few seconds read 1.26x slower than a long one.
 echo "perf: warming GPU $gpu up"
-benchmarks/gpu_guard.sh "$gpu" "$bench" 20 1 gemm,syev > /dev/null
+rc=0
+benchmarks/gpu_guard.sh "$gpu" "$bench" 20 1 gemm,syev > /dev/null || rc=$?
+if [ "$rc" = 4 ]; then  # other people use this machine too: no timing is not a failure
+    echo "::warning title=Nothing was timed::Every GPU was in use. Run the workflow again later."
+    echo "Nothing was timed: every GPU was in use." > "$out/report.md"
+    exit 0
+fi
+[ "$rc" = 0 ] || exit "$rc"
 # shellcheck disable=SC2086
 for seed in $seeds; do
     benchmarks/gpu_guard.sh "$gpu" "$bench" "$shapes" "$seed" "$ops" > "$out/seed$seed.csv.part"
