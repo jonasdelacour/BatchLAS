@@ -170,7 +170,7 @@ UTC), or by hand from the Actions tab on any branch, with a choice of ops. It ho
 times every kernel of every op on random shapes with `select_pilot_benchmark`, first on the RTX 4090 and
 then on the CPU (`select_pilot_cpu_benchmark`, operands up to 64 MiB instead of 512), and puts a report on the run
 page (`scripts/perf_watch.py`).
-The same script times Metal and the CPU on a Mac (`acpp-metal`, macOS has no runner). Jonas's Mac Studio runs it from
+The same script times Metal and the CPU on a Mac (`acpp-metal`, macOS has no runner). The project's Mac Studio runs it from
 launchd on Saturdays and keeps its reports in `~/.cache/batchlas-ci/perf`. No machine covers Blackwell, AMD
 or Intel GPUs. The report lists:
 
