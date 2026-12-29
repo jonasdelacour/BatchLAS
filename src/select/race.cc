@@ -17,7 +17,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -31,7 +30,6 @@ struct Arm {
     int runs = 0;  // the first is untimed: it pays for the JIT and the module load
     double best_s = 0.0;
     bool dropped = false;
-    double first_s = 0.0;  // of the first run, if no key had run this kernel before
 };
 
 struct Entry {
@@ -53,9 +51,9 @@ struct State {
     std::map<std::string, std::vector<EntryPtr>> settled;  // by group, for the neighbours
     std::thread::id owner;                                 // one thread times at a time
     int depth = 0;                                         // its nested timed calls
-    // Kernels launched in this process, by group and spelling, and the seconds their first launch cost extra.
-    std::set<std::string> launched;
-    double new_kernels = 0.0, new_kernels_s = 0.0;
+    // Over all keys, in seconds: what first runs cost beyond the leader's time, and the leaders' time to pay for it.
+    double first_loss = 0.0, useful = 0.0;
+    double nested_loss = 0.0;  // the part of first_loss added inside the outermost timed call
 };
 
 State& state() {
@@ -85,12 +83,6 @@ const std::string* field(const Key& key, std::string_view name) {
 double number(const std::string& s) { return std::strtod(s.c_str(), nullptr); }
 
 int scalar_bytes(std::string_view dtype) { return dtype == "float" ? 4 : dtype == "cdouble" ? 16 : 8; }
-
-// The compiled kernel behind an arm: an op's other keys run the same one.
-std::string kernel_id(const Entry& e, const Arm& a) {
-    const auto op = e.key.find('\t'), dtype = e.key.find('\t', op + 1);
-    return e.key.substr(0, e.key.find('\t', dtype + 1) + 1) + a.spelling;
-}
 
 EntryPtr make_entry(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key) {
     auto e = std::make_shared<Entry>();
@@ -313,17 +305,17 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
     }
     // Every call but the leader's is a loss, and a first launch that compiles its kernel can lose seconds. Past
     // kFreeLoss the race may lose no more than the leader's own time, so it waits until enough calls have come.
-    // A kernel new to the process counts beforehand, at what the new ones cost on average.
+    // First runs are paid for by all keys together: one syev holds dozens of keys, each with kernels to compile.
     const double best = lead->runs > 1 ? lead->best_s : 0.0;
-    const bool is_new = pick->runs == 0 && s.new_kernels > 0.0 && !s.launched.count(kernel_id(*e, *pick));
-    const double ahead = is_new ? s.new_kernels_s / s.new_kernels : 0.0;
-    if (e->spent_s + ahead > 2.0 * e->calls * best + kFreeLoss) {
+    if (e->spent_s > 2.0 * e->calls * best + kFreeLoss ||
+        (pick->runs == 0 && s.first_loss > s.useful + kFreeLoss)) {
         pick = lead;
         timed = timed && lead->runs <= wanted_runs(best);
     }
     if (!timed) {
         pick = lead;
         if (best > 0.0) ++e->calls, e->spent_s += best;
+        if (s.depth == 0) s.useful += best;
     }
     t.tag = "race";
     ++s.raced;
@@ -383,7 +375,7 @@ void Ticket::start() {
         return;
     }
     s.owner = std::this_thread::get_id();
-    ++s.depth;
+    if (s.depth++ == 0) s.nested_loss = 0.0;
     std::fill(t_spoiled.begin(), t_spoiled.end(), 1);
     t_spoiled.push_back(0);
     depth_ = t_spoiled.size();
@@ -401,14 +393,17 @@ void Ticket::stop() {
     ++e->calls;
     e->spent_s += seconds;
     Arm& a = e->arms[arm_];
-    if (a.runs > 0 && spoiled) return;
-    if (a.runs == 0 && s.launched.insert(kernel_id(*e, a)).second && !spoiled) {  // spoiled: holds other launches
-        a.first_s = seconds;
-        ++s.new_kernels;
-        s.new_kernels_s += seconds;
-    } else if (a.runs == 1) {
-        s.new_kernels_s -= std::min(a.first_s, seconds);  // the run itself was no extra
+    double lead_s = 0.0;
+    for (const Arm& o : e->arms)
+        if (o.runs > 1 && (lead_s == 0.0 || o.best_s < lead_s)) lead_s = o.best_s;
+    const bool outermost = s.depth == 1;
+    if ((a.runs == 0 && (!spoiled || outermost)) || (outermost && s.nested_loss > 0.0)) {
+        const double loss = std::max(0.0, seconds - lead_s - (outermost ? s.nested_loss : 0.0));
+        s.first_loss += loss;
+        s.nested_loss += loss;
     }
+    if (outermost) s.useful += lead_s;
+    if (a.runs > 0 && spoiled) return;
     if (a.runs++ > 0) a.best_s = a.runs == 2 ? seconds : std::min(a.best_s, seconds);
     double best = 0.0;
     for (const Arm& o : e->arms)
@@ -465,8 +460,7 @@ void reset() {
     s.entries.clear();
     s.fast.clear();
     s.settled.clear();
-    s.launched.clear();
-    s.new_kernels = s.new_kernels_s = 0.0;
+    s.first_loss = s.useful = 0.0;
     s.loaded = false;
 }
 

@@ -291,20 +291,28 @@ TEST_F(RaceTest, ACostlyFirstLaunchIsPaidForBeforeTheNextArm) {
     EXPECT_EQ(race::winner(*race::rules_of("syev"), "gpu", "float", key), "vendor") << "it still finds the fastest";
 }
 
-// Keys share compiled kernels, so a cheap first call says nothing of the next kernel: what new ones cost elsewhere does.
-TEST_F(RaceTest, AKernelNewToTheProcessIsPaidForInAdvance) {
-    const std::map<std::string, double> cost{{"blocked", 2.0}, {"vendor", 1.0}};
-    auto t = race::enter(*race::rules_of("syev"), "gpu", "float", syev_key(100, 64),
-                         [&](const std::string& s) { return cost.count(s) > 0; });
-    ASSERT_EQ(t.spelling, "blocked");
-    t.start();
-    work(500.0);  // compiles
-    t.stop();
-    const auto other = syev_key(1000, 64);
-    for (int i = 0; i < 50; ++i) ASSERT_EQ(call(other, cost), "blocked") << "100 ms cannot pay for 500, call " << i;
-    std::set<std::string> later;
-    for (int i = 0; i < 400; ++i) later.insert(call(other, cost));
-    EXPECT_EQ(later.count("vendor"), 1u) << "but enough calls can";
+// The small ops inside one syev are dozens of keys: each may have kernels to compile, but one budget pays.
+TEST_F(RaceTest, AllKeysPayForFirstLaunchesTogether) {
+    const auto& set = *race::rules_of("syev");
+    const auto two = [](const std::string& s) { return s == "blocked" || s == "vendor"; };
+    std::set<int> compiled;  // keys whose second kernel was launched
+    const auto parent = [&](int keys) {
+        auto t = race::enter(set, "gpu", "float", syev_key(2000, 64), two);
+        if (t.timed()) t.start();
+        for (int k = 0; k < keys; ++k) {
+            auto c = race::enter(set, "gpu", "float", syev_key(100, 1 << (k + 8)), two);
+            if (!c.timed()) continue;
+            c.start();
+            if (c.spelling == "vendor" && compiled.insert(k).second) work(300.0);
+            work(1.0);
+            c.stop();
+        }
+        if (t.timed()) t.stop();
+    };
+    for (int i = 0; i < 10; ++i) parent(6);
+    EXPECT_EQ(compiled.size(), 1u) << "60 ms of calls cannot pay for a second one";
+    for (int i = 0; i < 300 && compiled.size() < 2; ++i) parent(6);
+    EXPECT_EQ(compiled.size(), 2u) << "but enough calls can";
 }
 
 TEST_F(RaceTest, OnlyRunnableArmsAndAtMostFourRace) {
