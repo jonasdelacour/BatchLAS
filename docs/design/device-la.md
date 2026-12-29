@@ -107,9 +107,6 @@ the replaced code and the accepted exceptions are on @ref perf_device_la.
 - clang 24 drops `[[intel::max_work_group_size]]` (`BATCHLAS_LAUNCH_BOUNDS`, `include/batchlas/device/detail/kernel_attrs.hh`):
   port it to the `max_work_group_size` kernel property before moving off clang 22.
 - `PotriCtaKernel<cfloat>` WG clamped to `kernel_max_wg_size` (352, not 384); the timing is unmeasured.
-- The tuned tables' kernel hashes cover the device headers, so a code change in a device header makes
-  the families that hash it stale until they are re-measured per device (`tuned/README.md`,
-  @ref design_tuning_data).
 - The routines without a tier (`larft`, `larfb`, the in-group Level 3) and the Blocked tiers that
   reach `larft` or `sy2sb` need 32-wide sub-groups and check nothing at run time
   ([known defects](known-defects.md#unverified-candidates)).

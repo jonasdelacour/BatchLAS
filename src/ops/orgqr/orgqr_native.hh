@@ -2,8 +2,8 @@
 #pragma once
 
 // Native batched ORGQR: one tier, the `blocked` choice -- ormqr applied to an identity.
-// tuned/orgqr.*.txt picks it to n = 512 on both extents, so it is the DEFAULT inside
-// that window, not a vendor-free fallback. evidence: docs/perf/qr.md#the-shipped-orgqr-ceiling
+// It wins against the vendor's per-item loop at small and medium n, so it is a DEFAULT there,
+// not a vendor-free fallback. evidence: docs/perf/qr.md#the-shipped-orgqr-ceiling
 
 #include <src/util/internal-api.hh>
 #include <batchlas/blas/enums.hh>

@@ -232,17 +232,17 @@ struct SelectionSettings {
     /// `syr2k` and `her2k` select one route.
     EnvValue sytrd_trailing_update{};
 
-    /// `BATCHLAS_SELECT` = `tables` | `rules` | `race`: how every op chooses its kernel. Unset: `race` on
-    /// a GPU queue, `tables` on a CPU queue or when `tuned_dir` is set. Any other word throws at the
-    /// first call. evidence: docs/design/rules-and-race.md
+    /// `BATCHLAS_SELECT` = `rules` | `race`: how every op chooses its kernel. Unset: `race` on a GPU
+    /// queue, `rules` on a CPU queue. Any other word throws at the first call.
+    /// evidence: docs/design/rules-and-race.md
     EnvValue select_mode{};
 
     /// `BATCHLAS_RACE_CACHE`: the file that keeps race winners between runs, or `off`. Unset:
     /// `batchlas/race-<version>.tsv` under `$XDG_CACHE_HOME`, else `~/.cache`.
     EnvValue race_cache{};
 
-    /// `BATCHLAS_TUNED_DIR`: a directory of select tables (`src/select/select.hh`); a
-    /// file there replaces the built-in table of the same name.
+    /// `BATCHLAS_TUNED_DIR`: ignored, with a warning. It named a directory of tuned tables, which no
+    /// longer exist.
     EnvValue tuned_dir{};
 };
 

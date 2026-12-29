@@ -41,7 +41,7 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SELF = "scripts/agent/device_rename.py"
-SKIP_PREFIXES = ("tests/sass_snapshots/", "benchmarks/results/", "tests/data/", "tuned/")
+SKIP_PREFIXES = ("tests/sass_snapshots/", "benchmarks/results/", "tests/data/")
 SKIP_FILES = {SELF, "scripts/v22_wp2_rewrite.py"}
 CXX_EXT = (".hh", ".h", ".hpp", ".cc", ".cpp", ".cxx", ".in", ".inc")
 TEXT_EXT = CXX_EXT + (".py", ".md", ".dox", ".txt", ".cmake", ".sh", ".json", ".yml", ".yaml")

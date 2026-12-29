@@ -125,7 +125,7 @@ steps and can be postponed: the columns of the block ending at \f$c\f$ receive
 The routes are `tiny`, `cta`, `blocked` and `vendor` ([`src/ops/getrf/choice.hh:15-20`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getrf/choice.hh#L15-L20)). `can_run`
 ([`src/ops/getrf/getrf.cc:46-73`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getrf/getrf.cc#L46-L73)) admits the native routes only on a GPU with sub-group size 32,
 for a homogeneous batch, and never on NETLIB. Among the admitted routes,
-`tuned/getrf.<device>.txt` decides; `BATCHLAS_GETRF_ROUTE` pins one.
+The rules and the race decide (@ref design_rules_and_race); `BATCHLAS_GETRF_ROUTE` pins one.
 
 | Route | One matrix per | Storage | `can_run` beyond the native term |
 | --- | --- | --- | --- |

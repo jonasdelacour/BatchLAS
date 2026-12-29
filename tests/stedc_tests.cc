@@ -610,7 +610,7 @@ TYPED_TEST(StedcTest, InfoIsZeroOnAConvergingBatch) {
 // Two 32-wide diagonal leaves of equal value coupled by one off-diagonal: the two nonzero z
 // components sit on equal poles, so deflation leaves a one-pole secular problem (dd == 1), which
 // the fused merges solve in closed form. That arm must report convergence; it reported failure
-// (heavy deflation reaches dd == 1 on the syev tuner's graded jobz=V n=448 cells). P = 8 is the
+// (heavy deflation reaches dd == 1 on graded syev jobz=V n=448 cells). P = 8 is the
 // partition path, P = 64 the work-group path. Spectrum {1 - c, 1 (n - 2 times), 1 + c}.
 TYPED_TEST(StedcTest, InfoIsZeroWhenDeflationLeavesOnePole) {
     using T = typename TestFixture::ScalarType;

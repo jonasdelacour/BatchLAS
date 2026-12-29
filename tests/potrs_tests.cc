@@ -2,7 +2,7 @@
 // potrs (solve with a Cholesky factor), a routed op with two families: `fused` (both substitutions in
 // one launch, B in SLM) and `trsm` (two public trsm calls). Residuals through batchlas::verify on graded
 // SPD inputs, each family pinned and checked reached (coverage rows), the fused ceilings straddled and
-// launched at, Auto against synthetic and shipped tables, bit-for-bit agreement with posv on the same
+// launched at, Auto against synthetic orders and the shipped rules, bit-for-bit agreement with posv on the same
 // solve, padded ld and stride with a poisoned unreferenced triangle, and a saturating batch.
 // evidence: docs/perf/potrs.md#potrs-selection
 #include <gtest/gtest.h>
@@ -19,7 +19,7 @@
 #include <batchlas/util/sycl-span.hh>
 #include <batchlas/util/sycl-vector.hh>
 
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/inputs.hh>
 #include <tests/test_support/storage.hh>
@@ -86,7 +86,7 @@ std::string traced_choice(F&& run) {
     return "<no potrs trace line in: " + err + ">";
 }
 
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 template <typename Config>
 class PotrsTest : public test_utils::BatchLASTest<Config> {
@@ -152,7 +152,7 @@ TYPED_TEST_SUITE(PotrsTest, PotrsTestTypes);
 // buckets (nrhs 1, 2, 3, 4, 5, 8; 9 and 20 past the fused width). The factor is read-only, B's pads survive.
 // BREAK (run 2026-10-26): getrs_fused.cc's potrs body stages the Upper forward block from ld_h(j+s, j+t), the
 // poisoned triangle. RED: the fused Upper cases of this test, ASecondRightHandSide, SaturatingBatch and
-// AutoReadsTheShippedTable (Auto takes fused at U n=12 nrhs=8; re-run 2026-10-27, this suite and the one before
+// AutoFollowsTheRules (Auto takes fused at U n=12 nrhs=8; re-run 2026-10-27, this suite and the one before
 // test_support alike), every CUDA type; trsm, Lower and the posv comparison (same kernel) GREEN.
 // BREAK (run 2026-10-26): the packed block solve gives every slot the group's first column (c = g * P). RED:
 // exactly the fused cases with nrhs >= 3 (P >= 2) here, in ASecondRightHandSide, PinnedCandidatesStraddle and
@@ -341,28 +341,20 @@ TYPED_TEST(PotrsTest, CoverageRowNamesThePinnedFamily) {
     }
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with uplo, n, nrhs and
+// key_of's every field reaches choose(): synthetic rows whose winner changes with uplo, n, nrhs and
 // batch alone. BREAK (run 2026-10-26): key_of spells nrhs as 1. RED: exactly the nrhs probe of this test
-// and AutoReadsTheShippedTable (its nrhs-straddling cells), every CUDA type; every other potrs test GREEN.
+// and AutoFollowsTheRules (its nrhs-straddling cells), every CUDA type; every other potrs test GREEN.
 TYPED_TEST(PotrsTest, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     if (!this->fits(64, 8)) GTEST_SKIP() << "the fused family cannot run on this queue";
     const ScopedEnvVar clear("BATCHLAS_POTRS_ROUTE", nullptr);
-    const TableGuard restore;
-    const std::string dtype(select::dtype_name<T>());
+    const OrderGuard restore;
     const std::string devk = this->dev().key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("potrs.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("potrs." + dtype + "." + devk + ".txt",
-                       "# op=potrs dtype=" + dtype + " device=" + devk + " kernels=unknown\n"
-                       "# keys: uplo:exact n:log:2 nrhs:log batch:log\n"
-                       "uplo=L n=8 nrhs=2 batch=128 | fused 1 | trsm 2\n"
-                       "uplo=L n=8 nrhs=2 batch=32768 | trsm 1 | fused 2\n"
-                       "uplo=L n=8 nrhs=8 batch=128 | trsm 1 | fused 2\n"
-                       "uplo=L n=64 nrhs=2 batch=128 | trsm 1 | fused 2\n"
-                       "uplo=U n=8 nrhs=2 batch=128 | trsm 1 | fused 2\n");
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    test_support::use_rows("potrs", "uplo=L n=8 nrhs=2 batch=128 | fused | trsm\n"
+                                    "uplo=L n=8 nrhs=2 batch=32768 | trsm | fused\n"
+                                    "uplo=L n=8 nrhs=8 batch=128 | trsm | fused\n"
+                                    "uplo=L n=64 nrhs=2 batch=128 | trsm | fused\n"
+                                    "uplo=U n=8 nrhs=2 batch=128 | trsm | fused\n");
     struct Probe { Uplo uplo; int n, nrhs, batch; const char* expect; const char* field; };
     const Probe probes[] = {{Uplo::Lower, 8, 2, 128, "fused", "base"},   {Uplo::Lower, 8, 2, 32768, "trsm", "batch"},
                             {Uplo::Lower, 8, 8, 128, "trsm", "nrhs"},    {Uplo::Lower, 64, 2, 128, "trsm", "n"},
@@ -374,9 +366,9 @@ TYPED_TEST(PotrsTest, AutoReadsEveryKeyField) {
     }
 }
 
-// Auto against the shipped table of this device on both sides of the table's crossovers (nrhs 1/2 and
+// Auto against the shipped rules on both sides of the old crossovers (nrhs 1/2 and
 // 4/5 at n 16 and 64, the fused width 8/9, n 12/16, an off-grid batch), so a retune moves the expectation.
-TYPED_TEST(PotrsTest, AutoReadsTheShippedTable) {
+TYPED_TEST(PotrsTest, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_POTRS_ROUTE", nullptr);
     struct Cell { Uplo uplo; int n, nrhs, batch; };
@@ -385,12 +377,12 @@ TYPED_TEST(PotrsTest, AutoReadsTheShippedTable) {
                           {Uplo::Upper, 64, 4, 512},  {Uplo::Upper, 12, 8, 300},  {Uplo::Lower, 256, 2, 128},
                           {Uplo::Upper, 256, 8, 128}};
     for (Cell k : cells) {
-        if (TestFixture::BK == Backend::NETLIB) k.batch = std::min(k.batch, 16);  // no CPU table: the batch keys nothing
+        if (TestFixture::BK == Backend::NETLIB) k.batch = std::min(k.batch, 16);  // no CPU rules: the batch keys nothing
         const std::string label = std::string(ts::uplo_name(k.uplo)) + " n=" + std::to_string(k.n) + " nrhs=" + std::to_string(k.nrhs) +
                                   " batch=" + std::to_string(k.batch);
         auto p = this->sys(k.n, k.nrhs, k.batch, k.uplo, 41u + k.n);
         if (!this->factor(p)) continue;
-        const std::string want = test_utils::shipped_table_pick<C>(
+        const std::string want = test_utils::shipped_rule_pick<C>(
             "potrs", select::dtype_name<T>(), this->dev(),
             select::Key{{"uplo", ts::uplo_name(k.uplo)}, {"n", k.n}, {"nrhs", k.nrhs}, {"batch", k.batch}},
             [&] {
@@ -398,7 +390,7 @@ TYPED_TEST(PotrsTest, AutoReadsTheShippedTable) {
                 (void)this->factor(s);
                 this->solve(s);
             });
-        const std::string expect = want == test_utils::kNoTableEntryRuns ? "trsm" : want;
+        const std::string expect = want == test_utils::kNoRuleRuns ? "trsm" : want;
         EXPECT_EQ(traced_choice([&] { this->solve(p); }), expect) << label;
         EXPECT_VERIFY(T, verify::Check::solve, k.n, this->solve_res(p)) << "auto " << label;
     }
@@ -410,7 +402,7 @@ TYPED_TEST(PotrsTest, AutoReadsTheShippedTable) {
 // BREAK (run 2026-10-26): drop the forward-pass barrier between the block staging and the block solve in
 // getrs_fused.cc's potrs body. RED: this test and EachFamilySolves (fused), every CUDA type, and
 // PinnedCandidatesStraddle (double, cdouble); trsm and NETLIB GREEN. Re-run 2026-10-27: the same, plus (a race,
-// so per run) AutoReadsTheShippedTable and FusedMatchesPosv for some CUDA types, with either suite.
+// so per run) AutoFollowsTheRules and FusedMatchesPosv for some CUDA types, with either suite.
 TYPED_TEST(PotrsTest, SaturatingBatchOfIdenticalItemsIsBitIdentical) {
     using T = typename TestFixture::T;
     // A vendor-free host runs the fused (shared-local-memory) kernel too; with netlib the host runs LAPACKE.

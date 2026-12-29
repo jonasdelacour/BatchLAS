@@ -79,7 +79,7 @@ template <typename Scalar>
 BATCHLAS_INTERNAL_API unsigned geqrf_panel_reg_debug_launch(
     Queue& ctx, int m, int n);  // wg | leaf<<16; 0 = no fit
 
-// REQUIRED (empty throws): pass the public gemm, which makes its own table-driven choice.
+// REQUIRED (empty throws): pass the public gemm, which makes its own choice.
 template <typename Scalar>
 using GeqrfTrailingGemm = std::function<Event(
     Queue&,

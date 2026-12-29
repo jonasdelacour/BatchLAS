@@ -5,7 +5,7 @@
 The harness grid-searches the constants in `include/batchlas/tuning_params.hh` by running the
 benchmark executables in `build/benchmarks/`. What the constants are, their size buckets, the
 `BATCHLAS_TUNE_*` overrides, knobs that shadow each other and the tune-through-the-consumer rule:
-@ref perf_tuning. Kernel selection tables are a different tool, @ref tune_tool_readme.
+@ref perf_tuning. Kernel selection is separate, @ref design_rules_and_race.
 
 ## Workflow
 

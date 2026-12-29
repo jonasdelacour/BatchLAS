@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.2
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Batched Cholesky (`potrf`) and the positive-definite solve (`posv`): the native families, their capacity ceilings, the
 measurements behind each shipped window and constant, correctness traps and open debts. Selection is flat
 (@ref design_flat_selection); every window is a row of `tuned/potrf.*` or `tuned/posv.*`.

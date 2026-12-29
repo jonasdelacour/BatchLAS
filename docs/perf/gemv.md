@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.2 · measured 2026-08/09; sm_89 table transcribed, sm_120 table deep 2026-10-11
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Native batched `gemv` for all four scalar types and all three `transA`: the families, the five
 kernel bodies, the gates that pick a body, and the `complex<double>` transposed window. Box: RTX
 4090, 72 MB L2, **~950 GB/s achievable DRAM roof**. Ratios are `vendor_ms / native_ms` (above 1:
@@ -59,8 +62,7 @@ Keys are `trans:exact out:log red:log batch:log`; `out`/`red` are the
 352/353, `batch` 319/320). On sm_89 (transcribed), `cta` ranks first only for `complex<double>`,
 `trans=T`, `64 <= red <= 352`, `out >= 256`, `batch >= 320`; every other row ranks `vendor` first.
 The band is on `red_len`: a window written on `out_len` inverts. The deep sm_120 table ranks native
-first in most rows, in every type. `GemvTranscribedTable.RowsHoldTheTranscribedPreference`
-(`tests/gemv_candidates_tests.cc`) checks the sm_89 rows.
+first in most rows, in every type.
 
 ### The sub-route gates
 

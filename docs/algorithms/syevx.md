@@ -12,7 +12,7 @@ Dispatch and traps: @ref design_syevx; measurements: @ref perf_syevx.
 For Hermitian \f$A \in \mathbb{C}^{n \times n}\f$ with eigenvalues
 \f$\lambda_1 \le \dots \le \lambda_n\f$, find the \f$k\f$ largest or smallest eigenpairs, an index
 range \f$[i_l, i_u]\f$ or a value range \f$(v_l, v_u]\f$. `syevx_select_algorithm`
-([`src/ops/syevx/syevx.cc:L246-L330`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/syevx/syevx.cc#L246-L330)) picks the route by a fixed rule; there is no `tuned/` table.
+([`src/ops/syevx/syevx.cc:L246-L330`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/syevx/syevx.cc#L246-L330)) picks the route by a fixed rule.
 
 | Route | Method | Auto picks it when |
 |---|---|---|

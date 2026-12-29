@@ -217,8 +217,8 @@ Event syev_blocked_part(Queue& ctx,
 
     if (!want_vectors) {
         // Eigenvalues only: bisection straight off the tridiagonal, instead of an
-        // eigenvector D&C whose Z is discarded (`blocked` owns 32 < n <= 320 in values
-        // mode, the jobz=N rows of tuned/syev.<device>.txt). STEDC cannot simply
+        // eigenvector D&C whose Z is discarded (`blocked` is fastest at 32 < n <= 320 in
+        // values mode on the RTX 4090). STEDC cannot simply
         // be asked for NoEigenVectors -- see the NOTE below. STEDC and STEBZ
         // (order=Ascending) both return ascending eigenvalues.
         // evidence: docs/perf/syev.md#syev-stebz-values-only-in-the-blocked-solver-wp1

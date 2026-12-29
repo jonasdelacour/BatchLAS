@@ -23,7 +23,7 @@
 #include <src/ops/posv/choice.hh>
 #include <src/ops/potrf/choice.hh>
 #include <src/util/resident_capacity.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -188,8 +188,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return "<no posv trace line in: " + err + ">";
 }
 
-// Restores the embedded tables on scope exit, whatever a test installed.
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -647,7 +646,7 @@ TYPED_TEST(PosvCandidates, CanRunFalsePinsThrow) {
 
 // §5.3: spellings (case-folded) and the class words select their choice, via ScopedPin and via the environment. posv
 // has no vendor family, so bare `vendor` warns and runs Auto; bare `native` is Auto's pick
-// (whatever this device's table ranks first at n=16 nrhs=2: tiny on sm_89, measured on sm_120).
+// (the rules' first runnable kernel at n=16 nrhs=2).
 TYPED_TEST(PosvCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_POSV_ROUTE", nullptr);
@@ -728,58 +727,45 @@ TYPED_TEST(PosvCandidates, ScopedPinBeatsTheEnvironment) {
     EXPECT_EQ(traced_choice([&] { (void)this->run_auto(s); }), "cta") << "the inner pin did not restore the outer";
 }
 
-// Auto against the sm_89 transcribed table on a device that reads it (its own, or borrowed by
-// another sm device): hand-read rows straddling n (cfloat 24 vs 28 at nrhs 2) and nrhs (cfloat
-// n=28 at 2 vs 4), where both answers can run, so only the key decides.
-TYPED_TEST(PosvCandidates, AutoReadsTheSm89TranscribedTable) {
+// Auto against the shipped rules (shipped_rule_pick.hh) on rows straddling n (cfloat 24 vs 28 at
+// nrhs 2) and nrhs (cfloat n=28 at 2 vs 4), where more than one kernel can run.
+TYPED_TEST(PosvCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     const ScopedEnvVar clear("BATCHLAS_POSV_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const auto tables = select::tables_in_borrow_order("posv", dtype, select::device_of<B>(*this->ctx));
-    if (tables.empty() || tables.front()->device != "sm_89") GTEST_SKIP() << "this device does not read sm_89";
-    struct Row { const char* dtype; int n, nrhs; const char* expect; };
-    const Row rows[] = {{"cfloat", 24, 2, "tiny"}, {"cfloat", 28, 2, "cta"}, {"cfloat", 28, 4, "tiny"},
-                        {"float", 28, 2, "tiny"},  {"float", 32, 4, "tiny"}, {"float", 32, 5, "cta"},
-                        {"cdouble", 16, 4, "tiny"}, {"double", 32, 9, "blocked"}};
-    int checked = 0;
-    for (const Row& r : rows) {
-        if (dtype != r.dtype) continue;
+    const auto& d = select::device_of<B>(*this->ctx);
+    if (!test_utils::has_rules("posv", d)) GTEST_SKIP() << "a host queue takes the last resort";
+    struct Row { int n, nrhs; };
+    for (const Row& r : {Row{16, 4}, Row{24, 2}, Row{28, 2}, Row{28, 4}, Row{32, 4}, Row{32, 5}, Row{32, 9}})
         for (Uplo uplo : {Uplo::Lower, Uplo::Upper}) {
+            const char* word = uplo == Uplo::Lower ? "L" : "U";
+            const select::Key key{{"uplo", word}, {"n", r.n}, {"nrhs", r.nrhs}, {"batch", 512}};
+            const std::string want = test_utils::shipped_rule_pick<C>("posv", select::dtype_name<T>(), d, key, [&] {
+                auto q = make_sys<T>(r.n, r.nrhs, 512, uplo, 41u);
+                (void)this->run_auto(q);
+            });
+            const std::string what = std::string(word) + " n=" + std::to_string(r.n) + " nrhs=" + std::to_string(r.nrhs);
+            ASSERT_NE(want, test_utils::kNoRuleRuns) << what;
             auto p = make_sys<T>(r.n, r.nrhs, 512, uplo, 41u);
             std::vector<int32_t> info;
-            const std::string what = std::string(uplo == Uplo::Lower ? "L" : "U") + " n=" + std::to_string(r.n) +
-                                     " nrhs=" + std::to_string(r.nrhs);
-            EXPECT_EQ(traced_choice([&] { info = this->run_auto(p); }), r.expect) << what;
+            EXPECT_EQ(traced_choice([&] { info = this->run_auto(p); }), want) << what;
             if (!this->child_has_no_route(C{ps::Blocked{}}, p)) expect_solved(*this->ctx, p, info, what, !this->potrf_native(p));
-            ++checked;
         }
-    }
-    EXPECT_GT(checked, 0) << dtype;
 }
 
-// key_of's every field reaches choose(): a synthetic table for this device whose winner changes
+// key_of's every field reaches choose(): synthetic rows whose winner changes
 // with each of uplo, n, nrhs and batch alone. Fixing any field in key_of turns exactly its row
-// red; the transcribed tables cannot show uplo or batch, which they do not depend on.
+// red.
 TYPED_TEST(PosvCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     const ScopedEnvVar clear("BATCHLAS_POSV_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("posv.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("posv." + dtype + "." + dev + ".txt",
-                       "# op=posv dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: uplo:exact n:log:3 nrhs:log batch:log\n"
-                       "uplo=L n=8 nrhs=1 batch=128 | tiny 1 | cta 2 | blocked 3\n"
-                       "uplo=L n=8 nrhs=1 batch=32768 | cta 1 | tiny 2 | blocked 3\n"
-                       "uplo=L n=8 nrhs=4 batch=128 | blocked 1 | tiny 2 | cta 3\n"
-                       "uplo=L n=12 nrhs=1 batch=128 | cta 1 | blocked 2 | tiny 3\n"
-                       "uplo=U n=8 nrhs=1 batch=128 | blocked 1 | cta 2 | tiny 3\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("posv", "uplo=L n=8 nrhs=1 batch=128 | tiny | cta | blocked\n"
+                                   "uplo=L n=8 nrhs=1 batch=32768 | cta | tiny | blocked\n"
+                                   "uplo=L n=8 nrhs=4 batch=128 | blocked | tiny | cta\n"
+                                   "uplo=L n=12 nrhs=1 batch=128 | cta | blocked | tiny\n"
+                                   "uplo=U n=8 nrhs=1 batch=128 | blocked | cta | tiny\n");
     struct Probe { Uplo uplo; int n, nrhs, batch; const char* expect; const char* field; };
     const Probe probes[] = {{Uplo::Lower, 8, 1, 128, "tiny", "base"},
                             {Uplo::Lower, 8, 1, 32768, "cta", "batch"},
@@ -801,7 +787,7 @@ TYPED_TEST(PosvCandidates, AutoReadsEveryKeyField) {
 // in-process (test_support::coverage_lines).
 TYPED_TEST(PosvCandidates, CoverageRowCarriesNativeFlags) {
     using T = typename TestFixture::T;
-    std::string want_lo;  // this device's table decides the Lower n=8 nrhs=2 tier
+    std::string want_lo;  // the rules decide the Lower n=8 nrhs=2 tier
     {
         const ScopedEnvVar clear("BATCHLAS_POSV_ROUTE", nullptr);
         auto lo = make_sys<T>(8, 2, 2, Uplo::Lower, 51u);
@@ -847,37 +833,6 @@ TYPED_TEST(PosvCandidates, EmptyShapesNeverReachChoose) {
     Matrix<T, MatrixFormat::Dense> A(4, 4, 1), Bm(4, 0, 1);
     EXPECT_EQ((posv_buffer_size<B, T>(*this->ctx, A, Bm, Uplo::Lower)),
               (potrf_buffer_size<B, T>(*this->ctx, A, Uplo::Lower)));
-}
-
-// The transcribed sm_89 rows, read with Table::nearest directly so every device checks them:
-// the transcribed window (float/double/cdouble to their tier ceiling, cfloat above 24 only at
-// nrhs > 2) as the first entry, then cta, then blocked.
-TEST(PosvTranscribedTable, Sm89RowsHoldTheTranscribedWindow) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; const char* uplo; int n, nrhs, batch; const char* first; std::size_t len; };
-    const Row rows[] = {
-        {"cfloat", "L", 24, 2, 8192, "tiny", 3},  {"cfloat", "L", 28, 2, 8192, "cta", 2},
-        {"cfloat", "L", 28, 4, 8192, "tiny", 3},  {"cfloat", "U", 28, 2, 128, "cta", 2},
-        {"cdouble", "L", 16, 1, 8192, "tiny", 3}, {"cdouble", "U", 20, 1, 8192, "cta", 2},
-        {"float", "L", 32, 1, 32768, "tiny", 3},  {"float", "L", 36, 1, 32768, "cta", 2},
-        {"double", "U", 32, 64, 512, "tiny", 3},  {"double", "L", 1024, 64, 512, "cta", 2},
-    };
-    for (const Row& r : rows) {
-        const auto tables = select::tables_in_borrow_order("posv", r.dtype, select::device_from_key("sm_89"));
-        ASSERT_FALSE(tables.empty()) << r.dtype;
-        const select::Table& t = *tables.front();
-        ASSERT_EQ(t.device, "sm_89") << r.dtype;
-        const select::Key key{{"uplo", r.uplo}, {"n", r.n}, {"nrhs", r.nrhs}, {"batch", r.batch}};
-        const select::TableRow* row = t.nearest(key);
-        ASSERT_NE(row, nullptr) << t.file;
-        // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-        if (held.skip(row->timed)) continue;
-        const std::string what = t.file + ":" + std::to_string(row->line);
-        ASSERT_EQ(row->ranked.size(), r.len) << what;
-        EXPECT_EQ(row->ranked.front().spelling, r.first) << what;
-        EXPECT_EQ(row->ranked.back().spelling, "blocked") << what;
-    }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

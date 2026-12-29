@@ -6,7 +6,7 @@
 
 Batched dense and sparse linear algebra in SYCL. Every operation takes a batch of matrices and
 picks, per shape, between BatchLAS's own kernels and the vendor library (cuBLAS, cuSOLVER,
-cuSPARSE, host LAPACK), using per-GPU tuned tables.
+cuSPARSE, host LAPACK), timing its kernels on your GPU to pick the fastest.
 
 **Documentation: <https://jonasdelacour.github.io/BatchLAS/>** (C++ API, guides, design notes and
 every measurement behind a routing decision).
@@ -116,12 +116,13 @@ build at all: `-I BatchLAS/include` plus your SYCL flags
 - The API contract and the consumer recipe: [C++ API](../docs/cpp-api.md); a runnable outside
   project: [examples/consumer/](../examples/consumer/README.md).
 
-## Tune
+## Kernel selection
 
-Each op chooses its kernel from `tuned/<op>.<device>.txt`. A GPU without tables borrows the
-nearest device's and warns once, so retune new hardware with
-[batchlas_tune](../tools/tune/README.md). `BATCHLAS_<OP>_ROUTE=<choice>` pins one op's kernel
-(e.g. `BATCHLAS_GEMM_ROUTE=vendor`); `BATCHLAS_SELECT_TRACE=1` prints every choice.
+On a GPU, each op times its candidate kernels during the first calls of a shape and keeps the
+fastest; on the CPU it follows fixed rules ([how it works](../docs/design/rules-and-race.md)).
+`BATCHLAS_SELECT=rules` makes GPU queues follow fixed rules too, so every run picks the same kernels.
+`BATCHLAS_<OP>_ROUTE=<choice>` pins one op's kernel (e.g. `BATCHLAS_GEMM_ROUTE=vendor`);
+`BATCHLAS_SELECT_TRACE=1` prints every choice.
 
 ## License
 

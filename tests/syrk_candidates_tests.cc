@@ -21,7 +21,7 @@
 #include <src/ops/syrk/kernels/syrk_gram_tiles.hh>
 #include <src/ops/syrk/kernels/syrk_triangular_tiles.hh>
 #include <src/ops/syrk/choice.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 
 #include <algorithm>
@@ -210,22 +210,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return tail.substr(0, tail.find(' '));
 }
 
-struct TableGuard {
-    ~TableGuard() { select::testing::use_embedded_tables(); }
-};
-
-// Every embedded table but syrk's, plus `syrk_text` as this device's syrk table.
-void use_syrk_table(const std::string& dtype, const std::string& dev, const std::string& rows) {
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("syrk.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("syrk." + dtype + "." + dev + ".txt", "# op=syrk dtype=" + dtype + " device=" + dev +
-                                                                 " kernels=unknown\n"
-                                                                 "# keys: form:exact trans:exact n:log:2 k:log "
-                                                                 "batch:log\n" +
-                                                                 rows);
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
-}
+using test_support::OrderGuard;
 
 // A heterogeneous A or C has no route on any backend: one tile launch has one (n, k, ld, stride),
 // and
@@ -400,7 +385,7 @@ TYPED_TEST(SyrkCandidates, PinnedCandidatesStraddleTheirLimits) {
 }
 
 // Every (uplo, trans) on every candidate, ConjTrans included: real C is T, so every kernel runs
-// it. Auto keeps C on the vendor (the trans=C rows); vendor-free it takes the native kernel.
+// it. Auto takes gram at n = 48, and at n = 200, batch 2 the vendor, or triangular without one.
 TYPED_TEST(SyrkCandidates, EveryCombinationOnEveryCandidate) {
     using T = typename TestFixture::T;
     for (const Spec base : {Spec{48, 37, 3}, Spec{200, 53, 2}})
@@ -424,7 +409,7 @@ TYPED_TEST(SyrkCandidates, EveryCombinationOnEveryCandidate) {
                 }
                 const std::string got = this->auto_choice(p);
                 if (t == Transpose::ConjTrans)
-                    EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : (s.n <= 128 ? "gram" : "triangular")) << label(s);
+                    EXPECT_EQ(got, s.n <= 128 ? "gram" : TestFixture::kVendor ? "vendor" : "triangular") << label(s);
                 EXPECT_TRUE(correct(*this->ctx, p)) << "auto " << label(s) << " -> " << got;
             }
 }
@@ -651,11 +636,11 @@ TYPED_TEST(SyrkCandidates, HeterogeneousBatchHasNoRoute) {
 }
 
 // §5.3: spellings (case-folded) and the class words, via ScopedPin and via the environment.
-// Bare `native` is the row's best runnable non-vendor; bare `vendor` falls back to Auto (with
+// Bare `native` is the best runnable non-vendor; bare `vendor` falls back to Auto (with
 // the warning) where there is no vendor.
 TYPED_TEST(SyrkCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
-    // float: gram cannot run and the transcribed rule takes the vendor (tall, n in 129..256); double: gram.
+    // float: gram cannot run and the order below takes the next arm (tall, n in 129..256); double: gram.
     const Spec s = TestFixture::kNative ? Spec{200, 53, 2} : Spec{96, 20, 3};
     std::string auto_pick;
     {
@@ -693,12 +678,11 @@ TYPED_TEST(SyrkCandidates, ClassWordsAndSpellings) {
               }),
               "gram");
     EXPECT_TRUE(correct(*this->ctx, p));
-    // The row is this test's own: a shipped table may rank another family first (apple_m5_max).
-    const std::string dtype(select::dtype_name<T>()), dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    const std::string row = " trans=N n=96 k=20 batch=3 | gram 1 | " +
-                            std::string(TestFixture::kNative ? "triangular" : "vendor") + " 2\n";
-    const TableGuard restore;
-    use_syrk_table(dtype, dev, "form=sq" + row + "form=tall" + row + "form=wide" + row);
+    // The row is this test's own: the shipped rules may rank another family first.
+    const std::string row = " trans=N n=96 k=20 batch=3 | gram | " +
+                            std::string(TestFixture::kNative ? "triangular" : "vendor") + "\n";
+    const OrderGuard restore;
+    test_support::use_rows("syrk", "form=sq" + row + "form=tall" + row + "form=wide" + row);
     auto q = make_prob<T>(Spec{96, 20, 3});
     EXPECT_EQ(traced_choice([&] {
                   const Pin pin("syrk", std::string_view("native"));
@@ -735,11 +719,11 @@ TYPED_TEST(SyrkCandidates, ScopedPinBeatsTheEnvironment) {
     EXPECT_TRUE(correct(*this->ctx, r));
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh), on each side of every
-// transcribed threshold: gram 128|129, the batch floor of the 3-tile band (26|27) and of the
+// Auto against the shipped rules (shipped_rule_pick.hh), on each side of every
+// old threshold: gram 128|129, the batch floor of the 3-tile band (26|27) and of the
 // 13-tile band (1|2), n 256|257, k 7|8, all three forms, N, T and C. A row with no runnable entry
 // (vendor-free double, say) must throw NoRouteError.
-TYPED_TEST(SyrkCandidates, AutoReadsTheTranscribedTable) {
+TYPED_TEST(SyrkCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     // form spelled by hand (2 min >= max: sq; n > 2k: tall; else wide), never via form_of.
@@ -755,13 +739,13 @@ TYPED_TEST(SyrkCandidates, AutoReadsTheTranscribedTable) {
             const char* word = t == Transpose::NoTrans ? "N" : (t == Transpose::Trans ? "T" : "C");
             const select::Key key{{"form", r.form}, {"trans", word}, {"n", r.n}, {"k", r.k}, {"batch", r.batch}};
             const ScopedEnvVar clear("BATCHLAS_SYRK_ROUTE", nullptr);
-            const std::string want = test_utils::shipped_table_pick<C>("syrk", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
+            const std::string want = test_utils::shipped_rule_pick<C>("syrk", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
                                                                        key, [&] {
                                                                            auto q = make_prob<T>(s);
                                                                            this->run(q);
                                                                        });
             auto p = make_prob<T>(s);
-            if (want == test_utils::kNoTableEntryRuns) {
+            if (want == test_utils::kNoRuleRuns) {
                 // A vendor-only row vendor-free: the last resort, whose first entry runs every GPU shape.
                 EXPECT_EQ(this->auto_choice(p), "triangular") << label(s);
                 continue;
@@ -771,21 +755,19 @@ TYPED_TEST(SyrkCandidates, AutoReadsTheTranscribedTable) {
         }
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with form,
+// key_of's every field reaches choose(): synthetic rows whose winner changes with form,
 // trans, n, k (op(A)'s inner extent, so Trans reads A.rows) and batch alone. Breaking a field in
 // key_of turns exactly its probe red. Double alternates gram with the vendor, so it needs one.
 TYPED_TEST(SyrkCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     if (!TestFixture::kNative && !TestFixture::kVendor) GTEST_SKIP() << "double's only alternative is the vendor";
     const ScopedEnvVar clear("BATCHLAS_SYRK_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
     const std::string alt = TestFixture::kNative ? "triangular" : "vendor";
-    const std::string ga = " | gram 1 | " + alt + " 2\n", ag = " | " + alt + " 1 | gram 2\n";
-    const TableGuard restore;
+    const std::string ga = " | gram | " + alt + "\n", ag = " | " + alt + " | gram\n";
+    const OrderGuard restore;
     // N: gram only at the base cell. T: alt at the base cell, gram at k=100 and on the wide row.
     // C: one row, at batch 1024, where N and T both say alt.
-    use_syrk_table(dtype, dev,
+    test_support::use_rows("syrk",
                    "form=sq trans=N n=64 k=64 batch=16" + ga + "form=sq trans=N n=64 k=64 batch=1024" + ag +
                        "form=sq trans=N n=96 k=64 batch=16" + ag + "form=sq trans=N n=64 k=100 batch=16" + ag +
                        "form=tall trans=N n=64 k=16 batch=16" + ag + "form=wide trans=N n=16 k=64 batch=16" + ag +
@@ -820,15 +802,13 @@ TYPED_TEST(SyrkCandidates, TraceLineCarriesTheKey) {
     }
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort: triangular
+// With an order naming only the vendor, a vendor-free build takes the last resort: triangular
 // for float, gram for double at n <= 128; double past 128 has no route (NoRouteError).
 TYPED_TEST(SyrkCandidates, VendorFreeLastResort) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_SYRK_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    const TableGuard restore;
-    use_syrk_table(dtype, dev, "form=tall trans=N n=200 k=8 batch=128 | vendor 1\n");
+    const OrderGuard restore;
+    test_support::use_rows("syrk", "form=tall trans=N n=200 k=8 batch=128 | vendor\n");
     for (const Spec& s : {Spec{200, 9, 3}, Spec{64, 9, 3}}) {
         auto p = make_prob<T>(s);
         std::string want = "vendor";
@@ -954,7 +934,7 @@ TYPED_TEST(SyrkCandidatesCpu, CpuQueueRunsNoNativeFamily) {
                 << select::to_string(c);
             EXPECT_TRUE(correct(*this->ctx, p)) << select::to_string(c);
         }
-        // The CPU borrows no GPU table (select.cc), so Auto walks syrk's last resort, triangular first.
+        // A CPU queue has no rules here, so Auto walks syrk's last resort, triangular first.
         auto p = make_prob<T>(s);
         const std::string line = traced_line([&] {
             (void)syrk<B, T>(*this->ctx, p.A(), p.Cv(), p.alpha, p.beta, s.uplo, s.trans);
@@ -991,78 +971,6 @@ TYPED_TEST(SyrkCandidatesCpu, HeterogeneousBatchHasNoRoute) {
     if (!this->ctx) GTEST_SKIP() << "no queue";
     if (this->ctx->device().type == DeviceType::GPU) GTEST_SKIP() << "a GPU queue";
     expect_heterogeneous_has_no_route<TypeParam::BackendVal, typename TypeParam::ScalarType>(*this->ctx);
-}
-
-// The sm_89 transcription (no GPU): each table holds exactly choice.hh's grid (the full product
-// for N and T, the n axis at k = batch = 1 for C), every row untimed under
-// source=transcribed:ff340fc6; every syrk table's keys line is choice.hh's key_names. sm_120 is
-// deep-measured since 2026-10-09 (tuned_tables_tests checks its provenance).
-TEST(SyrkTranscribedTable, RowsAreExactlyTheChoiceGridOnSm89) {
-    std::set<std::string> want;
-    for (const char* f : {"sq", "tall", "wide"})
-        for (std::string_view t : sk::grid_trans)
-            for (int n : sk::grid_n)
-                for (int k : sk::grid_k)
-                    for (int b : sk::grid_batch)
-                        if (t != "C" || (k == 1 && b == 1))
-                            want.insert(std::string(f) + " " + std::string(t) + " " + std::to_string(n) + " " +
-                                        std::to_string(k) + " " + std::to_string(b));
-    std::string keys = "# keys:";
-    for (auto k : sk::key_names) keys += " " + std::string(k);
-    for (const char* dt : {"float", "double"}) {
-        for (const char* dev : {"sm_89"}) {
-            const auto tables = select::tables_in_borrow_order("syrk", dt, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << dt << " " << dev;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << dt;
-            std::set<std::string> got;
-            for (const auto& row : t.rows) {
-                ASSERT_EQ(row.keys.size(), 5u) << t.file << ":" << row.line;
-                const std::string key =
-                    row.keys[0] + " " + row.keys[1] + " " + row.keys[2] + " " + row.keys[3] + " " + row.keys[4];
-                got.insert(key);
-            }
-            EXPECT_EQ(got, want) << t.file;
-            EXPECT_EQ(t.rows.size(), want.size()) << t.file;
-        }
-        for (const auto& e : select::embedded_tables())
-            if (std::string_view(e.name).rfind(std::string("syrk.") + dt + ".", 0) == 0)
-                EXPECT_NE(std::string(e.text).find("\n" + keys + "\n"), std::string::npos) << e.name;
-    }
-    for (const char* dt : {"cfloat", "cdouble"})
-        for (const auto& e : select::embedded_tables())
-            EXPECT_NE(std::string_view(e.name).rfind(std::string("syrk.") + dt + ".", 0), 0u)
-                << e.name << ": syrk is real-only";
-}
-
-// Spot rows through Table::nearest, off the grid: the transcribed rule's decision at the snapped cell.
-TEST(SyrkTranscribedTable, OffGridRowsHoldTheTranscribedRule) {
-    struct Row { const char* dtype; const char* t; int n, k, batch; const char* ranked; };
-    const Row rows[] = {{"float", "N", 100, 3000, 7, "gram|triangular|vendor|"},
-                        {"float", "T", 140, 150, 9, "triangular|vendor|"},
-                        {"float", "N", 140, 30, 9, "vendor|triangular|"},
-                        {"float", "T", 400, 50, 20, "triangular|vendor|"},
-                        {"float", "N", 400, 50, 12, "vendor|triangular|"},
-                        {"float", "N", 3000, 4, 32768, "vendor|triangular|"},
-                        {"float", "T", 3000, 9000, 1, "triangular|vendor|"},
-                        {"float", "C", 100, 3000, 7, "vendor|gram|triangular|"},
-                        {"float", "C", 3000, 9000, 1, "vendor|triangular|"},
-                        {"double", "N", 100, 3, 50000, "gram|vendor|"},
-                        {"double", "T", 140, 140, 50, "vendor|"},
-                        {"double", "C", 100, 3, 50000, "vendor|gram|"},
-                        {"double", "C", 140, 140, 50, "vendor|"}};
-    for (const Row& r : rows) {
-        const auto tables = select::tables_in_borrow_order("syrk", r.dtype, select::device_from_key("sm_89"));
-        ASSERT_FALSE(tables.empty());
-        const select::Key key{
-            {"form", sk::form_of(r.n, r.k)}, {"trans", r.t}, {"n", r.n}, {"k", r.k}, {"batch", r.batch}};
-        const select::TableRow* row = tables.front()->nearest(key);
-        ASSERT_NE(row, nullptr);
-        std::string ranked;
-        for (const auto& e : row->ranked) ranked += e.spelling + "|";
-        EXPECT_EQ(ranked, r.ranked) << r.dtype << " " << r.t << " n=" << r.n << " k=" << r.k << " batch=" << r.batch
-                                    << " (line " << row->line << ")";
-    }
 }
 
 }  // namespace

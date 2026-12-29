@@ -2,7 +2,7 @@
 // ormqr's flat-selection suite (docs/design/flat-kernel-selection.md §8): every candidate
 // pinned on shapes straddling its limits, pinned-equals-direct bit for bit, a saturating batch,
 // can_run equals launch, the exact workspace in a poisoned arena, the pin rules, key fields,
-// coverage and the transcribed tables.
+// coverage and synthetic orders.
 
 #include <gtest/gtest.h>
 
@@ -21,7 +21,7 @@
 #include <batchlas/verify/tolerance.hh>
 
 #include <src/ops/ormqr/choice.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -207,18 +207,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("ormqr", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
-
-// A table set with this device's ormqr table for `dtype` replaced by `text`.
-void install_table(const std::string& dtype, const std::string& dev, const std::string& rows) {
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("ormqr.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("ormqr." + dtype + "." + dev + ".txt",
-                       "# op=ormqr dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: side:exact trans:exact m:log k:log q:log batch:log\n" + rows);
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
-}
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -592,11 +581,11 @@ TYPED_TEST(OrmqrCandidates, RetiredProviderVariableIsNotRead) {
     }
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh). Complex-Trans calls are
+// Auto against the shipped rules (shipped_rule_pick.hh). Complex-Trans calls are
 // refused before choose() (ComplexTransIsRefusedUnderEveryPin), so they are not probed.
-TYPED_TEST(OrmqrCandidates, AutoReadsTheTranscribedTable) {
+TYPED_TEST(OrmqrCandidates, AutoFollowsTheRules) {
     if (this->ctx->device().type != DeviceType::GPU)
-        GTEST_SKIP() << "a host reads no shipped table; the last-resort case covers it";
+        GTEST_SKIP() << "a host has no rules; the last-resort case covers it";
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     for (const Spec& s : {Spec{Side::Left, Transpose::NoTrans, 9, 9, 2, 300}, Spec{Side::Right, Transpose::ConjTrans, 70, 3, 40, 128},
@@ -606,35 +595,33 @@ TYPED_TEST(OrmqrCandidates, AutoReadsTheTranscribedTable) {
         const select::Key key{{"side", s.side == Side::Left ? "L" : "R"},
                               {"trans", s.trans == Transpose::NoTrans ? "N" : (s.trans == Transpose::Trans ? "T" : "C")},
                               {"m", s.m}, {"k", s.k}, {"q", s.q}, {"batch", s.batch}};
-        const std::string want = test_utils::shipped_table_pick<C>("ormqr", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
+        const std::string want = test_utils::shipped_rule_pick<C>("ormqr", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
                                                                    key, [&] {
                                                                        auto q = make_apply<T>(s);
                                                                        this->run(q);
                                                                    });
-        ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+        ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
         EXPECT_EQ(this->auto_choice(p), want) << label(s);
         expect_applied(*this->ctx, p, "auto " + label(s));
     }
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with side,
+// key_of's every field reaches choose(): synthetic rows whose winner changes with side,
 // trans (T and C kept apart), m, k, q and batch alone. Needs the vendor to tell winners apart.
 TYPED_TEST(OrmqrCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     if (!TestFixture::kVendor) GTEST_SKIP() << "only blocked can run, so no key can change the choice";
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    const TableGuard restore;
-    install_table(dtype, dev,
-                  "side=L trans=N m=16 k=8 q=8 batch=128 | blocked 1 | vendor 2\n"
-                  "side=L trans=N m=16 k=8 q=8 batch=32768 | vendor 1 | blocked 2\n"
-                  "side=L trans=N m=16 k=8 q=512 batch=128 | vendor 1 | blocked 2\n"
-                  "side=L trans=N m=16 k=1 q=8 batch=128 | vendor 1 | blocked 2\n"
-                  "side=L trans=N m=1024 k=8 q=8 batch=128 | vendor 1 | blocked 2\n"
-                  "side=L trans=C m=16 k=8 q=8 batch=128 | vendor 1 | blocked 2\n"
-                  "side=L trans=T m=16 k=8 q=8 batch=128 | blocked 1 | vendor 2\n"
-                  "side=R trans=N m=16 k=8 q=8 batch=128 | vendor 1 | blocked 2\n"
-                  "side=R trans=N m=16 k=8 q=512 batch=128 | blocked 1 | vendor 2\n");
+    const OrderGuard restore;
+    test_support::use_rows("ormqr",
+                  "side=L trans=N m=16 k=8 q=8 batch=128 | blocked | vendor\n"
+                  "side=L trans=N m=16 k=8 q=8 batch=32768 | vendor | blocked\n"
+                  "side=L trans=N m=16 k=8 q=512 batch=128 | vendor | blocked\n"
+                  "side=L trans=N m=16 k=1 q=8 batch=128 | vendor | blocked\n"
+                  "side=L trans=N m=1024 k=8 q=8 batch=128 | vendor | blocked\n"
+                  "side=L trans=C m=16 k=8 q=8 batch=128 | vendor | blocked\n"
+                  "side=L trans=T m=16 k=8 q=8 batch=128 | blocked | vendor\n"
+                  "side=R trans=N m=16 k=8 q=8 batch=128 | vendor | blocked\n"
+                  "side=R trans=N m=16 k=8 q=512 batch=128 | blocked | vendor\n");
     struct Probe { Side side; Transpose t; int m, k, q, batch; const char* expect; const char* field; };
     const char* t_pick = "blocked";  // complex Trans is refused before choose(): skipped below
     const Probe probes[] = {{Side::Left, Transpose::NoTrans, 16, 8, 8, 128, "blocked", "base"},
@@ -672,13 +659,11 @@ TYPED_TEST(OrmqrCandidates, TraceKeyFollowsSideAndKeepsTrans) {
     }
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort, blocked.
+// With an order naming only the vendor, a vendor-free build takes the last resort, blocked.
 TYPED_TEST(OrmqrCandidates, VendorFreeLastResortIsBlocked) {
     using T = typename TestFixture::T;
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    const TableGuard restore;
-    install_table(dtype, dev, "side=L trans=N m=16 k=8 q=8 batch=128 | vendor 1\n");
+    const OrderGuard restore;
+    test_support::use_rows("ormqr", "side=L trans=N m=16 k=8 q=8 batch=128 | vendor\n");
     const Spec s{Side::Left, Transpose::NoTrans, 20, 10, 3, 2};
     auto p = make_apply<T>(s);
     std::string all;
@@ -686,7 +671,7 @@ TYPED_TEST(OrmqrCandidates, VendorFreeLastResortIsBlocked) {
     const std::string got = traced_choice([&] { this->run(p); }, &all);
     EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "blocked");
     if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-    expect_applied(*this->ctx, p, "vendor-only table");
+    expect_applied(*this->ctx, p, "vendor-only order");
 }
 
 // The coverage row (§5.6): the real backend (never AUTO), m/n/k from A, side,
@@ -731,8 +716,8 @@ TYPED_TEST(OrmqrCandidates, CoverageRowCarriesBackendKeyAndNativeFlags) {
     }
 }
 // On a CPU queue with netlib the native family cannot run: a blocked pin throws, Auto is the vendor
-// (the old route table's `!is_gpu` gate). A vendor-free host runs blocked.
-// route without one) -- the old route table's `!is_gpu` gate.
+// (the old router's `!is_gpu` gate). A vendor-free host runs blocked.
+// route without one) -- the old router's `!is_gpu` gate.
 template <typename Config>
 class OrmqrCandidatesCpu : public test_utils::BatchLASTest<Config> {};
 TYPED_TEST_SUITE(OrmqrCandidatesCpu, Types);
@@ -777,34 +762,6 @@ TYPED_TEST(OrmqrCandidatesCpu, CpuQueueRunsNoNativeFamily) {
     } else {
         EXPECT_THROW(call(), batchlas::NoRouteError);
     }
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every device checks them:
-// blocked | vendor except complex Trans (vendor alone), on and off the grid. sm_120 is
-// deep-measured since 2026-10-09 (tuned_tables_tests checks its provenance).
-TEST(OrmqrTranscribedTable, RowsHoldTheTranscribedPreferenceOnSm89) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; const char* side; const char* trans; int m, k, q, batch; const char* first; std::size_t len; };
-    const Row rows[] = {{"float", "L", "T", 8, 8, 32, 128, "blocked", 2},    {"double", "R", "C", 3000, 7, 1, 99, "blocked", 2},
-                        {"cfloat", "L", "T", 64, 1, 1024, 2048, "vendor", 1}, {"cfloat", "R", "C", 5, 2, 3, 4, "blocked", 2},
-                        {"cdouble", "R", "T", 512, 512, 2, 32768, "vendor", 1}, {"cdouble", "L", "N", 1, 1, 1, 1, "blocked", 2}};
-    for (const char* dev : {"sm_89"})
-        for (const Row& r : rows) {
-            const auto tables = select::tables_in_borrow_order("ormqr", r.dtype, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << r.dtype;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << r.dtype;
-            const select::Key key{{"side", r.side}, {"trans", r.trans}, {"m", r.m}, {"k", r.k}, {"q", r.q}, {"batch", r.batch}};
-            const select::TableRow* row = t.nearest(key);
-            ASSERT_NE(row, nullptr) << t.file;
-            // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-            if (held.skip(row->timed)) continue;
-            const std::string what = t.file + ":" + std::to_string(row->line);
-            ASSERT_EQ(row->ranked.size(), r.len) << what;
-            EXPECT_EQ(row->ranked.front().spelling, r.first) << what;
-            EXPECT_EQ(row->ranked.back().spelling, "vendor") << what;
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

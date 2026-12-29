@@ -22,7 +22,7 @@ with_backend(ctx, [&](auto B) { return gemm<B.value, T>(ctx, ...); });
   (`with_backend_for<T>`); the plain `with_backend` callable must not name those types for it.
 - Naming a backend never pins a kernel. Flat selection inside the entry point picks the kernel;
   `BATCHLAS_<OP>_ROUTE` pins it. See [flat kernel selection](flat-kernel-selection.md) and
-  @ref selection_tables.
+  @ref op_kernels.
 - Two spellings: `gemm(ctx, ...)` takes the backend from the queue, `gemm<B>(ctx, ...)` fixes it.
   Library code under `src/ops/` must use `<B>`, because the runtime spelling reads
   `ctx.backend()` instead of the `B` the algorithm was instantiated for.
@@ -204,8 +204,8 @@ can never be selected. Call them as
 Two calls with identical arguments (the same input bits, `ld`, batch `stride`, batch size, `uplo`
 and jobz) return the same bits when they run on the same device, under the same route and from the
 same build. The route is the same under a pin (`BATCHLAS_<OP>_ROUTE`, `select::ScopedPin`), or under
-Auto with the same tables and settings: a retune, `BATCHLAS_TUNED_DIR` or a different device can
-change the route, and a different route gives different rounding. Nothing is promised across
+Auto with `BATCHLAS_SELECT=rules` and the same settings. A race, the default on GPU queues, changes the
+route between calls until it settles, a different device can change it too, and a different route gives different rounding. Nothing is promised across
 devices, builds, compilers or vendor-library versions.
 
 - **Tested:** `SyevTest.PinnedRouteIsBitwiseRepeatable` and its heavy-tier

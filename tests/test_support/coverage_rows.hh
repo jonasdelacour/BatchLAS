@@ -11,13 +11,17 @@
 #include <src/select/select.hh>
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -128,10 +132,49 @@ std::vector<std::string> coverage_lines(Run&& run) {
     return captured_lines(std::forward<Run>(run));
 }
 
-/// Puts the embedded tuned tables back when a test that loaded synthetic ones ends.
-struct TableGuard {
-    ~TableGuard() { batchlas::select::testing::use_embedded_tables(); }
+/// Puts the ops' own rules back when a test that called use_rows ends.
+struct OrderGuard {
+    ~OrderGuard() { batchlas::select::testing::clear_orders(); }
 };
+
+/// Ranks `op`'s kernels by `rows`, one "field=value ... | best | next ..." line each: a call takes the row
+/// with the fewest different words, then the least summed |log2| distance in the numbers.
+inline void use_rows(std::string_view op, const std::string& rows) {
+    struct Row {
+        std::vector<std::pair<std::string, std::string>> key;
+        std::vector<std::string> ranked;
+    };
+    std::vector<Row> parsed;
+    std::istringstream in(rows);
+    for (std::string line; std::getline(in, line);) {
+        Row r;
+        bool ranks = false;
+        std::istringstream words(line);
+        for (std::string w; words >> w;) {
+            const auto eq = w.find('=');
+            if (w == "|") ranks = true;
+            else if (ranks) r.ranked.push_back(w);
+            else r.key.emplace_back(w.substr(0, eq), w.substr(eq + 1));
+        }
+        parsed.push_back(std::move(r));
+    }
+    batchlas::select::testing::set_order(op, [parsed](std::string_view, const batchlas::select::Key& key) {
+        const Row* best = nullptr;
+        std::pair<int, double> least;
+        for (const Row& r : parsed) {
+            std::pair<int, double> d{0, 0.0};
+            for (const auto& [name, value] : r.key) {
+                const auto f = std::find_if(key.begin(), key.end(), [&](const auto& k) { return k.name == name; });
+                if (f == key.end()) throw std::logic_error("use_rows: the key has no field " + name);
+                if (std::isdigit(static_cast<unsigned char>(value[0])))
+                    d.second += std::abs(std::log2(std::stod(f->value) / std::stod(value)));
+                else d.first += f->value != value;
+            }
+            if (!best || d < least) best = &r, least = d;
+        }
+        return best->ranked;
+    });
+}
 
 /// The first `op` select-trace line (`<op> ... -> <choice> ...`) `run` prints with the trace on, or
 /// `<no <op> trace line in: ...>`; `all` receives the whole captured stderr.

@@ -1,4 +1,4 @@
-/* benchviz: shared by dashboard.html and tuning.html. */
+/* benchviz: dashboard.html. */
 :root {
   color-scheme: light;
   --page: #fafaf9; --surface: #ffffff; --sunken: #f3f3f1; --hover: #f0f0ed;
@@ -228,6 +228,3 @@ dialog .acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 1
 dialog .acts a, dialog .acts button { font-size: 13px; color: #111; background: #fff; border: 1px solid #dcdbd7; border-radius: 7px; padding: 5px 12px; text-decoration: none; }
 
 /* ---------------------------------------------------------------- page switch: Benchmarks | Tuning */
-.pages a { border-radius: 6px; padding: 4px 11px; font-size: 12.5px; color: var(--ink-2); text-decoration: none; white-space: nowrap; }
-.pages a.on { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--hair), 0 1px 2px rgba(0,0,0,.05); }
-@media (max-width: 760px) { .pages a { padding: 4px 8px; } }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // pbtrf and pbtrs: Cholesky of batched Hermitian positive definite band matrices and the solve with
-// it, LAPACK ?pbtrf and ?pbtrs, on a sliding window (src/kernels/common/band_window.hh). No tuned
-// table and no workspace. evidence: docs/algorithms/band.md
+// it, LAPACK ?pbtrf and ?pbtrs, on a sliding window (src/kernels/common/band_window.hh). No second
+// kernel and no workspace. evidence: docs/algorithms/band.md
 
 #include <batchlas/blas/functions/pbtrf.hh>
 #include <batchlas/blas/options.hh>

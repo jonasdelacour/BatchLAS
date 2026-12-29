@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// gesv (flat-kernel-selection.md §4.3, R1; docs/design/flat-kernel-selection.md#phase-5-gesv): select::run
-// takes the first entry of the nearest tuned/gesv.<device>.txt row that can_run() admits. Tiny is
-// the fused LU factor-and-solve kernel; Blocked composes the public getrf and getrs, and each child picks
-// its own kernel. No vendor ships a batched gesv, so there is no vendor arm.
+// gesv (flat-kernel-selection.md §4.3, R1; docs/design/flat-kernel-selection.md#phase-5-gesv):
+// select::run takes the first kernel in the op's rules (or race) that can_run() admits. Tiny is the fused
+// LU factor-and-solve kernel; Blocked composes the public getrf and getrs, and each child picks its own
+// kernel. No vendor ships a batched gesv, so there is no vendor arm.
 
 #include <batchlas/backend_config.h>
 
@@ -31,7 +31,7 @@ using select::overloaded;
 template <typename Scalar>
 using MV = MatrixView<Scalar, MatrixFormat::Dense>;
 
-// No table reads `batch`; a race times one batch size.
+// No rule reads `batch`; a race times one batch size.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& B) {
     return {{"n", A.rows()}, {"nrhs", B.cols()}, {"batch", A.batch_size()}};

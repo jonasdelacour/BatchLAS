@@ -6,7 +6,7 @@
 pivoting (LAPACK `?gtsv` [1]). `pttrf` factors a Hermitian positive definite tridiagonal as
 \f$L D L^H\f$ and `pttrs` solves with the factor (`?pttrf`, `?pttrs` [2, 3]). Each is one recurrence for
 every backend, shape and scalar type; only the data layout decides how it reads memory. There is no
-tuned table and no workspace.
+kernel selection and no workspace.
 
 ## gtsv: elimination with row interchanges
 

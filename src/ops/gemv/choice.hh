@@ -18,7 +18,7 @@ struct Vendor : select::NoFields<"vendor"> {};  ///< backend::gemv_vendor; any s
 
 using GemvChoice = std::variant<Cta, Direct, Vendor>;  ///< fieldless: body and segment width W derived in the drivers
 
-template <typename Scalar>  /// Every compiled choice, in tie-break order: the transcribed ladder.
+template <typename Scalar>  /// Every compiled choice, in fallback order.
 constexpr auto candidates() { return select::all_of<GemvChoice>(); }
 
 /// can_run's device terms (host-callable for tests). Cta body 3 is reqd_sub_group_size(32).
@@ -31,12 +31,6 @@ inline bool device_allows(const GemvChoice& c, const select::Device& d, bool tra
 inline constexpr std::array<std::string_view, 2> last_resort{"vendor", "direct"};  ///< CPU: vendor, else direct (no GPU gate)
 inline constexpr select::OpSpec spec{Op::gemv, select::Lib::level3, {last_resort}};  ///< op, vendor library, rules
 
-/// Keys: trans exact (ConjTrans folds to T); out, red: y and x lengths (swap with trans). Work \f$\sim \mathit{out} \cdot \mathit{red} \cdot \mathit{batch}\f$.
-inline constexpr std::array<std::string_view, 4> key_names{"trans:exact", "out:log", "red:log", "batch:log"};
-
-/// Both sides of every transcribed threshold plus a coarse log grid; the transcriber spells the same.
-inline constexpr std::array<int, 8> grid_out{1, 8, 64, 255, 256, 1024, 4096, 32768};
-inline constexpr std::array<int, 11> grid_red{1, 8, 32, 63, 64, 128, 352, 353, 1024, 4096, 32768};
-inline constexpr std::array<int, 8> grid_batch{1, 16, 128, 319, 320, 1024, 8192, 32768};
+// Rule keys: trans (ConjTrans folds to T), out and red (the lengths of y and x), batch.
 
 }  // namespace batchlas::ops::gemv

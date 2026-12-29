@@ -7,7 +7,7 @@ add_library(batchlas_core_obj OBJECT
     #util/sycl-util-impl.cc
 )
 add_library(batchlas_backends_obj OBJECT)
-# Flat kernel selection: src/select/*.cc, the tuned-tables TU and every src/ops/<op>/<op>.cc. Compiled
+# Flat kernel selection: src/select/*.cc and every src/ops/<op>/<op>.cc. Compiled
 # unconditionally; the vendor calls inside are `if constexpr`-gated on the BATCHLAS_HAS_* macros.
 add_library(batchlas_selection_obj OBJECT)
 # These carry the VENDOR wrapper TUs, so they exist only when that family's TUs
@@ -170,23 +170,8 @@ endif()
 # Add source files from subdirectories
 add_subdirectory(backends)
 
-# Flat kernel selection (src/select/). tuned/*.txt are
-# embedded into one generated TU; the CONFIGURE_DEPENDS glob reconfigures when a table
-# appears or disappears, DEPENDS regenerates when one changes.
-file(GLOB BATCHLAS_TUNED_TABLES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/tuned/*.txt")
-set(BATCHLAS_TUNED_TABLES_CC "${PROJECT_BINARY_DIR}/generated/select/tuned_tables.cc")
-add_custom_command(
-    OUTPUT "${BATCHLAS_TUNED_TABLES_CC}"
-    COMMAND "${CMAKE_COMMAND}"
-            "-DTUNED_DIR=${PROJECT_SOURCE_DIR}/tuned"
-            "-DOUT=${BATCHLAS_TUNED_TABLES_CC}"
-            "-DSELECT_HH=${CMAKE_CURRENT_SOURCE_DIR}/select/select.hh"
-            -P "${PROJECT_SOURCE_DIR}/cmake/BatchLASEmbedTables.cmake"
-    DEPENDS ${BATCHLAS_TUNED_TABLES} "${PROJECT_SOURCE_DIR}/cmake/BatchLASEmbedTables.cmake"
-    COMMENT "Embedding tuned selection tables"
-    VERBATIM
-)
-target_sources(batchlas_selection_obj PRIVATE select/select.cc select/coverage.cc select/race.cc select/rules.cc "${BATCHLAS_TUNED_TABLES_CC}")
+# Flat kernel selection (src/select/).
+target_sources(batchlas_selection_obj PRIVATE select/select.cc select/coverage.cc select/race.cc select/rules.cc)
 # src/ops/<op>/<op>.cc: each holds its op's public entry points. Includes are root-based
 # (<src/...>). ops/level3 holds headers the level-3 ops share (batch chunking, expand, fold).
 target_sources(batchlas_selection_obj PRIVATE ops/potrf/potrf.cc ops/posv/posv.cc ops/trsm/trsm.cc ops/gemm/gemm.cc)

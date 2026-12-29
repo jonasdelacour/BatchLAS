@@ -49,19 +49,10 @@ run python3 "$here/check_evidence_anchors.py"
 # Checks the INDEX, so it catches a raw benchmark file before it is committed, not after.
 run python3 "$here/check_lfs_pointers.py" --self-test
 run python3 "$here/check_lfs_pointers.py"
-# Stale tuned tables are a warning (docs/design/tuning-data.md#tuning-data-kernel-hash): exits 0;
-# only its self-test can fail.
-run python3 "$here/check_tuned_tables.py" --self-test
-run python3 "$here/check_tuned_tables.py"
-# CI's "Tuned tables equal their ledgers": every table is a function of its ledger. Needs the
-# ledgers' LFS objects (git lfs pull --include "benchmarks/results/tuning/ledger/*").
-_root=$(CDPATH= cd -- "$here/../.." && pwd)
-run python3 "$_root/scripts/sweep_to_table.py" --self-test
-run python3 "$_root/scripts/sweep_to_table.py" --check
 # The ctest failure gate's registered-test count, against a fixture (needs ctest, no build).
 run python3 "$here/compare_failures.py" --self-test
 # Which tests a CI run may skip, on a small generated project (needs cmake and a C++ compiler).
-[ "$(uname -s)" != Linux ] || run python3 "$_root/scripts/reachable_tests.py" --self-test
+[ "$(uname -s)" != Linux ] || run python3 "$here/../../scripts/reachable_tests.py" --self-test
 # release.yml's notes extractor against its fixture (it otherwise runs only on a tag push).
 run python3 "$here/release_notes.py" --self-test
 # Plans and write-ups outside docs/ are what the documentation site replaced.

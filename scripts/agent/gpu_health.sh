@@ -60,10 +60,10 @@ if [ "$rc" = 0 ]; then
     done <<<"$apps"
 fi
 
-for lk in /tmp/batchlas-build.lock /tmp/batchlas_tune_gpu*.lock; do
+for lk in /tmp/batchlas-build.lock; do
     [ -e "$lk" ] || continue
     if ! flock -n "$lk" true 2>/dev/null; then
-        say WARN "$lk is held: $(cat "$lk.info" 2>/dev/null || echo 'holder unknown; see scripts/agent/tune_procs.sh')"
+        say WARN "$lk is held: $(cat "$lk.info" 2>/dev/null || echo 'holder unknown; see scripts/agent/box_procs.sh')"
     fi
 done
 

@@ -11,10 +11,8 @@ Four pages are derived from the tree on every docs build, so they cannot drift:
   evidence_index.md     the reverse of every `evidence: docs/<page>.md#<a>`
                         pointer: for each cited section, the code that
                         depends on it.
-  selection_tables.md   every op under src/ops/: its kernel families (from
-                        choice.hh), table keys and tuner grid, and for each
-                        tuned/<op>.<device>.txt table its provenance
-                        and which family ranks first over which n range.
+  op_kernels.md         every op under src/ops/: its kernel families and knobs
+                        (from choice.hh) and its evidence page.
   device_api.dox        the group design_device_la_api under api_device: every
                         public batchlas::device signature with its brief, by
                         group and header (device_api_page.py).
@@ -188,14 +186,11 @@ def evidence_page(root):
 
 
 OPS_DIR = os.path.join("src", "ops")
-TUNED_DIR = "tuned"
 FAMILY = re.compile(r'^struct\s+(\w+)\s*:\s*select::NoFields<"([^"]+)">\s*\{\s*\};\s*(?://\s*(.*))?$')
 STRUCT = re.compile(r"^struct\s+(\w+)\s*\{(?:\s*//\s*(.*))?$")
 NAMED = re.compile(r'static\s+constexpr\s+std::string_view\s+name\s*=\s*"([^"]+)"')
 FIELDS = re.compile(r"static\s+constexpr\s+std::array<std::string_view,\s*\d+>\s+fields\{([^}]*)\}")
 SPEC = re.compile(r"select::OpSpec\s+spec\{([^;]*)\};\s*(?://\s*(.*))?")
-KEYS = re.compile(r"key_names\{([^}]*)\}", re.S)
-GRID = re.compile(r"(grid_\w+)\{([^}]*)\}", re.S)
 # Which evidence page records each op's measurements.
 PERF_PAGE = {"posv": "potrf", "getrf": "lu", "getrs": "lu", "getri": "lu", "gesv": "lu",
              "geqrf": "qr", "orgqr": "qr", "ormqr": "qr", "symm": "level3", "syrk": "level3",
@@ -203,7 +198,7 @@ PERF_PAGE = {"posv": "potrf", "getrf": "lu", "getrs": "lu", "getri": "lu", "gesv
 
 
 def parse_choice(path):
-    """Families (spelling, struct, fields, note), spec, keys and grids of one choice.hh."""
+    """Families (spelling, struct, fields, note) and spec of one choice.hh."""
     text = open(path, encoding="utf-8", errors="replace").read()
     fams, current = [], None
     for line in text.splitlines():
@@ -228,59 +223,9 @@ def parse_choice(path):
                     fams.append(current)
                 current = None
     spec = SPEC.search(text)
-    keys = KEYS.search(text)
-    grids = [(g, " ".join(v.split())) for g, v in GRID.findall(text)]
     return {"families": fams,
             "spec": spec.group(1).strip() if spec else "",
-            "spec_note": (spec.group(2) or "").strip() if spec else "",
-            "keys": re.findall(r'"([^"]+)"', keys.group(1)) if keys else [],
-            "grids": grids}
-
-
-def parse_table(path):
-    """Header fields and, per dtype, (first-ranked family, n, tier) per row of one tuned/<op>.<device>.txt."""
-    header, rows = {}, {}
-    for line in open(path, encoding="utf-8", errors="replace"):
-        line = line.strip()
-        if not line:
-            continue
-        if line.startswith("#"):
-            for tok in re.findall(r"(\w+)=(\S+)", line):
-                header.setdefault(tok[0], tok[1])
-            continue
-        body, _, tier = line.partition("#")
-        key, _, ranked = body.partition("|")
-        entries = [e.strip() for e in ranked.split("|") if e.strip()]
-        dtype = re.search(r"(?:^|\s)dtype=(\S+)", key)
-        if not entries or not dtype:
-            continue
-        n = re.search(r"(?:^|\s)n=(\d+)", key)
-        rows.setdefault(dtype.group(1), []).append((entries[0].split()[0], int(n.group(1)) if n else None,
-                                                    tier.strip() or "?"))
-    return header, rows
-
-
-def provenance(rows):
-    """'deep 812, transcribed 4': the rows per ledger tier, most first."""
-    count = {}
-    for _, _, tier in rows:
-        count[tier] = count.get(tier, 0) + 1
-    return ", ".join("%s %d" % (t, count[t]) for t in sorted(count, key=lambda t: -count[t])) or "empty"
-
-
-def winners(rows):
-    """'family xN (n a..b)' for each first-ranked family, most frequent first."""
-    count, lo, hi = {}, {}, {}
-    for fam, n, _ in rows:
-        count[fam] = count.get(fam, 0) + 1
-        if n is not None:
-            lo[fam] = min(lo.get(fam, n), n)
-            hi[fam] = max(hi.get(fam, n), n)
-    parts = []
-    for fam in sorted(count, key=lambda f: -count[f]):
-        span = (" (n %d..%d)" % (lo[fam], hi[fam])) if fam in lo else ""
-        parts.append("`%s` %d%s" % (fam, count[fam], span))
-    return ", ".join(parts)
+            "spec_note": (spec.group(2) or "").strip() if spec else ""}
 
 
 def perf_ref(root, op):
@@ -297,31 +242,17 @@ def selection_page(root):
     ops_dir = os.path.join(root, OPS_DIR)
     ops = sorted(d for d in os.listdir(ops_dir)
                  if os.path.isfile(os.path.join(ops_dir, d, "choice.hh"))) if os.path.isdir(ops_dir) else []
-    tables = {}
-    tuned = os.path.join(root, TUNED_DIR)
-    for name in sorted(os.listdir(tuned)) if os.path.isdir(tuned) else []:
-        parts = name.split(".")
-        if len(parts) == 3 and parts[2] == "txt":
-            tables.setdefault(parts[0], []).append((parts[1], os.path.join(tuned, name)))
     out = [
-        "# Kernel selection tables {#selection_tables}",
+        "# Kernel families per op {#op_kernels}",
         "",
         "Generated by `docs/tools/gen_db_pages.py` on every docs build. Do not edit.",
         "",
-        "Every op routes through flat kernel selection: `src/ops/<op>/choice.hh` declares the",
-        "kernel *families* the op can run (and the knobs each one takes), the table keys a call",
-        "is matched on, and the tuner's grid; `tuned/<op>.<device>.txt` ranks the families",
-        "per measured shape and `select::choose` takes the first runnable entry of the nearest",
-        "row. The design is @ref design_flat_selection; the measurements behind",
-        "each op's families are on its evidence page.",
+        "`src/ops/<op>/choice.hh` declares the kernel *families* an op can run and the knobs each one",
+        "takes. Rules and, on a GPU queue, a race choose among them (@ref design_rules_and_race). The",
+        "design is @ref design_flat_selection; the measurements behind each op's families are on its",
+        "evidence page.",
         "",
-        "Each table is generated from its ledger (@ref design_tuning_data). **Rows** counts the rows",
-        "per ledger tier: *deep*, *coarse*, *preview*, *custom* (timed by `tools/tune`), *converted*",
-        "(timed forced-route sweeps on old kernels) or *transcribed* (the pre-selection router's",
-        "preference order, untimed). **Ranked first** counts the rows whose first-ranked family is",
-        "each family, with the n range those rows cover where the table has an `n` key.",
-        "",
-        "%d ops, %d tables." % (len(ops), sum(len(v) for v in tables.values())),
+        "%d ops." % len(ops),
         "",
     ]
     for op in ops:
@@ -336,38 +267,20 @@ def selection_page(root):
                 out.append("| `%s` | %s | %s |" % (f["name"], ", ".join("`%s`" % x for x in f["fields"]) or "—",
                                                   f["note"].replace("|", "\\|") or "—"))
             out.append("")
-        if info["keys"]:
-            out.append("Table keys: %s." % ", ".join("`%s`" % k for k in info["keys"]))
         if info["spec"]:
             out.append("Spec: `OpSpec{%s}`%s" % (info["spec"], (" — " + info["spec_note"]) if info["spec_note"] else ""))
-        for g, v in info["grids"]:
-            out.append("Tuner `%s`: %s." % (g, v))
         out.append("")
-        rows = tables.get(op, [])
-        if rows:
-            out += ["| dtype | device | rows | date | ranked first |",
-                    "|-------|--------|------|------|--------------|"]
-            order = ("float", "double", "cfloat", "cdouble")
-            for dev, path in sorted(rows):
-                header, by_dtype = parse_table(path)
-                for dtype in sorted(by_dtype, key=lambda d: order.index(d) if d in order else len(order)):
-                    trows = by_dtype[dtype]
-                    out.append("| %s | %s | %s | %s | %s |" % (
-                        dtype, dev, provenance(trows), header.get("date", "—"), winners(trows) or "—"))
-            out.append("")
-        else:
-            out += ["No tuned tables for this op.", ""]
     return "\n".join(out) + "\n"
 
 
 # Pages an older generator wrote; left in a reused --out they would define a label twice.
-STALE = ("device_api.md",)
+STALE = ("device_api.md", "selection_tables.md")
 
 
 def write(out_dir, root):
     os.makedirs(out_dir, exist_ok=True)
     pages = {"results_database.md": results_page(root), "evidence_index.md": evidence_page(root),
-             "selection_tables.md": selection_page(root), "device_api.dox": device_api_page.page(root)}
+             "op_kernels.md": selection_page(root), "device_api.dox": device_api_page.page(root)}
     for stale in STALE:
         if os.path.exists(os.path.join(out_dir, stale)):
             os.remove(os.path.join(out_dir, stale))
@@ -399,21 +312,13 @@ def self_test():
             fh.write('struct Tiny : select::NoFields<"tiny"> {};  // registers\n'
                      'struct Lpanel {\n    static constexpr std::string_view name = "lpanel";\n'
                      '    static constexpr std::array<std::string_view, 1> fields{"panel"};\n};\n'
-                     "inline constexpr select::OpSpec spec{Op::potrf, select::Lib::solver};\n"
-                     'inline constexpr std::array<std::string_view, 2> key_names{"n:log:3", "batch:log"};\n'
-                     "inline constexpr std::array<int, 3> grid_n{1, 2, 4};\n")
-        os.makedirs(os.path.join(root, TUNED_DIR))
-        with open(os.path.join(root, TUNED_DIR, "potrf.sm_89.txt"), "w") as fh:
-            fh.write("# op=potrf device=sm_89 date=2026-10-04\n# source=ledger:x.jsonl\n"
-                     "dtype=float n=1 batch=8 | tiny 0.01 | lpanel:8 0.2 # converted\n"
-                     "dtype=float n=4 batch=8 | tiny 0.01 | lpanel:8 0.2 # converted\n"
-                     "dtype=float n=64 batch=8 | lpanel:8 0.1 | tiny 0.3 # deep\n")
+                     "inline constexpr select::OpSpec spec{Op::potrf, select::Lib::solver};\n")
         os.makedirs(os.path.join(root, "out"))
         with open(os.path.join(root, "out", STALE[0]), "w") as fh:
             fh.write("# Old {#design_device_la_api}\n")
         pages = write(os.path.join(root, "out"), root)
         res, ev = pages["results_database.md"], pages["evidence_index.md"]
-        sel = pages["selection_tables.md"]
+        sel = pages["op_kernels.md"]
         checks = [
             ("gesv row", "| `p2_gesv_cfloat.csv` | p2 | gesv | cfloat |" in res),
             ("present data", "present (1 rows" in res),
@@ -424,8 +329,6 @@ def self_test():
             ("results subdirectory", "`routing/sm89_potrf_archive.jsonl`" in res),
             ("selection family", "| `tiny` | — | registers |" in sel),
             ("selection knobs", "| `lpanel` | `panel` |" in sel),
-            ("selection keys", "Table keys: `n:log:3`, `batch:log`." in sel),
-            ("selection table row", "| float | sm_89 | converted 2, deep 1 | 2026-10-04 | `tiny` 2 (n 1..4), `lpanel:8` 1 (n 64..64) |" in sel),
         ]
         checks.append(("device api scan", device_api_page.self_test()[0]))
         dev = pages["device_api.dox"]

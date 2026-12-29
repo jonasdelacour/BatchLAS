@@ -276,8 +276,8 @@ struct BATCHLAS_API Device{
     bool supports_sub_group_size(size_t size) const;
 
     /// @brief CUDA compute capability as \f$10 \cdot \mathrm{major} + \mathrm{minor}\f$ (89 = sm_89,
-    /// 120 = sm_120), or 0 for a non-CUDA device. Memoized per device. Kernel selection derives its
-    /// device key from it (`sm_89`), which picks the per-device table in `tuned/`.
+    /// 120 = sm_120), or 0 for a non-CUDA device. Memoized per device. Kernel selection names
+    /// the device by it (`sm_89`).
     /// @return the compute capability, or 0
     // Parsed from info::device::version, because ext_oneapi_architecture reports
     // "unknown" for sm_100/sm_120 on current DPC++.

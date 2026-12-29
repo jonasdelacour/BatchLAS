@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX 4090 (sm_89)
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 `steqr_cta` solves one tridiagonal problem per chunk of `P` lanes, \f$P \in \{4, 8, 16, 32\}\f$, so a
 warp holds \f$32/P\f$ problems. The device solve `detail::steqr_cta_solve` (`include/batchlas/device/lapack/steqr.hh`)
 also runs inside the fused small-n SYEV kernel and at the stedc leaves. The algorithm is

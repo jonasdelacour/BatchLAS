@@ -204,13 +204,12 @@ EntryPtr find_or_open(State& s, const RuleSet& set, std::string_view device, std
 
 Mode mode(bool gpu) {
     const EnvValue& env = settings().selection.select_mode;
-    if (!env.is_set() || env.value().empty())
-        return gpu && !settings().selection.tuned_dir.is_set() && !select::detail::tables_replaced() ? Mode::race
-                                                                                                     : Mode::tables;
-    if (env.value() == "tables") return Mode::tables;
+    if (settings().selection.tuned_dir.is_set())
+        ::batchlas::detail::warn_once("tuned_dir", "BATCHLAS_TUNED_DIR is ignored: there are no tuned tables any more");
+    if (!env.is_set() || env.value().empty()) return gpu ? Mode::race : Mode::rules;
     if (env.value() == "rules") return Mode::rules;
     if (env.value() == "race") return Mode::race;
-    throw ::batchlas::invalid_argument("select: BATCHLAS_SELECT=\"" + env.value() + "\" is not tables, rules or race");
+    throw ::batchlas::invalid_argument("select: BATCHLAS_SELECT=\"" + env.value() + "\" is not rules or race");
 }
 
 bool holds(std::string_view when, std::string_view dtype, const Key& key) {
@@ -249,7 +248,7 @@ std::shared_ptr<const std::vector<std::string>> shipped_order(const RuleSet& set
                                                               const Key& key) {
     static std::mutex mu;
     static std::unordered_map<std::string, std::shared_ptr<const std::vector<std::string>>> memo;
-    const std::string id = memo_key(set, "", dtype, key);
+    const std::string id = memo_key(set, &set == rules_of(set.op) ? "gpu" : "cpu", dtype, key);
     std::lock_guard<std::mutex> lock(mu);
     if (memo.size() >= kMemoCap) memo.clear();
     auto& order = memo[id];

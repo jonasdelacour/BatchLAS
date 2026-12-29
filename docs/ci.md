@@ -18,8 +18,6 @@ Triggers: push to `main`, pull requests, `workflow_dispatch` (input `run_nightly
 | `public-headers` | `ubuntu-latest` | always | `check_public_headers.py` (no `src/` includes), `check_no_unprefixed_includes.py`, `check_no_global_names.py` |
 | `comment-density` | `ubuntu-latest` | always | `check_comment_density.py` (18% per file), `check_evidence_anchors.py`, `compare_failures.py --self-test`, `reachable_tests.py --self-test`, `check_markdown_locations.py`, each after its `--self-test` |
 | `lfs-pointers` | `ubuntu-latest` | always | `check_lfs_pointers.py`: no raw content under an LFS path |
-| `tuned-tables` | `ubuntu-latest` | always | `check_tuned_tables.py --self-test`, then the stale-table report (warning only) |
-| `tuned-tables-ledgers` | `ubuntu-latest` | always | Fetches ledger LFS objects, `sweep_to_table.py --self-test` and `--check` ([generation and the check](design/tuning-data.md#tuning-data-generation-and-check)) |
 | `docs` | `ubuntu-latest` | always | `gen_db_pages.py --self-test`, pinned Doxygen 1.18.0, `BATCHLAS_DOCS_STRICT=1 sh scripts/build_docs.sh build/docs` (fails on any warning or dead cited anchor); uploads `docs-html` |
 | `docs-deploy` | `ubuntu-latest` | push to `main` | Publishes the Pages artifact; fails until an admin sets Settings → Pages → Source to "GitHub Actions" |
 | `acpp-compile` | `ubuntu-24.04` | always | AdaptiveCpp 25.10 generic target, CUDA off: compiles every target, then runs the [selected](#which-tests-run) tests of `ctest -LE slow` on the CPU against `tests/known-failures-acpp-cpu.txt`. 120 min |
@@ -80,8 +78,7 @@ or CUDA toolkit and has no device link; it catches DPC++-only spellings.
 | Completeness | `.github/ci/check_built_tests.py`: every registered ctest executable exists |
 | Tests | `.github/ci/acpp_test.sh`: `ctest -LE slow`, one test per core, each on one thread; `compare_failures.py` against `tests/known-failures-acpp-cpu.txt`. With a third argument, the record of passed tests, only the [selected](#which-tests-run) ones |
 
-Blind spot: with CUDA off, `src/backends/{cublas,cusolver,cusparse}.cc`, `tools/tune`,
-`tune_race_gpu_tests` and every `#if BATCHLAS_HAS_CUDA_BACKEND` block are not compiled. The tests run the
+Blind spot: with CUDA off, `src/backends/{cublas,cusolver,cusparse}.cc` and every `#if BATCHLAS_HAS_CUDA_BACKEND` block are not compiled. The tests run the
 NETLIB instantiations on AdaptiveCpp's OpenMP device, whose sub-group size is 1, so kernels that need
 32 lanes are refused there, and the `slow` label and two cases named in `acpp_test.sh` do not run.
 

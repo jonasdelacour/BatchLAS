@@ -126,7 +126,7 @@ given, with no syev term ([`src/ops/syfn/syfn.cc:L174`](https://github.com/jonas
 
 ## syfn: mapping to kernels
 
-`syfn` has no `choice.hh`, no route spelling and no tuned table: it is a composition, and each
+`syfn` has no `choice.hh` and no route spelling: it is a composition, and each
 sub-op selects its own route (`BATCHLAS_SYEV_ROUTE`, the `herk`/`syrk`/`gemm` routes; see
 @ref perf_syev, @ref perf_level3). Every step runs on one in-order queue over the whole batch
 ([`src/ops/syfn/syfn.cc:L135`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/syfn/syfn.cc#L135)).

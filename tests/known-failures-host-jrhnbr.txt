@@ -18,10 +18,3 @@
 #     vendor-free builds); see docs/design/vendor-independence.md#the-host-native-gate.
 #   gesvd_tests, ormqr_cta_tests, sytrd_cta_tests, util_device_queue_tests (the DPC++
 #     adjustNDRangePerKernel abort): 5/5 green on rerun; no fixing commit was bisected.
-#   tuned_tables_tests Sm120TablesAreDeepLedgerTablesNamingTheirLedger: gemm double/cdouble on sm_120
-#     are exempt as FP64-deferred on 1:64 GPUs (383c6261, docs/developer/agent-guide.md section 10).
-
-# --- DELIBERATELY ABSENT: timing races (a listed case that passes would read NEWLY PASSING) -------
-# tune_race_gpu_tests::TuneRaceGpu.LeanRaceCutsAGrossLoserBeforeTheWarmUp: a timing race (the
-#   lean race must cut a slow arm before its warm-up), red under parallel ctest on a shared GPU and
-#   green alone on both main and the device LA v2 branch (2026-11-04). Not a defect: rerun alone.

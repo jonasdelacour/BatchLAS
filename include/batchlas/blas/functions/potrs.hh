@@ -6,7 +6,7 @@
 /// @ingroup api_factorizations
 
 // Routed (Op::potrs, BATCHLAS_POTRS_ROUTE): `fused`, the one-launch solve, and `trsm`, two routed trsm
-// calls, chosen by tuned/potrs.<device>.txt; posv's `cta` and `blocked` pin the same two solves.
+// calls, chosen per call; posv's `cta` and `blocked` pin the same two solves.
 // evidence: docs/perf/potrs.md#potrs-selection
 
 #include <batchlas/config.hh>
@@ -77,7 +77,7 @@ inline void potrs_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 /// (\f$ A = L L^H \f$ for Lower, \f$ A = U^H U \f$ for Upper); the other triangle is not read. On
 /// return B holds \f$X\f$ and A is unchanged. A factor is reusable across calls, so a caller with many
 /// right-hand-side sets factors once and calls this per set. The `fused` choice is bit-identical to
-/// the solve half of posv() on its `cta` choice, `trsm` to posv's `blocked`; the tuned table picks
+/// the solve half of posv() on its `cta` choice, `trsm` to posv's `blocked`; selection picks
 /// between them (pin with `BATCHLAS_POTRS_ROUTE=fused|trsm`). No workspace and no per-item status:
 /// an item whose factor came from a failed potrf() has a meaningless \f$X\f$, and the other items are
 /// unaffected.

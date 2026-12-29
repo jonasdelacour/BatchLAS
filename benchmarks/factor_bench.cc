@@ -447,7 +447,7 @@ int run(const Cfg& c) {
         // A fused solve overwrites A with the factor AND B with X, so both are restored.
         else if (is_solve_op(c.op)) { reset_A(); (void)MV::copy(*q, Xv, B0v); q->wait(); }
         else reset_A();
-        bench::scrub_l2(*q);  // cold operands, as the tuner times them (docs/perf/batch-sensitivity.md)
+        bench::scrub_l2(*q);  // cold operands (docs/perf/batch-sensitivity.md)
     };
 
     // An arm's NAME is its pin, so --arms=vendor,cta,tiny needs no new flag per tier;

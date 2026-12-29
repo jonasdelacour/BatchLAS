@@ -15,7 +15,7 @@
 #include <batchlas/util/sycl-vector.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -243,7 +243,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr, bool* threw = nul
     return tail.substr(0, tail.find(' '));
 }
 
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -619,7 +619,7 @@ TYPED_TEST(SpmmCandidates, UnknownPinsThrow) {
 
 // §5.3:
 // spellings (case-folded) and class words via ScopedPin and the environment, on a transposed A
-// (outside the transcribed preferred window) so `native` must reach the scatter.
+// (outside the old preferred window) so `native` must reach the scatter.
 TYPED_TEST(SpmmCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
     for (Transpose ta : {Transpose::NoTrans, Transpose::ConjTrans}) {
@@ -689,15 +689,13 @@ TYPED_TEST(SpmmCandidates, ScopedPinBeatsTheEnvironment) {
     expect_correct(*this->ctx, r, "outer direct");
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh): every trans
+// Auto against the shipped rules (shipped_rule_pick.hh): every trans
 // pair at grid
-// and off-grid sizes, and on the CPU queue its own cpu table. Direct everywhere once the vendor is
+// and off-grid sizes, and on the CPU queue its own rules. Direct everywhere once the vendor is
 // gone.
-TYPED_TEST(SpmmCandidates, AutoReadsTheShippedTables) {
+TYPED_TEST(SpmmCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const auto& d = select::device_of<TestFixture::B>(*this->ctx);
-    const auto tables = select::tables_in_borrow_order("spmm", select::dtype_name<T>(), d);
-    ASSERT_FALSE(tables.empty()) << "no spmm table for " << d.key;
     struct Size { int m, k, nrhs, batch; };
     const Size sizes[] = {{1, 3, 1, 1}, {37, 21, 3, 5}, {300, 260, 2, 200}, {16, 16, 17, 1024}};
     for (const Size& z : sizes)
@@ -708,43 +706,34 @@ TYPED_TEST(SpmmCandidates, AutoReadsTheShippedTables) {
                 const select::Key key{{"transA", ta == Transpose::NoTrans ? "N" : "T"},
                                       {"transB", tb == Transpose::NoTrans ? "N" : "T"},
                                       {"m", z.m}, {"nrhs", z.nrhs}, {"batch", z.batch}};
-                const std::string want = test_utils::shipped_table_pick<C>("spmm", select::dtype_name<T>(), d, key, [&] {
+                const std::string want = test_utils::shipped_rule_pick<C>("spmm", select::dtype_name<T>(), d, key, [&] {
                     auto q = make<T>(s);
                     this->run(q);
                 });
-                ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+                ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
                 if (!TestFixture::kVendor) EXPECT_EQ(want, "direct") << label(s);
                 auto p = make<T>(s);
                 bool threw = false;
-                EXPECT_EQ(this->auto_choice(p, &threw), want) << label(s) << " on " << tables.front()->file;
+                EXPECT_EQ(this->auto_choice(p, &threw), want) << label(s);
                 EXPECT_FALSE(threw) << label(s);
                 expect_correct(*this->ctx, p, "auto " + label(s));
             }
 }
 
-// key_of's every field reaches choose(): a synthetic table for this device whose winner changes
+// key_of's every field reaches choose(): synthetic rows whose winner changes
 // with transA, transB (ConjTrans folding to T), m (A.rows, not the output extent), nrhs and batch.
 TYPED_TEST(SpmmCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     if (!TestFixture::kVendor) GTEST_SKIP() << "the vendor-free build has one runnable candidate";
     const ScopedEnvVar clear("BATCHLAS_SPMM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("spmm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("spmm." + dtype + "." + dev + ".txt",
-                       "# op=spmm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: transA:exact transB:exact m:log nrhs:log batch:log\n"
-                       "transA=N transB=N m=16 nrhs=4 batch=8 | vendor 1 | direct 2\n"
-                       "transA=N transB=N m=16 nrhs=4 batch=4096 | direct 1 | vendor 2\n"
-                       "transA=N transB=N m=16 nrhs=64 batch=8 | direct 1 | vendor 2\n"
-                       "transA=N transB=N m=1024 nrhs=4 batch=8 | direct 1 | vendor 2\n"
-                       "transA=N transB=T m=16 nrhs=4 batch=8 | direct 1 | vendor 2\n"
-                       "transA=T transB=N m=16 nrhs=4 batch=8 | direct 1 | vendor 2\n"
-                       "transA=T transB=N m=1024 nrhs=4 batch=8 | vendor 1 | direct 2\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("spmm", "transA=N transB=N m=16 nrhs=4 batch=8 | vendor | direct\n"
+                                   "transA=N transB=N m=16 nrhs=4 batch=4096 | direct | vendor\n"
+                                   "transA=N transB=N m=16 nrhs=64 batch=8 | direct | vendor\n"
+                                   "transA=N transB=N m=1024 nrhs=4 batch=8 | direct | vendor\n"
+                                   "transA=N transB=T m=16 nrhs=4 batch=8 | direct | vendor\n"
+                                   "transA=T transB=N m=16 nrhs=4 batch=8 | direct | vendor\n"
+                                   "transA=T transB=N m=1024 nrhs=4 batch=8 | vendor | direct\n");
     struct Probe { Transpose ta, tb; int m, k, nrhs, batch; const char* expect; const char* field; };
     const Probe probes[] = {
         {Transpose::NoTrans, Transpose::NoTrans, 16, 16, 4, 8, "vendor", "base"},
@@ -841,35 +830,6 @@ TYPED_TEST(SpmmCandidates, CoverageRowCarriesBackendKeyAndNativeFlags) {
         EXPECT_EQ(f[18], as_int(s.ta)) << key;
         EXPECT_EQ(f[19], as_int(s.tb)) << key;
     }
-}
-
-// The sm_89 and cpu transcribed rows, read with Table::nearest directly so every build checks
-// them: the old clause at grid and off-grid sizes (no size term, so any size reads the same).
-// sm_120 is deep-measured since 2026-10-09 (tuned_tables_tests checks its provenance).
-TEST(SpmmTranscribedTable, RowsHoldTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    for (const char* dev : {"sm_89", "cpu"})
-        for (const char* dtype : {"float", "double", "cfloat", "cdouble"})
-            for (const char* ta : {"N", "T"})
-                for (const char* tb : {"N", "T"})
-                    for (auto [m, nrhs, batch] : {std::tuple{1, 1, 1}, std::tuple{3000, 7, 300},
-                                                  std::tuple{1 << 20, 1000, 100000}}) {
-                        const auto tables = select::tables_in_borrow_order("spmm", dtype, select::device_from_key(dev));
-                        ASSERT_FALSE(tables.empty()) << dtype << " " << dev;
-                        const select::Table& t = *tables.front();
-                        ASSERT_EQ(t.device, dev) << dtype;
-                        const select::Key key{{"transA", ta}, {"transB", tb}, {"m", m}, {"nrhs", nrhs}, {"batch", batch}};
-                        const select::TableRow* row = t.nearest(key);
-                        ASSERT_NE(row, nullptr) << t.file;
-                        // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-                        if (held.skip(row->timed)) continue;
-                        const std::string what = t.file + ":" + std::to_string(row->line);
-                        const bool window = std::string(ta) == "N" && !(std::string(dtype) == "cfloat" && std::string(tb) == "T");
-                        ASSERT_EQ(row->ranked.size(), 2u) << what;
-                        EXPECT_EQ(row->ranked[0].spelling, window ? "direct" : "vendor") << what;
-                        EXPECT_EQ(row->ranked[1].spelling, window ? "vendor" : "direct") << what;
-                    }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

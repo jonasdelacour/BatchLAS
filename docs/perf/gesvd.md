@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.2 · checked 2026-10-29
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Measurements behind the batched SVD's routing and tuning constants. Runs on 2x RTX 4090, one GPU per run,
 2026-08-06 to 2026-10-23. Design rationale: @ref design_gesvd. Raw head-to-head grid:
 `benchmarks/results/gesvd_vs_gesvdj_rtx4090.csv` (Git LFS).

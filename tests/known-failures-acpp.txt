@@ -18,8 +18,7 @@
 # sections from #sycl-impl-slm-budget to #sycl-impl-group-algorithms).
 #
 # DELIBERATELY ABSENT (as from tests/known-failures.txt; each fails identically on the
-# DPC++ tree of the same box). Box environment: tune_tests (LFS pointers in a fresh
-# worktree; source hash), consumer_package_tests (cuBLAS/cuSOLVER not on the consumer's
+# DPC++ tree of the same box). Box environment: consumer_package_tests (cuBLAS/cuSOLVER not on the consumer's
 # link path). Not environment, unowned: cond_tests::CondTest/2 (float CUDA log-cond 7.49
 # vs 8), red on DPC++ at 6b0907ea too and in neither ledger.
 

@@ -1158,7 +1158,7 @@ inline Event syev(Queue& ctx, const MA& A, Span<typename base_type<Scalar>::type
 struct OrmqrOptions {
     Side side = Side::Left;                ///< which side Q multiplies from
     Transpose trans = Transpose::NoTrans;  ///< \f$\mathrm{op}(Q)\f$
-    int32_t block_size_hint = 0;           ///< WY panel width; 0 lets the tuning table pick
+    int32_t block_size_hint = 0;           ///< WY panel width; 0 lets the library pick
 };
 
 /// @brief ormqr with a compile-time backend and a caller workspace.

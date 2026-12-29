@@ -131,7 +131,7 @@ the later multipliers \f$l_{ji}\f$ and in the \f$U\f$ solve.
 
 ## iluk: batching and the host/device split
 
-There is no flat route: no `choice.hh`, no tuned table, no `BATCHLAS_ILUK_ROUTE`.
+There is no flat route: no `choice.hh`, no `BATCHLAS_ILUK_ROUTE`.
 `iluk_prefer_device` takes the device path when the batch has at least 32 items, and
 `BATCHLAS_ILUK_DEVICE=0|1` pins the choice ([`src/ops/iluk/iluk.cc:303-311`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/iluk/iluk.cc#L304-L312)). Both paths apply the
 same rules, including the shared quota tie-break.

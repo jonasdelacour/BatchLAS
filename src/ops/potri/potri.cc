@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// potri: the inverse from a Cholesky factor by LAPACK's algorithm, trtri then lauum, in place on
-// A's uplo triangle. select::run takes the first entry of the nearest tuned/potri.<device>.txt row
-// that can_run() admits: cta (both steps in one local-memory-resident launch) or blocked:nb (the
-// CTA kernel on nb x nb diagonal blocks, public trmm, gemm and herk/syrk between them). cuSOLVER
-// has no batched potri, so there is no vendor family. evidence: docs/perf/potri.md#potri-selection
+// potri: the inverse from a Cholesky factor by LAPACK's algorithm, trtri then lauum, in place on A's uplo
+// triangle. select::run takes the first kernel in the op's rules (or race) that can_run() admits: cta
+// (both steps in one local-memory-resident launch) or blocked:nb (the CTA kernel on nb x nb diagonal
+// blocks, public trmm, gemm and herk/syrk between them). cuSOLVER has no batched potri, so there is no
+// vendor family. evidence: docs/perf/potri.md#potri-selection
 
 #include <batchlas/backend_config.h>
 

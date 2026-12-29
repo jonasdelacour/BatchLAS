@@ -20,7 +20,7 @@
 
 #include <src/ops/trsm/choice.hh>
 #include <src/ops/trsm/trsm_native.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -251,7 +251,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("trsm", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -293,11 +293,11 @@ protected:
         auto p = make_solve<T>(s);
         return traced_choice([&] { run(p); });
     }
-    // What Auto must pick for `s`, from the shipped tables (shipped_table_pick.hh); ConjTrans folds to T.
-    std::string table_pick(const Spec& s) {
+    // What Auto must pick for `s`, from the shipped rules (shipped_rule_pick.hh); ConjTrans folds to T.
+    std::string rule_pick(const Spec& s) {
         const select::Key key{{"side", s.side == Side::Left ? "L" : "R"}, {"trans", s.trans == Transpose::NoTrans ? "N" : "T"},
                               {"order", s.n}, {"q", s.q}, {"batch", s.batch}};
-        return test_utils::shipped_table_pick<C>("trsm", select::dtype_name<T>(), select::device_of<B>(*this->ctx), key, [&] {
+        return test_utils::shipped_rule_pick<C>("trsm", select::dtype_name<T>(), select::device_of<B>(*this->ctx), key, [&] {
             auto p = make_solve<T>(s);
             run(p);
         });
@@ -691,7 +691,7 @@ TYPED_TEST(TrsmCandidates, HeterogeneousBatchHasNoNativeRoute) {
 }
 
 // §5.3: spellings (case-folded) and the class words, via ScopedPin and via the environment.
-// Bare `native` is the row's best runnable non-vendor; bare `vendor` falls back to Auto
+// Bare `native` is the best runnable non-vendor; bare `vendor` falls back to Auto
 // (with the warning) where there is no vendor.
 TYPED_TEST(TrsmCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
@@ -759,9 +759,9 @@ TYPED_TEST(TrsmCandidates, ScopedPinBeatsTheEnvironment) {
     expect_solved(*this->ctx, r, "outer cta");
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh) around the old cta cap:
+// Auto against the shipped rules (shipped_rule_pick.hh) around the old cta cap:
 // orders 1, 8, 32|33, 48, 200, both sides, every trans, at grid and off-grid batches.
-TYPED_TEST(TrsmCandidates, AutoReadsTheSm89TranscribedTable) {
+TYPED_TEST(TrsmCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_TRSM_ROUTE", nullptr);
     struct Row { int n, q, batch; };
@@ -771,38 +771,29 @@ TYPED_TEST(TrsmCandidates, AutoReadsTheSm89TranscribedTable) {
             for (Transpose t : {Transpose::NoTrans, Transpose::Trans, Transpose::ConjTrans}) {
                 Spec s{side, Uplo::Lower, t, Diag::NonUnit, r.n, r.q, r.batch};
                 s.seed = 41u + r.n;
-                const std::string want = this->table_pick(s);
-                ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+                const std::string want = this->rule_pick(s);
+                ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
                 auto p = make_solve<T>(s);
                 EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << label(s);
                 expect_solved(*this->ctx, p, "auto " + label(s));
             }
 }
 
-// key_of's every field reaches choose(): a synthetic table for this device whose winner
+// key_of's every field reaches choose(): synthetic rows whose winner
 // changes with side, trans (ConjTrans folding to T), order, q on each side, and batch alone.
 // Fixing a field in key_of, or taking q from the wrong extent of B, turns exactly its row red.
 TYPED_TEST(TrsmCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_TRSM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("trsm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("trsm." + dtype + "." + dev + ".txt",
-                       "# op=trsm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: side:exact trans:exact order:log:2 q:log batch:log\n"
-                       "side=L trans=N order=8 q=8 batch=128 | sg_left 1 | blocked 2 | cta 3\n"
-                       "side=L trans=N order=8 q=8 batch=32768 | cta 1 | blocked 2 | sg_left 3\n"
-                       "side=L trans=N order=8 q=64 batch=128 | blocked 1 | cta 2 | sg_left 3\n"
-                       "side=L trans=N order=16 q=8 batch=128 | cta 1 | sg_left 2 | blocked 3\n"
-                       "side=L trans=T order=8 q=8 batch=128 | cta 1 | sg_left 2 | blocked 3\n"
-                       "side=R trans=N order=8 q=8 batch=128 | cta 1 | blocked 2\n"
-                       "side=R trans=N order=8 q=64 batch=128 | blocked 1 | cta 2\n"
-                       "side=R trans=N order=16 q=8 batch=128 | blocked 1 | cta 2\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("trsm", "side=L trans=N order=8 q=8 batch=128 | sg_left | blocked | cta\n"
+                                   "side=L trans=N order=8 q=8 batch=32768 | cta | blocked | sg_left\n"
+                                   "side=L trans=N order=8 q=64 batch=128 | blocked | cta | sg_left\n"
+                                   "side=L trans=N order=16 q=8 batch=128 | cta | sg_left | blocked\n"
+                                   "side=L trans=T order=8 q=8 batch=128 | cta | sg_left | blocked\n"
+                                   "side=R trans=N order=8 q=8 batch=128 | cta | blocked\n"
+                                   "side=R trans=N order=8 q=64 batch=128 | blocked | cta\n"
+                                   "side=R trans=N order=16 q=8 batch=128 | blocked | cta\n");
     struct Probe { Side side; Transpose t; int n, q, batch; const char* expect; const char* field; };
     const Probe probes[] = {{Side::Left, Transpose::NoTrans, 8, 8, 128, "sg_left", "base"},
                             {Side::Left, Transpose::NoTrans, 8, 8, 32768, "cta", "batch"},
@@ -836,38 +827,30 @@ TYPED_TEST(TrsmCandidates, TraceKeyQFollowsSide) {
     }
 }
 
-// With a table naming only the
+// With an order naming only the
 // vendor, a vendor-free build takes the last resort, blocked, at order 32 and at order 4096;
-// under the shipped tables Auto runs the table's first runnable entry at 32.
+// under the shipped rules Auto runs their first runnable kernel at 32.
 TYPED_TEST(TrsmCandidates, VendorFreeLastResortIsBlocked) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_TRSM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
     const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
     const Spec s32{Side::Left, Uplo::Lower, Transpose::NoTrans, Diag::NonUnit, 32, 128, 64};
     const Spec s4k{Side::Left, Uplo::Lower, Transpose::NoTrans, Diag::NonUnit, 4096, 2, 1};
     {
         auto p = make_solve<T>(s32);
         const std::string got = traced_choice([&] { this->run(p); });
-        EXPECT_EQ(got, this->table_pick(s32)) << "Auto against the shipped table at order 32 on " << dev;
+        EXPECT_EQ(got, this->rule_pick(s32)) << "Auto against the shipped rules at order 32 on " << dev;
         expect_solved(*this->ctx, p, "auto order 32");
     }
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("trsm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("trsm." + dtype + "." + dev + ".txt",
-                       "# op=trsm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: side:exact trans:exact order:log:2 q:log batch:log\n"
-                       "side=L trans=N order=32 q=128 batch=128 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("trsm", "side=L trans=N order=32 q=128 batch=128 | vendor\n");
     for (const Spec& s : {s32, s4k}) {
         auto p = make_solve<T>(s);
         std::string all;
         const std::string got = traced_choice([&] { this->run(p); }, &all);
         EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "blocked") << "order " << s.n;
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_solved(*this->ctx, p, "vendor-only table, order " + std::to_string(s.n));
+        expect_solved(*this->ctx, p, "vendor-only order, order " + std::to_string(s.n));
     }
 }
 
@@ -945,7 +928,7 @@ TYPED_TEST(TrsmCandidatesCpu, CpuQueueRunsNoNativeFamily) {
                 << select::to_string(c);
             expect_solved(*this->ctx, p, "cpu " + select::to_string(c));
         }
-        // The CPU borrows no GPU table (select.cc), so Auto walks the default last resort, blocked first.
+        // A CPU queue has no rules here, so Auto walks the default last resort, blocked first.
         auto p = make_solve<T>(s);
         const std::string line = traced_line([&] {
             (void)trsm<B, T>(*this->ctx, p.A(), p.B(), p.alpha, s.side, s.uplo, s.trans, s.diag);
@@ -974,35 +957,6 @@ TYPED_TEST(TrsmCandidatesCpu, CpuQueueRunsNoNativeFamily) {
     } else {
         EXPECT_THROW(call(), batchlas::NoRouteError);
     }
-}
-
-// The transcribed sm_89 rows, read with Table::nearest directly so every device checks them:
-// cta | blocked | vendor up to order 32 and blocked | vendor above, on both sides and trans.
-TEST(TrsmTranscribedTable, Sm89RowsHoldTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; const char* side; const char* trans; int n, q, batch; const char* first; std::size_t len; };
-    const Row rows[] = {
-        {"float", "L", "N", 32, 8, 512, "cta", 3},       {"float", "L", "N", 48, 8, 512, "blocked", 2},
-        {"double", "R", "T", 24, 4096, 128, "cta", 3},   {"double", "R", "T", 1024, 1, 32768, "blocked", 2},
-        {"cfloat", "L", "T", 1, 1, 128, "cta", 3},       {"cfloat", "R", "N", 64, 16, 8192, "blocked", 2},
-        {"cdouble", "R", "N", 16, 2, 2048, "cta", 3},    {"cdouble", "L", "T", 33, 2, 2048, "cta", 3},
-        {"cdouble", "L", "N", 40, 2, 2048, "blocked", 2}};
-    for (const Row& r : rows) {
-        const auto tables = select::tables_in_borrow_order("trsm", r.dtype, select::device_from_key("sm_89"));
-        ASSERT_FALSE(tables.empty()) << r.dtype;
-        const select::Table& t = *tables.front();
-        ASSERT_EQ(t.device, "sm_89") << r.dtype;
-        const select::Key key{{"side", r.side}, {"trans", r.trans}, {"order", r.n}, {"q", r.q}, {"batch", r.batch}};
-        const select::TableRow* row = t.nearest(key);
-        ASSERT_NE(row, nullptr) << t.file;
-        // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-        if (held.skip(row->timed)) continue;
-        const std::string what = t.file + ":" + std::to_string(row->line);
-        ASSERT_EQ(row->ranked.size(), r.len) << what;
-        EXPECT_EQ(row->ranked.front().spelling, r.first) << what;
-        EXPECT_EQ(row->ranked.back().spelling, "vendor") << what;
-    }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

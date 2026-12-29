@@ -45,7 +45,7 @@ using syr2k_vendor = Event(Queue&,
 /// `syr2k(ctx, A, B, C, Syr2kOptions<T>{...})`, with owning `Matrix` arguments,
 /// and without `Ba` (taken from `ctx.backend()`).
 ///
-/// Each call takes a kernel family from the tuned table for its shape (@ref selection_tables):
+/// The kernel family is chosen per call (@ref design_rules_and_race):
 /// `triangular` (both products fused into 128-wide tiles of the requested half)
 /// or `vendor` (the library's per-item `?syr2k` loop). Pin one with
 /// `BATCHLAS_SYR2K_ROUTE` = `auto` | `native` | `vendor` | `triangular`.
@@ -67,7 +67,7 @@ using syr2k_vendor = Event(Queue&,
 /// @pre All operands have the same batch size and conforming shapes per item; \f$k > 0\f$.
 /// @throws std::invalid_argument if the shapes do not conform, or if `BATCHLAS_SYR2K_ROUTE` names
 ///         a family that is not compiled for `T` or cannot run this call (`native` and `vendor`
-///         instead fall back to the tuned choice with a warning)
+///         instead fall back to the automatic choice with a warning)
 /// @throws std::runtime_error if no family can run the call in a build with the vendor BLAS
 ///         (a heterogeneous batch: every family takes one \f$(n, k)\f$ per launch)
 /// @throws batchlas::NoRouteError in a build without the vendor BLAS for `Ba`,

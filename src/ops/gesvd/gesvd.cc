@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// gesvd (flat-kernel-selection.md §4.3, R1): select::run takes the first entry of the nearest
-// tuned/gesvd.<device>.txt row that can_run() admits. Jacobi is one-sided Jacobi in local memory;
-// Cta forms the normal equations and solves them with syev_cta; Blocked bidiagonalises (or, Hermitian,
-// runs syev_blocked); Vendor is the solver library (cuSOLVER gesvdjBatched, LAPACKE on the host).
+// gesvd (flat-kernel-selection.md §4.3, R1): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Jacobi is one-sided Jacobi in local memory; Cta forms the normal equations
+// and solves them with syev_cta; Blocked bidiagonalises (or, Hermitian, runs syev_blocked); Vendor is the
+// solver library (cuSOLVER gesvdjBatched, LAPACKE on the host).
 
 #include <batchlas/backend_config.h>
 
@@ -49,7 +49,7 @@ Job canonical(const MV<Scalar>& A, SvdVectors jobu, SvdVectors jobvh, std::optio
     return {canonical_jobu(jobu, A.rows(), k), canonical_jobvh(jobvh, A.cols(), k), herm};
 }
 
-// No table reads `batch`; a race times one batch size.
+// No rule reads `batch`; a race times one batch size.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& A, const Job& j) {
     const char* herm = !j.herm ? "N" : (*j.herm == Uplo::Lower ? "L" : "U");

@@ -17,7 +17,7 @@
 #include <batchlas/util/sycl-vector.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -198,20 +198,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("getrs", std::forward<F>(run), all);
 }
 
-// The old predicate (route_getrs.hh at 424a45bc), restated by hand from its source so the
-// table checks below are not read from the table: clause A/B for the fused tier at order >= 32,
-// the composition at batch >= 128 for float nrhs >= 64 and double nrhs >= 128, else the vendor;
-// without a vendor the fused tier where it fits, else the composition.
-std::string old_auto(const std::string& dtype, long n, long nrhs, long batch, bool vendor, bool cta_fits) {
-    const bool cta_pref = n >= 32 && (nrhs <= 2 || (dtype == "float" && nrhs <= 4));
-    const bool blk_pref = batch >= 128 && ((dtype == "float" && nrhs >= 64) || (dtype == "double" && nrhs >= 128));
-    if (cta_pref && cta_fits) return "cta";
-    if (blk_pref) return "blocked";
-    if (vendor) return "vendor";
-    return cta_fits ? "cta" : "blocked";
-}
-
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -262,12 +249,12 @@ protected:
         (void)getrs<B, T>(*this->ctx, A, Bm, p.s.trans, p.piv.to_span(), ws.to_span());
         this->ctx->wait();
     }
-    // What Auto (or, native_only, the class word `native`) must pick for `s`, from the shipped tables.
-    // A device with no table at all (the vendor-free host) takes the last resort, blocked (§5.5).
-    std::string table_pick(const Spec& s, bool native_only = false) {
-        if (select::tables_in_borrow_order("getrs", select::dtype_name<T>(), select::device_of<B>(*this->ctx)).empty())
+    // What Auto (or, native_only, the class word `native`) must pick for `s`, from the shipped rules.
+    // A queue without rules (the host) takes the last resort, blocked (§5.5).
+    std::string rule_pick(const Spec& s, bool native_only = false) {
+        if (!test_utils::has_rules("getrs", select::device_of<B>(*this->ctx)))
             return "blocked";
-        return test_utils::shipped_table_pick<C>("getrs", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
+        return test_utils::shipped_rule_pick<C>("getrs", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
                                                  select::Key{{"n", s.n}, {"nrhs", s.nrhs}, {"batch", s.batch}}, [&] {
                                                      auto p = make_sys<T>(s);
                                                      run(p);
@@ -327,18 +314,6 @@ protected:
         }
     }
 
-    // Rows of one shipped-table file replaced by `text`, everything else embedded as built.
-    void use_table(const std::string& text) {
-        const std::string dtype(select::dtype_name<T>());
-        const std::string dev = select::device_of<B>(*this->ctx).key;
-        std::vector<std::pair<std::string, std::string>> files;
-        for (const auto& t : select::embedded_tables())
-            if (t.name.rfind("getrs.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-        files.emplace_back("getrs." + dtype + "." + dev + ".txt",
-                           "# op=getrs dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                           "# keys: n:log:2 nrhs:log batch:log\n" + text);
-        select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
-    }
 };
 
 TYPED_TEST_SUITE(GetrsCandidates, Types);
@@ -518,7 +493,7 @@ TYPED_TEST(GetrsCandidates, UnknownPinsThrow) {
     }
 }
 
-// The named can_run-false shapes (and LuTest.FusedGetrsHandsBackAtBothCeilings' table half):
+// The named can_run-false shapes (and LuTest.FusedGetrsHandsBackAtBothCeilings' can_run half):
 // one past the width, a non-square A, B's rows or batch disagreeing with A.
 // An empty batch, order or rhs returns before selection (WP3 batch policy), so every pin takes it.
 TYPED_TEST(GetrsCandidates, CanRunFalsePinsThrow) {
@@ -618,7 +593,7 @@ TYPED_TEST(GetrsCandidates, HeterogeneousBatchHasNoNativeRoute) {
 }
 
 // §5.3: spellings (case-folded) and the class words, via ScopedPin and via the environment. Auto
-// and bare `native` (the row's best runnable non-vendor) come from the shipped table.
+// and bare `native` (the best runnable non-vendor) come from the shipped rules.
 TYPED_TEST(GetrsCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GETRS_ROUTE", nullptr);
@@ -628,9 +603,9 @@ TYPED_TEST(GetrsCandidates, ClassWordsAndSpellings) {
         auto p = make_sys<T>(s);
         auto_pick = this->auto_choice(p);
     }
-    ASSERT_EQ(auto_pick, this->table_pick(s));
-    const std::string native_pick = this->table_pick(s, true);
-    ASSERT_NE(native_pick, test_utils::kNoTableEntryRuns);
+    ASSERT_EQ(auto_pick, this->rule_pick(s));
+    const std::string native_pick = this->rule_pick(s, true);
+    ASSERT_NE(native_pick, test_utils::kNoRuleRuns);
     const std::pair<const char*, std::string> expect[] = {
         {"CTA", "cta"}, {"cta", "cta"},
         {"Blocked", "blocked"}, {"vendor", TestFixture::kVendor ? "vendor" : auto_pick}, {"native", native_pick},
@@ -680,10 +655,10 @@ TYPED_TEST(GetrsCandidates, ScopedPinBeatsTheEnvironment) {
     expect_solved(*this->ctx, r, "outer cta");
 }
 
-// Auto against the shipped table of this device (shipped_table_pick.hh) on both sides of every
-// transcribed threshold: n 31/32, nrhs 2/3, 4/5 (float), 8/9, 63/64, 127/128, batch
+// Auto against the shipped rules (shipped_rule_pick.hh) on both sides of every
+// old threshold: n 31/32, nrhs 2/3, 4/5 (float), 8/9, 63/64, 127/128, batch
 // 127/128; on- and off-grid.
-TYPED_TEST(GetrsCandidates, AutoReadsTheShippedTable) {
+TYPED_TEST(GetrsCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GETRS_ROUTE", nullptr);
     struct Cell { int n, nrhs, batch, period = 0; };  // period: Spec::period, the key unchanged
@@ -694,24 +669,24 @@ TYPED_TEST(GetrsCandidates, AutoReadsTheShippedTable) {
         Spec s{k.n, k.nrhs, k.batch, Transpose::Trans};
         s.period = k.period;
         s.seed = 41u + k.n;
-        const std::string want = this->table_pick(s);
-        ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+        const std::string want = this->rule_pick(s);
+        ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
         auto p = make_sys<T>(s);
         EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << label(s);
         expect_solved(*this->ctx, p, "auto " + label(s));
     }
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with n, nrhs
+// key_of's every field reaches choose(): synthetic rows whose winner changes with n, nrhs
 // and batch alone. Fixing a field in key_of turns exactly its row red.
 TYPED_TEST(GetrsCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GETRS_ROUTE", nullptr);
-    const TableGuard restore;
-    this->use_table("n=8 nrhs=2 batch=128 | cta 1 | blocked 2\n"
-                    "n=8 nrhs=2 batch=32768 | blocked 1 | cta 2\n"
-                    "n=8 nrhs=6 batch=128 | blocked 1 | cta 2\n"
-                    "n=64 nrhs=2 batch=128 | blocked 1 | cta 2\n");
+    const OrderGuard restore;
+    test_support::use_rows("getrs", "n=8 nrhs=2 batch=128 | cta | blocked\n"
+                                    "n=8 nrhs=2 batch=32768 | blocked | cta\n"
+                                    "n=8 nrhs=6 batch=128 | blocked | cta\n"
+                                    "n=64 nrhs=2 batch=128 | blocked | cta\n");
     struct Probe { int n, nrhs, batch; const char* expect; const char* field; };
     const Probe probes[] = {{8, 2, 128, "cta", "base"}, {8, 2, 32768, "blocked", "batch"},
                             {8, 6, 128, "blocked", "nrhs (B.cols)"}, {64, 2, 128, "blocked", "n (A.rows)"}};
@@ -734,20 +709,20 @@ TYPED_TEST(GetrsCandidates, TraceLineShowsTheKey) {
     expect_solved(*this->ctx, p, line);
 }
 
-// With a table naming only the
+// With an order naming only the
 // vendor, a vendor-free build takes the last resort, blocked, at any width.
 TYPED_TEST(GetrsCandidates, VendorFreeLastResortIsBlocked) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_GETRS_ROUTE", nullptr);
-    const TableGuard restore;
-    this->use_table("n=32 nrhs=1 batch=128 | vendor 1\n");
+    const OrderGuard restore;
+    test_support::use_rows("getrs", "n=32 nrhs=1 batch=128 | vendor\n");
     for (const Spec& s : {Spec{32, 1, 4}, Spec{200, 17, 2}}) {
         auto p = make_sys<T>(s);
         std::string all;
         const std::string got = traced_choice([&] { this->run(p); }, &all);
         EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "blocked") << label(s);
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_solved(*this->ctx, p, "vendor-only table, " + label(s));
+        expect_solved(*this->ctx, p, "vendor-only order, " + label(s));
     }
 }
 
@@ -840,41 +815,6 @@ TYPED_TEST(GetrsCandidatesCpu, CpuQueueRunsNoNativeFamily) {
         EXPECT_NO_THROW(((void)getrs_buffer_size<B, T>(*this->ctx, A, Bm, Transpose::NoTrans)));
     else
         EXPECT_THROW(((void)getrs_buffer_size<B, T>(*this->ctx, A, Bm, Transpose::NoTrans)), batchlas::NoRouteError);
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every machine checks them: for
-// every dtype, the first entry (vendor present) and the first native entry that fits (vendor-free)
-// equal the transcribed preference at straddles of each threshold. sm_120 is deep-measured since 2026-10-09.
-TEST(GetrsTranscribedTable, RowsHoldTheTranscribedPreferenceOnBothSidesOfEveryThreshold) {
-    test_utils::TranscribedRowsHeld held;
-    const int w = int(ops::getrs::kGetrsFusedMaxRhs);
-    for (const char* dev : {"sm_89"})
-        for (const char* dt : {"float", "double", "cfloat", "cdouble"}) {
-            const auto tables = select::tables_in_borrow_order("getrs", dt, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << dt;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << dt;
-            for (int n : {1, 20, 31, 32, 33, 700, 5000})
-                for (int nrhs : {1, 2, 3, 4, 5, 8, 9, 40, 63, 64, 65, 127, 128, 129, 2000})
-                    for (int batch : {1, 100, 127, 128, 129, 40000}) {
-                        const select::TableRow* row = t.nearest({{"n", n}, {"nrhs", nrhs}, {"batch", batch}});
-                        ASSERT_NE(row, nullptr);
-                        // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-                        if (held.skip(row->timed)) continue;
-                        const std::string what = t.file + ":" + std::to_string(row->line) + " n=" + std::to_string(n) +
-                                                 " nrhs=" + std::to_string(nrhs) + " batch=" + std::to_string(batch);
-                        const bool fits = nrhs <= w;  // unlimited SLM: the width is the only cta term here
-                        std::string first, native;
-                        for (const auto& e : row->ranked) {
-                            if (e.spelling == "cta" && !fits) continue;
-                            if (first.empty()) first = e.spelling;
-                            if (native.empty() && e.spelling != "vendor") native = e.spelling;
-                        }
-                        EXPECT_EQ(first, old_auto(dt, n, nrhs, batch, true, fits)) << what << " (vendor present)";
-                        EXPECT_EQ(native, old_auto(dt, n, nrhs, batch, false, fits)) << what << " (vendor-free)";
-                    }
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

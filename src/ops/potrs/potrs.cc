@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// potrs: B := A^-1 B from a Cholesky factor. select::run takes the first entry of the nearest
-// tuned/potrs.<device>.txt row that can_run() admits: `fused` solves both triangles in one launch with
-// B resident in local memory, `trsm` calls the public trsm twice (each picks its own kernel). Both are
-// ops::potrs::solve, the solve posv's cta and blocked and potri pin. evidence: docs/perf/potrs.md#potrs-selection
+// potrs: B := A^-1 B from a Cholesky factor. select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits: `fused` solves both triangles in one launch with B resident in local
+// memory, `trsm` calls the public trsm twice (each picks its own kernel). Both are ops::potrs::solve, the
+// solve posv's cta and blocked and potri pin. evidence: docs/perf/potrs.md#potrs-selection
 
 #include <batchlas/backend_config.h>
 

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// symm (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first entry of the nearest
-// tuned/symm.<device>.txt row that can_run() admits. Mirror is gemm's wide v2 tile staging A from its
-// referenced triangle (src/ops/symm/kernels/symm_mirror.cc); Expand mirrors that triangle into a
-// dense scratch copy and hands it to the public gemm, which picks its own kernel; Vendor is the per-item
-// cublas?symm / cblas_?symm loop.
+// symm (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Mirror is gemm's wide v2 tile staging A from its referenced triangle
+// (src/ops/symm/kernels/symm_mirror.cc); Expand mirrors that triangle into a dense scratch copy and hands
+// it to the public gemm, which picks its own kernel; Vendor is the per-item cublas?symm / cblas_?symm
+// loop.
 
 #include <batchlas/backend_config.h>
 
@@ -45,7 +45,7 @@ template <Backend B, typename Scalar>
 inline constexpr bool kVendorWired =
     select::has_library<B>(spec.vendor) && !(B == Backend::ROCM && !std::is_floating_point_v<Scalar>);
 
-// No table reads `side`; a race compares calls that do the same work.
+// No rule reads `side`; a race compares calls that do the same work.
 template <typename Scalar>
 select::Key key_of(const MV<Scalar>& C, Side side) {
     return {{"side", side == Side::Left ? "L" : "R"}, {"form", form_of(C.rows(), C.cols())}, {"m", C.rows()},

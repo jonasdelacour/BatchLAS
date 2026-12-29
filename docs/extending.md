@@ -35,7 +35,7 @@ lives in `include/batchlas/`, its definition (validate, choose a kernel, launch)
 | DPC++ vs AdaptiveCpp portability helpers | `src/sycl/` |
 | Vendor wrappers and routing-shape helpers | `src/backends/` |
 | Queue, settings, matrix utilities | `src/util/` |
-| Kernel selection and tuned-table lookup | `src/select/` |
+| Kernel selection: pins, rules and the race | `src/select/` |
 | Verification checks (`batchlas::verify`) | `src/verify/` |
 
 Includes are root-based (`#include <src/ops/potrf/potrf_native.hh>`, `<batchlas/...>`); a quoted or
@@ -48,20 +48,19 @@ Every step is required; each has a check that fails if skipped.
 1. **Vocabulary, `src/ops/<op>/choice.hh`** (`namespace batchlas::ops::<op>`):
    - one family per kernel driver: `struct Cta : select::NoFields<"cta"> {};`, or a struct with
      integer fields plus `name`, `fields`, `values()`, `from()`, `operator==` (see potrf's `Lpanel`).
-     Only knobs the tuner should choose become fields; the rest is derived in the driver;
+     Only knobs the race should choose become fields; the rest is derived in the driver;
    - `using <Op>Choice = std::variant<...>`, with a `Vendor` family when a vendor library exists;
-   - `candidates<T>()`: every compiled choice once, in tie-break order (simpler first, native before
+   - `candidates<T>()`: every compiled choice once, in fallback order (simpler first, native before
      `vendor`), or `select::all_of<<Op>Choice>()`;
    - `inline constexpr select::OpSpec spec{Op::<op>, select::Lib::<group>}` (`Lib::none` without a
      vendor family; a third `{last_resort}` argument when the default `blocked`, then `vendor` does
      not fit);
-   - `key_names` (`"uplo:exact"`, `"n:log:3"`, `"batch:log"`), exact keys first, and the tuner grid
-     arrays (`grid_n`, `grid_batch`, ...).
 
    A new op also needs its `Op` enumerator and `op_name` case in `include/batchlas/no_route.hh`; that
-   name is the table prefix, the `BATCHLAS_<OP>_ROUTE` pin and the coverage `op` column.
+   name is the rule list's key, the `BATCHLAS_<OP>_ROUTE` pin and the coverage `op` column.
 2. **Op file, `src/ops/<op>/<op>.cc`**:
-   - `key_of(...)` returns a `select::Key` with every name in `key_names`;
+   - `key_of(...)` returns a `select::Key` with every field that changes which kernel is fastest or which nested
+     calls a kernel makes (side, transpose, batch): calls with equal keys share one race;
    - `can_run(choice, device, ...)` is correctness only: false exactly when the driver would throw or
      answer wrongly. Never a speed threshold. The vendor family's is `d.has_vendor`;
    - `launch(...)` is one `std::visit(select::overloaded{...})`; the vendor arm calls
@@ -73,13 +72,10 @@ Every step is required; each has a check that fails if skipped.
      can_run, shape, {}, launch)`; `<op>_buffer_size` validates, then `select::pick<B, T>` with the
      same key and `can_run`, then `workspace`, so sizing and running choose alike. Validate only what
      no family could serve.
-3. **Tables, `tuned/<op>.<device>.txt`**, one per shipped device, dtype the first key. Register the op
-   in `candidates(op, dtype)` and `key_spec(op)` in `tests/tuned_tables_tests.cc`. Generate tables with
-   `batchlas_tune <op> --tier ...` and `scripts/sweep_to_table.py`, never by hand
-   (@ref tuned_tables_readme, @ref design_tuning_data).
-4. **Tuner spec, `tools/tune/<op>_spec.cc`** implementing `tools/tune/spec.hh`, with its kernel
-   sources between the `kernel-sources-begin`/`-end` markers; `BATCHLAS_TUNE_REGISTER(<Op>Spec)` and
-   an entry in `tools/tune/CMakeLists.txt` (@ref tune_tool_readme).
+3. **Rules, `src/select/rules.cc`**: a `Rule` array and its `RuleSet` entry, ending in a rule without
+   conditions that names every candidate. `race_tests` checks the spellings (@ref design_rules_and_race).
+4. **Timing**: add the op to `benchmarks/select_pilot_benchmark.cc` and check it meets
+   [the gate](design/rules-and-race.md#rules-and-race-the-gate).
 5. **Coverage**: an op with a vendor library gets a row in `append_static_rows`
    (`src/select/coverage.cc`); `reached` rows come from `select::run`.
 6. **Tests**, `tests/<op>_candidates_tests.cc`: pin every candidate with `select::ScopedPin` on shapes

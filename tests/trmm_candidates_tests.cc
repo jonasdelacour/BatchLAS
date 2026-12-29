@@ -19,7 +19,7 @@
 
 #include <tests/test_utils.hh>
 #include <batchlas/verify/tolerance.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/usm_bulk_copy.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
@@ -222,7 +222,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("trmm", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 // A heterogeneous operand has no route on any backend: one native launch has one order (the
 // expansion's gemm throws), and every vendor loop runs each item at the top-level (m, n), so the
@@ -329,36 +329,27 @@ protected:
         const ScopedEnvVar clear("BATCHLAS_TRMM_ROUTE", nullptr);
         return traced_choice([&] { run(p); });
     }
-    // What Auto (or, native_only, the class word `native`) must pick, from the shipped tables; each
+    // What Auto (or, native_only, the class word `native`) must pick, from the shipped rules; each
     // probe runs on `p` restored, and p is left consumed.
-    std::string table_pick(Prob<T>& p, bool native_only = false) {
+    std::string rule_pick(Prob<T>& p, bool native_only = false) {
         const Spec& s = p.s;
         const select::Key key{{"side", s.side == Side::Left ? "L" : "R"}, {"order", s.n}, {"q", s.q},
                               {"batch", s.batch}};
-        return test_utils::shipped_table_pick<C>("trmm", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
+        return test_utils::shipped_rule_pick<C>("trmm", select::dtype_name<T>(), select::device_of<B>(*this->ctx),
                                                  key, [&] {
                                                      p.restore();
                                                      run(p);
                                                  }, native_only);
     }
-    std::string table_pick(const Spec& s, bool native_only = false) {
+    std::string rule_pick(const Spec& s, bool native_only = false) {
         auto p = make_prob<T>(s);
-        return table_pick(p, native_only);
+        return rule_pick(p, native_only);
     }
-    // This device's trmm table replaced by one row per side (other tables kept), so a test of
-    // can_run's fallthrough does not hang on what the shipped table ranks first. Pair with TableGuard.
+    // trmm ranked by one row per side, so a test of can_run's fallthrough does not hang on what the
+    // shipped rules rank first. Pair with OrderGuard.
     void rank_trmm(const std::string& left, const std::string& right) {
-        const std::string dtype(select::dtype_name<T>());
-        const std::string dev = select::device_of<B>(*this->ctx).key;
-        std::vector<std::pair<std::string, std::string>> files;
-        for (const auto& t : select::embedded_tables())
-            if (t.name.rfind("trmm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-        files.emplace_back("trmm." + dtype + "." + dev + ".txt",
-                           "# op=trmm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                           "# keys: side:exact order:log:2 q:log batch:log\n"
-                           "side=L order=8 q=8 batch=8 | " + left + "\n"
-                           "side=R order=8 q=8 batch=8 | " + right + "\n");
-        select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+        test_support::use_rows("trmm", "side=L order=8 q=8 batch=8 | " + left + "\n"
+                                       "side=R order=8 q=8 batch=8 | " + right + "\n");
     }
 
     // Each family's own launch: the tile kernel (it takes no side, so it cannot serve Right), the
@@ -440,12 +431,12 @@ TYPED_TEST(TrmmCandidates, PinnedCandidatesStraddleTheirLimits) {
 }
 
 // The expansion's fit term (R3), straddled with BATCHLAS_EXPAND_MAX_BYTES: one item's exact
-// scratch runs (one item per chunk), one byte less is refused, and Auto, under a table ranking
+// scratch runs (one item per chunk), one byte less is refused, and Auto, under an order ranking
 // expand first, then takes the next route (triangular on the Left, the vendor on the Right).
 TYPED_TEST(TrmmCandidates, ExpandFitStraddlesTheScratchBudget) {
     using T = typename TestFixture::T;
-    const TableGuard restore;
-    this->rank_trmm("expand 1 | triangular 2 | vendor 3", "expand 1 | vendor 2");
+    const OrderGuard restore;
+    this->rank_trmm("expand | triangular | vendor", "expand | vendor");
     for (Side side : {Side::Left, Side::Right}) {
         Spec s{side, Uplo::Upper, Transpose::Trans, Diag::Unit, 37, 6, 4};
         const std::size_t bytes = this->expand_bytes(s.n, 1);
@@ -597,7 +588,7 @@ TYPED_TEST(TrmmCandidates, GridBatchCeiling) {
 // in grid y, capped at 65535. float's row tile is 32 at order 16 (one row tile) and 64 at order 65
 // (two), so the last q that fits is 65535*128 and 32767*128. There the pin launches and writes C's
 // last column; one column past it the direct launch throws, the pin is refused and writes nothing,
-// and Auto, under a table ranking triangular first, takes expand. B and C live on the device
+// and Auto, under an order ranking triangular first, takes expand. B and C live on the device
 // (~2.2 GB at order 65). Metal has no such cap: one column past it launches and is checked too.
 TYPED_TEST(TrmmCandidates, TriangularTileGridCeiling) {
     static constexpr Backend B = TestFixture::B;
@@ -605,8 +596,8 @@ TYPED_TEST(TrmmCandidates, TriangularTileGridCeiling) {
         GTEST_SKIP() << "one dtype exercises the term; each launch costs GBs";
     } else {
         const ScopedEnvVar tile("BATCHLAS_TRMM_TILE_M", nullptr);
-        const TableGuard restore;
-        this->rank_trmm("triangular 1 | expand 2 | vendor 3", "expand 1 | vendor 2");
+        const OrderGuard restore;
+        this->rank_trmm("triangular | expand | vendor", "expand | vendor");
         auto& q = batchlas::sycl_queue(*this->ctx);
         for (const auto [n, row_tiles] : {std::pair{16, 1}, std::pair{65, 2}}) {
             const int last = int(test_utils::kCudaGridYZ / row_tiles) * 128;
@@ -830,9 +821,9 @@ TYPED_TEST(TrmmCandidates, ClassWordsAndSpellings) {
     for (Side side : {Side::Left, Side::Right}) {
         const Spec s{side, Uplo::Lower, Transpose::NoTrans, Diag::NonUnit, 24, 5, 4};
         const std::string auto_pick = this->auto_choice(s);
-        EXPECT_EQ(auto_pick, this->table_pick(s)) << "Auto against the shipped table " << label(s);
-        const std::string native_pick = this->table_pick(s, true);  // the row's best runnable non-vendor
-        ASSERT_NE(native_pick, test_utils::kNoTableEntryRuns) << label(s);
+        EXPECT_EQ(auto_pick, this->rule_pick(s)) << "Auto against the shipped rules " << label(s);
+        const std::string native_pick = this->rule_pick(s, true);  // the best runnable non-vendor
+        ASSERT_NE(native_pick, test_utils::kNoRuleRuns) << label(s);
         const std::string vendor_pick = TestFixture::kVendor ? "vendor" : auto_pick;
         std::vector<std::pair<const char*, std::string>> expect{
             {"Expand", "expand"}, {" EXPAND ", "expand"}, {"vendor", vendor_pick}, {"native", native_pick},
@@ -887,9 +878,9 @@ TYPED_TEST(TrmmCandidates, ScopedPinBeatsTheEnvironment) {
     expect_trmm(*this->ctx, r, "outer triangular");
 }
 
-// Auto against the shipped table of this device (table_pick), both sides, at grid and off-grid
+// Auto against the shipped rules (rule_pick), both sides, at grid and off-grid
 // cells and in both builds.
-TYPED_TEST(TrmmCandidates, AutoReadsTheTranscribedTable) {
+TYPED_TEST(TrmmCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_TRMM_ROUTE", nullptr);
     struct Row { int n, q, batch; };
@@ -900,15 +891,15 @@ TYPED_TEST(TrmmCandidates, AutoReadsTheTranscribedTable) {
                 Spec s{side, Uplo::Lower, t, Diag::NonUnit, r.n, r.q, r.batch};
                 s.seed = 41u + r.n;
                 auto p = make_prob<T>(s);
-                const std::string want = this->table_pick(p);
-                ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(s);
+                const std::string want = this->rule_pick(p);
+                ASSERT_NE(want, test_utils::kNoRuleRuns) << label(s);
                 p.restore();
                 EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << label(s);
                 expect_trmm(*this->ctx, p, "auto " + label(s));
             }
 }
 
-// key_of's every field reaches choose(): a synthetic table whose winner changes with side,
+// key_of's every field reaches choose(): synthetic rows whose winner changes with side,
 // order, q on each side, and batch alone. A fixed field in key_of, or q from the wrong extent
 // of B, turns exactly its probe(s) red: side=L sends the Right probes to L rows, whose first
 // Right-runnable entry is vendor, so only the base Right probe moves; side=R sends the Left
@@ -918,23 +909,14 @@ TYPED_TEST(TrmmCandidates, AutoReadsTheTranscribedTable) {
 TYPED_TEST(TrmmCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_TRMM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("trmm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("trmm." + dtype + "." + dev + ".txt",
-                       "# op=trmm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: side:exact order:log:2 q:log batch:log\n"
-                       "side=L order=8 q=8 batch=8 | vendor 1 | expand 2\n"
-                       "side=L order=8 q=8 batch=4096 | triangular 1 | expand 2\n"
-                       "side=L order=8 q=512 batch=8 | triangular 1 | vendor 2 | expand 3\n"
-                       "side=L order=128 q=8 batch=8 | triangular 1 | vendor 2 | expand 3\n"
-                       "side=R order=8 q=8 batch=8 | triangular 1 | expand 2\n"
-                       "side=R order=8 q=512 batch=8 | triangular 1 | vendor 2 | expand 3\n"
-                       "side=R order=128 q=8 batch=8 | triangular 1 | vendor 2 | expand 3\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("trmm", "side=L order=8 q=8 batch=8 | vendor | expand\n"
+                                   "side=L order=8 q=8 batch=4096 | triangular | expand\n"
+                                   "side=L order=8 q=512 batch=8 | triangular | vendor | expand\n"
+                                   "side=L order=128 q=8 batch=8 | triangular | vendor | expand\n"
+                                   "side=R order=8 q=8 batch=8 | triangular | expand\n"
+                                   "side=R order=8 q=512 batch=8 | triangular | vendor | expand\n"
+                                   "side=R order=128 q=8 batch=8 | triangular | vendor | expand\n");
     const char* v = TestFixture::kVendor ? "vendor" : "expand";
     struct Probe { Side side; int n, q, batch; const char* expect; const char* field; };
     const Probe probes[] = {{Side::Left, 8, 8, 8, v, "side (Left)"},
@@ -966,43 +948,34 @@ TYPED_TEST(TrmmCandidates, TraceKeyQFollowsSide) {
     }
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort, expand, on
+// With an order naming only the vendor, a vendor-free build takes the last resort, expand, on
 // both sides (expand leads last_resort: it serves both); a vendor build takes the vendor.
-TYPED_TEST(TrmmCandidates, VendorOnlyTableFallsToTheLastResort) {
+TYPED_TEST(TrmmCandidates, VendorOnlyOrderFallsToTheLastResort) {
     using T = typename TestFixture::T;
     const ScopedEnvVar clear("BATCHLAS_TRMM_ROUTE", nullptr);
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("trmm.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("trmm." + dtype + "." + dev + ".txt",
-                       "# op=trmm dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: side:exact order:log:2 q:log batch:log\n"
-                       "side=L order=32 q=32 batch=128 | vendor 1\n"
-                       "side=R order=32 q=32 batch=128 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("trmm", "side=L order=32 q=32 batch=128 | vendor\n"
+                                   "side=R order=32 q=32 batch=128 | vendor\n");
     for (Side side : {Side::Left, Side::Right}) {
         Spec s{side, Uplo::Lower, Transpose::NoTrans, Diag::NonUnit, 32, 9, 3};
         auto p = make_prob<T>(s);
         std::string all;
         EXPECT_EQ(traced_choice([&] { this->run(p); }, &all), TestFixture::kVendor ? "vendor" : "expand") << label(s);
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_trmm(*this->ctx, p, "vendor-only table " + label(s));
+        expect_trmm(*this->ctx, p, "vendor-only order " + label(s));
     }
 }
 
 // The coverage row (§5.6): the real backend and scalar (the old recorder hard-coded CUDA/F32),
 // the old key (m = C.rows, n = C.cols, k = A's order, uplo, side, diag, transA), native flags.
-// Under a table ranking the natives first, so the native choice spellings are what is recorded.
+// Under an order ranking the natives first, so the native choice spellings are what is recorded.
 // Captured
 // in-process (test_support::coverage_lines).
 TYPED_TEST(TrmmCandidates, CoverageRowCarriesBackendKeyAndNativeFlags) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
-    const TableGuard restore;
-    this->rank_trmm("triangular 1 | expand 2 | vendor 3", "expand 1 | vendor 2");
+    const OrderGuard restore;
+    this->rank_trmm("triangular | expand | vendor", "expand | vendor");
     const Spec lo{Side::Left, Uplo::Lower, Transpose::NoTrans, Diag::NonUnit, 16, 4, 2};
     const Spec hi{Side::Right, Uplo::Upper, Transpose::ConjTrans, Diag::Unit, 48, 3, 2};
     const auto lines = test_support::coverage_lines([&] {
@@ -1074,7 +1047,7 @@ TYPED_TEST(TrmmCandidatesCpu, CpuQueueRunsNoNativeFamily) {
                 << select::to_string(c);
             expect_trmm(*this->ctx, p, "cpu " + select::to_string(c));
         }
-        // The CPU borrows no GPU table (select.cc), so Auto walks trmm's last resort, expand first.
+        // A CPU queue has no rules here, so Auto walks trmm's last resort, expand first.
         auto p = make_prob<T>(s);
         const std::string line = traced_line([&] {
             (void)trmm<B, T>(*this->ctx, p.A(), p.B(), p.Cm(), p.alpha, s.side, s.uplo, s.trans, s.diag);
@@ -1111,55 +1084,6 @@ TYPED_TEST(TrmmCandidatesCpu, HeterogeneousBatchHasNoRoute) {
     if (!this->ctx) GTEST_SKIP() << "no queue";
     if (this->ctx->device().type == DeviceType::GPU) GTEST_SKIP() << "a GPU queue";
     expect_heterogeneous_has_no_route<TypeParam::BackendVal, typename TypeParam::ScalarType>(*this->ctx);
-}
-
-// The sm_89 transcribed tables (no GPU): every dtype holds exactly choice.hh's grid, names the
-// transcribed commit and choice.hh's keys, and reads `triangular | expand | vendor` on Side::Left
-// and `expand | vendor` on Side::Right. sm_120 is deep-measured since 2026-10-09.
-TEST(TrmmTranscribedTable, RowsHoldTheChoiceGridAndTheTranscribedPreference) {
-    test_utils::TranscribedRowsHeld held;
-    std::set<std::string> want;
-    for (const char* s : {"L", "R"})
-        for (int o : tm::grid_order)
-            for (int q : tm::grid_q)
-                for (int b : tm::grid_batch)
-                    want.insert(std::string(s) + " " + std::to_string(o) + " " + std::to_string(q) + " " +
-                                std::to_string(b));
-    std::string keys = "# keys: dtype:exact";
-    for (auto k : tm::key_names) keys += " " + std::string(k);
-    for (const char* dt : {"float", "double", "cfloat", "cdouble"}) {
-        for (const char* dev : {"sm_89"}) {
-            const std::string file = std::string("trmm.") + dev + ".txt";
-            const auto& all = select::embedded_tables();
-            const auto e = std::find_if(all.begin(), all.end(), [&](const auto& t) { return t.name == file; });
-            ASSERT_NE(e, all.end()) << file;
-            EXPECT_NE(std::string(e->text).find("\n" + keys + "\n"), std::string::npos) << file;
-            const auto parts = select::parse_tables(e->text, e->name);
-            const auto part = std::find_if(parts.begin(), parts.end(), [&](const select::Table& x) { return x.dtype == dt; });
-            ASSERT_NE(part, parts.end()) << file << " " << dt;
-            const select::Table& t = *part;
-            std::set<std::string> got;
-            for (const auto& row : t.rows) {
-                const std::string k = row.keys[0] + " " + row.keys[1] + " " + row.keys[2] + " " + row.keys[3];
-                got.insert(k);
-                // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-                if (held.skip(row.timed)) continue;
-                std::string ranked;
-                for (const auto& x : row.ranked) ranked += x.spelling + "|";
-                EXPECT_EQ(ranked, row.keys[0] == "L" ? "triangular|expand|vendor|" : "expand|vendor|") << file << " " << k;
-            }
-            EXPECT_EQ(got, want) << file;
-            EXPECT_EQ(t.rows.size(), want.size()) << file;
-            for (const char* side : {"L", "R"}) {
-                const select::Key key{{"side", side}, {"order", 300}, {"q", 7}, {"batch", 50000}};
-                const select::TableRow* row = t.nearest(key);
-                ASSERT_NE(row, nullptr) << file;
-                EXPECT_EQ(row->keys[0], side) << file;
-                EXPECT_EQ(row->ranked.front().spelling, std::string(side) == "L" ? "triangular" : "expand") << file;
-            }
-        }
-    }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

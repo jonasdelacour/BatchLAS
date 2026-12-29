@@ -39,7 +39,7 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - The `linalg` layer accepts a batch mask, which it refused before. An inactive item is not computed
   and reads 0 in every result.
 - `env_flag` (`<batchlas/util/env.hh>`), the parser behind every on/off variable.
-- Ways to choose kernels without tuned tables, for every op that has them: `BATCHLAS_SELECT=rules`
+- `BATCHLAS_SELECT` picks how an op chooses its kernel: `rules`
   uses a short built-in rule list, and `race` also times the likeliest kernels during a program's own
   calls and remembers the winner (@ref design_rules_and_race).
 
@@ -47,8 +47,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 - **GPU queues choose kernels by racing them** (@ref design_rules_and_race) instead of by the tuned
   tables. The first tens of calls of a new shape run different kernels, wait for the queue, and can
-  differ in the last bits. Winners are kept in `~/.cache/batchlas`. Set `BATCHLAS_SELECT=tables` for the
-  old choice, or `rules` for a choice that never varies. CPU queues are unchanged.
+  differ in the last bits. Winners are kept in `~/.cache/batchlas`. Set `BATCHLAS_SELECT=rules` for a
+  choice that never varies. CPU queues take the fixed rules.
 - \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,
   `posv`, `potrs`, `potri` and `trsm` threw; `sytrf`, `sysv`, `sygvd` and `syfn` left `info` unwritten;
   on the CPU `potrf`, `getrf`, `syev` and `syevx` reported a negative `info`, because LAPACK refuses a
@@ -65,6 +65,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- `gemm` on a CUDA device threw "Number of work-groups exceed limit" for very long matrices (from about half
+  a million rows or a million columns, depending on the kernel). It now picks a kernel that can run them.
 - `potrs`, `potri` and `sysv` throw `invalid_argument` for a heterogeneous batch. They threw
   `internal_error`, which means a defect in BatchLAS.
 - `gemv` throws `invalid_argument` when `x` or `y` does not match `A` in length or batch size. Such a

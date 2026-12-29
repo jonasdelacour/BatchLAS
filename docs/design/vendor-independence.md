@@ -29,7 +29,7 @@ Two independent questions decide whether a call can reach a vendor library:
 Whose code runs is the op's **choice** (@ref design_flat_selection); the vendor library is the
 family `vendor`. Its `can_run` is `d.has_vendor`, filled from `select::has_library<B>(spec.vendor)`.
 Without the library every vendor entry is unrunnable and the first runnable native entry of the
-table row runs. Nothing runnable is a `NoRouteError` (`include/batchlas/no_route.hh`, a
+op's order runs. Nothing runnable is a `NoRouteError` (`include/batchlas/no_route.hh`, a
 `batchlas::unsupported`) whose message names the op, the scalar and the switch that restores it.
 
 ## The vendor gate
