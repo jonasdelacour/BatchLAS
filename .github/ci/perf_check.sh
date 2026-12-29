@@ -62,7 +62,7 @@ previous=$(find "$history" -mindepth 1 -maxdepth 1 -type d ! -name '*.part' | so
 for d in $devices; do
     if [ "$d" = cpu ]; then  # small batches: a CPU works through them for seconds, not milliseconds
         run=("$(binary select_pilot_cpu_benchmark)") args=(cpu 64)
-        # One BLAS thread: OpenBLAS's own threads get in the way of the SYCL runtime's and make small calls up to 47x slower.
+        # One BLAS thread: OpenBLAS's own can stall when anything else runs here. Steadier, but slower than users see (gemm 2.5x).
         [ "$os" = Darwin ] || export ONEAPI_DEVICE_SELECTOR='opencl:cpu' OPENBLAS_NUM_THREADS=1
     elif [ "$os" = Darwin ]; then
         run=("$(binary select_pilot_benchmark)") args=(gpu)
