@@ -62,8 +62,7 @@ using gesvd_buffer_size_hermitian = size_t(Queue&, const MatrixView<Scalar, Matr
 ///
 /// Computes \f$ A = U \Sigma V^H \f$ for every \f$m \times n\f$ batch item, with the
 /// \f$ k = \min(m, n) \f$ singular values in descending order. The kernel family is
-/// the first entry of the nearest row of the device's tuned table
-/// (`tuned/gesvd.<device>.txt`) that can run the call: `jacobi` (one-sided
+/// chosen per call (@ref design_rules_and_race) among those that can run it: `jacobi` (one-sided
 /// Jacobi, \f$\max(m, n) \le 64\f$, or \f$\le 32\f$ for `complex<double>` with vectors), `cta`
 /// (\f$\max(m, n) \le 32\f$; no `Thin` request that canonicalisation leaves thin),
 /// `blocked` (bidiagonalisation for real input; square Hermitian `Lower` input of
@@ -102,8 +101,8 @@ using gesvd_buffer_size_hermitian = size_t(Queue&, const MatrixView<Scalar, Matr
 ///         `info` is empty (with `info` given, the status is written instead)
 /// @throws std::invalid_argument if `BATCHLAS_GESVD_ROUTE` names a family that is not
 ///         compiled or cannot run this call (the words `native` and `vendor` instead
-///         fall back to the tuned choice with a warning)
-/// @see @ref selection_tables, @ref perf_gesvd, @ref design_gesvd,
+///         fall back to the automatic choice with a warning)
+/// @see @ref design_rules_and_race, @ref perf_gesvd, @ref design_gesvd,
 ///      @ref md_docs_2cpp-api (convergence status)
 /// @ingroup api_svd
 template <Backend B, typename Scalar>

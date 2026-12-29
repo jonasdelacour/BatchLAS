@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// posv (flat-kernel-selection.md §4.3, R1; flat-kernel-selection.md#phase-3-posv): select::run takes
-// the first entry of the nearest tuned/posv.<device>.txt row that can_run() admits. Tiny is the
-// fused factor-and-solve kernel; Cta and Blocked compose the public potrf with one fused solve (Cta) or
-// two public trsm calls (Blocked), and each child picks its own kernel.
+// posv (flat-kernel-selection.md §4.3, R1; flat-kernel-selection.md#phase-3-posv): select::run takes the
+// first kernel in the op's rules (or race) that can_run() admits. Tiny is the fused factor-and-solve
+// kernel; Cta and Blocked compose the public potrf with one fused solve (Cta) or two public trsm calls
+// (Blocked), and each child picks its own kernel.
 
 #include <batchlas/backend_config.h>
 

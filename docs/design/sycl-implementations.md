@@ -361,10 +361,9 @@ dimension and \f$2^{32} - 1024\f$ work-items. `select::describe` hard-codes 8 an
 `on_metal()` is JIT-time reflection (the backend spelled as 4: acpp 25.10 has no `metal`
 enumerator); `group-collectives.hh` keeps a private copy because an installed header cannot include `src/`.
 
-### Metal: table key, build shape and failure ledger {#sycl-impl-metal-failure-ledger}
+### Metal: device name, build shape and failure ledger {#sycl-impl-metal-failure-ledger}
 
-- `select::apple_device_key` keys "Apple M5 Max" as `apple_m5_max` (family `apple`); with no
-  `tuned/*.apple_*.txt` each op borrows the nearest table and warns once (`select_tests`).
+- `select::apple_device_key` keys "Apple M5 Max" as `apple_m5_max` (family `apple`, `select_tests`).
 - ld64 rejects the components' cyclic undefined symbols, so macOS requires
   `BATCHLAS_MONOLITHIC_LIBRARY=ON`. LAPACKE and CBLAS come from Homebrew's `libopenblas.dylib`
   (`BATCHLAS_OPENBLAS_ROOT`, frameworks off so vecLib headers never pair with it). A configure check

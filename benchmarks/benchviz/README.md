@@ -113,36 +113,14 @@ Two `--build-dir` (baseline first) plus `run`'s grid flags; cells run on both bu
 alternating order. Rows land in `<campaign>-dpcpp` / `<campaign>-acpp` (`-base` / `-new` for one
 implementation) and `<campaign>` is their `--exact` comparison. Use Release trees, at saturation.
 
-## Tuning tab
-
-`serve` also hosts `/tuning` over the ledgers `benchmarks/results/tuning/ledger/<op>.<device>.jsonl`
-and tables `tuned/<op>.<device>.txt` (see docs/design/tuning-data.md, docs/design/tiered-tuning.md).
-
-```sh
-python3 benchmarks/benchviz serve --tuned ../main-checkout/tuned --build-dir ../other/build
-python3 benchmarks/benchviz tune --tier coarse --ops potrf,getrs --devices 0,1 --plan     # estimate only
-python3 benchmarks/benchviz tune --tier coarse --ops potrf --devices '' --device-key sm_120 --plan
-python3 benchmarks/benchviz tune --tier custom --ops potrf --dtype float --devices 1 --remeasure-keys keys.txt
-```
-
-`tune` flags: `--tier {preview,calibrate,coarse,deep,custom}` (required), `--ops`, `--dtype`,
-`--devices`, `--device-key`, `--remeasure-keys`, `--allow-dirty`, `--max-dim` (2048), `--budget`
-[h], `--guard-wait` (3600 s), `--ledger`, `--name`, `--build-dir`, `--plan`.
-`serve` flags: `--host`, `--port` (8765), `--read-only`, `--token`, `--ledger`, `--tuned`,
-`--build-dir`.
-
-The read-only views (Status, Op decision map, Runs) need no GPU or build; they read ledgers through
-`scripts/sweep_to_table.py`. A run needs a build whose `batchlas_tune --help` lists every flag
-passed. One tuning run at a time; a dirty tree runs only with `--allow-dirty` and never reaches
-`tuned/`; "Run again" resumes from the ledger. Runs live in `benchviz_runs/_tuning/<run>/`; a run
-started from the terminal is watched the same way and outlives the server.
+`serve` flags: `--host`, `--port` (8765), `--read-only`, `--token`, `--build-dir`.
 
 ## HTTP endpoints
 
-GET: `/`, `/tuning`, `/api/meta`, `/api/logs`, `/api/state?c=<campaign>`,
+GET: `/`, `/api/meta`, `/api/logs`, `/api/state?c=<campaign>`,
 `/api/op?c=<campaign>&op=<op>`, `/api/events?c=<campaign>` (SSE), `/fig/<campaign>/<path under
-figures/>`, `/api/tune/{meta,status,op,cell,run,events}`. POST: `/api/run`, `/api/plan`,
-`/api/stop`, `/api/compare`, `/api/replot`, `/api/tune/{plan,run,stop}`. `--read-only` allows only
+figures/>`. POST: `/api/run`, `/api/plan`,
+`/api/stop`, `/api/compare`, `/api/replot`. `--read-only` allows only
 the plan and compare POSTs; `--token` requires `?t=<token>`.
 
 ## ROCm

@@ -45,7 +45,7 @@ using symm_vendor = Event(Queue&,
 /// `symm(ctx, A, B, C, SymmOptions<T>{...})`, with owning `Matrix` arguments,
 /// and without `Ba` (taken from `ctx.backend()`).
 ///
-/// Each call takes a kernel family from the tuned table for its shape (@ref selection_tables):
+/// The kernel family is chosen per call (@ref design_rules_and_race):
 /// `expand` (mirror `A`'s triangle into scratch leased from the queue's arena, then one
 /// strided-batched gemm) or `vendor` (the library's per-item `?symm` loop). Pin one with
 /// `BATCHLAS_SYMM_ROUTE` = `auto` | `native` | `vendor` | `expand`.
@@ -66,7 +66,7 @@ using symm_vendor = Event(Queue&,
 /// @pre All operands have the same batch size and conforming shapes per item.
 /// @throws std::invalid_argument if the shapes do not conform, or if `BATCHLAS_SYMM_ROUTE` names
 ///         a family that is not compiled for `T` or cannot run this call (`native` and `vendor`
-///         instead fall back to the tuned choice with a warning)
+///         instead fall back to the automatic choice with a warning)
 /// @throws std::runtime_error if no family can run the call in a build with the vendor BLAS
 ///         (a heterogeneous batch: every family takes one \f$(m, n)\f$ per launch)
 /// @throws batchlas::NoRouteError in a build without the vendor BLAS for `Ba`,

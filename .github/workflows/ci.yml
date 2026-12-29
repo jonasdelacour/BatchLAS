@@ -296,41 +296,6 @@ jobs:
         # and this is the only thing that notices.
         run: python3 .github/ci/check_lfs_pointers.py
 
-  tuned-tables:
-    name: Tuned selection tables are fresh (warning only)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: The shared kernel hash vector still matches
-        run: python3 .github/ci/check_tuned_tables.py --self-test
-      - name: Stale tables are reported (tuning-data.md#tuning-data-kernel-hash; never fails)
-        run: python3 .github/ci/check_tuned_tables.py
-
-  tuned-tables-ledgers:
-    name: Tuned tables equal their ledgers
-    runs-on: ubuntu-latest
-    steps:
-      # No `lfs: true`: only the ledgers' LFS objects are fetched, and only when one changed.
-      - uses: actions/checkout@v4
-      - name: Key the cache on the ledger pointers' oids
-        id: ledger-key
-        run: |
-          key=$(git ls-files -s 'benchmarks/results/tuning/ledger/*' | sha256sum | cut -c1-16)
-          echo "key=tuning-ledgers-$key" >> "$GITHUB_OUTPUT"
-      - name: Restore the ledger LFS objects
-        uses: actions/cache@v4
-        with:
-          path: .git/lfs
-          key: ${{ steps.ledger-key.outputs.key }}
-      - name: Fetch the ledger LFS objects (a cache hit downloads nothing)
-        run: |
-          git lfs install --local
-          git lfs pull --include "benchmarks/results/tuning/ledger/*"
-      - name: The generator's rules still hold (docs/design/tuning-data.md)
-        run: python3 scripts/sweep_to_table.py --self-test
-      - name: Every tuned/<op>.<device>.txt is re-derived byte for byte from its ledger
-        run: python3 scripts/sweep_to_table.py --check
-
   # ---------------------------------------------------------------------------
   # ADAPTIVECPP BUILD AND CPU TESTS. Hosted, no GPU (docs/design/sycl-implementations.md P6).
   # ---------------------------------------------------------------------------
@@ -669,12 +634,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2  # .github/ci/full_run.sh compares with the parent
-
-      - name: Fetch the tuning ledgers
-        # run_local_checks.sh re-derives the tuned tables from them.
-        run: |
-          git lfs install --local
-          git lfs pull --include "benchmarks/results/tuning/ledger/*"
 
       - name: The toolchain and the GPUs are usable
         run: |

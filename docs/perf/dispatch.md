@@ -2,10 +2,13 @@
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.2 · checked against `src/select` and the level-3 `choice.hh` files 2026-10-29
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 The cross-op dispatch rules that are not owned elsewhere: the level-3 pin words, how a buffer-size query
 sizes the same route as its call, the coverage instrument's past defects, and the dispatch designs and bugs
 that shaped `src/select`. How ops choose: @ref design_flat_selection and @ref api_selection; per-op ranking:
-@ref selection_tables. The vendor gate, the coverage row kinds and the verification scripts are owned by
+@ref op_kernels. The vendor gate, the coverage row kinds and the verification scripts are owned by
 @ref design_vendor_independence. Level-3 families, `can_run` terms, table edges and their measurements are on
 @ref perf_level3.
 

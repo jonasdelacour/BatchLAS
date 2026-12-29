@@ -295,7 +295,7 @@ inline Result run_benchmark(const Benchmark& b,
         // Optional one-time preparation step (not timed).
         state.RunPrepareOnce();
 
-        // Every run is cold and synchronous, as the tuner times it: inputs restored, L2 scrubbed
+        // Every run is cold and synchronous: inputs restored, L2 scrubbed
         // and the queue drained outside the timed interval, then one run timed alone.
         // evidence: docs/perf/batch-sensitivity.md#batch-sensitivity-the-cold-protocol
         auto one_run = [&state]() -> double {

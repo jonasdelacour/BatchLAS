@@ -129,8 +129,7 @@ masked call elsewhere, since it refuses the vendor families. The exceptions, che
 ## Migration waves {#masked-batches-waves}
 
 Each wave after W0 touches disjoint op directories and lifts the refusal of the families it
-migrates. The only shared file is the kernel hash pin map, regenerated with
-`scripts/agent/repin_tune_hashes.py`.
+migrates.
 
 | Wave | Content |
 | --- | --- |

@@ -26,7 +26,7 @@ breaks a downstream user or another backend.
 
 For each category produce `name | defining file:line | reference count outside its definition | how checked`.
 Search the **whole tree** with `git grep -nw` (src, include, tests, benchmarks, examples, python, tools,
-playground, scripts, cmake, CMakeLists.txt, CMakePresets.json, .github, docs, tuned), not just `src/`.
+playground, scripts, cmake, CMakeLists.txt, CMakePresets.json, .github, docs), not just `src/`.
 
 1. **Functions / classes / templates** in `src/` and `include/`: symbols with zero references besides their
    declaration and definition. Cross-check with the compiler where possible: build with
@@ -42,7 +42,7 @@ playground, scripts, cmake, CMakeLists.txt, CMakePresets.json, .github, docs, tu
    `BATCHLAS_*` env vars (`src/util/settings.cc` and `getenv` sites) never read, or read but never set
    or documented; `BATCHLAS_TUNE_*` knobs whose default is the only value any table uses.
 5. **Routes / kernels**: `choice.hh` spellings whose `can_run()` is always false, or that no
-   `tuned/<op>.<device>.txt` on any device selects and no test pins via `BATCHLAS_<OP>_ROUTE`.
+   rule in `src/select/rules.cc` names and no test pins via `BATCHLAS_<OP>_ROUTE`.
    A route reachable only through a pin is still alive if a test or doc pins it.
 
 ## 2. Traps (read before marking anything dead)
@@ -55,8 +55,6 @@ playground, scripts, cmake, CMakeLists.txt, CMakePresets.json, .github, docs, tu
   `getattr`, CMake `foreach` over names). Grep the stem, not only the full identifier.
 - **Docs anchors and evidence.** Cited heading slugs are an interface
   (`.github/ci/check_evidence_anchors.py`); files cited from `docs/` or ledgers are not dead.
-- **Kernel-hash pins and tables.** Deleting a kernel or route can change hashes: rerun
-  `scripts/agent/repin_tune_hashes.py` and `scripts/sweep_to_table.py` as the repo requires, or drop the item.
 - **Ledgers** (`tests/known-failures*.txt`) and committed campaign data: never edit them here.
 - **Tests are not users.** A symbol referenced only by its own unit test is a candidate; delete the
   test with it and say so. A test helper used by other tests is alive.

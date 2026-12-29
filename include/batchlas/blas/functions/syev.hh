@@ -44,8 +44,8 @@ template <typename Scalar> using syev_vendor_buffer_size = syev_buffer_size<Scal
 ///        matrices (LAPACK `?syev` / `?heev`).
 ///
 /// Computes \f$ A = Q \Lambda Q^H \f$ for every batch item from its `uplo` triangle.
-/// The kernel family is the first entry of the nearest row of the device's tuned table
-/// (`tuned/syev.<device>.txt`) that can run the call: on a GPU queue a native
+/// The kernel family is chosen per call (@ref design_rules_and_race) among those that can
+/// run it: on a GPU queue a native
 /// tier (the \f$n \le 32\f$ sub-group solvers `cta`, `cta_fused` and `jacobi`, which need
 /// sub-group size 32; `blocked` or `two_stage` at any \f$n\f$), otherwise `vendor`, the
 /// solver library. Pin a family with `BATCHLAS_SYEV_ROUTE` (e.g. `two_stage`, `vendor`).
@@ -76,8 +76,8 @@ template <typename Scalar> using syev_vendor_buffer_size = syev_buffer_size<Scal
 ///         build without the solver library
 /// @throws std::invalid_argument if `BATCHLAS_SYEV_ROUTE` names a family that is not
 ///         compiled or cannot run this call (the words `native` and `vendor` instead
-///         fall back to the tuned choice with a warning)
-/// @see @ref selection_tables (which family ranks first where), @ref perf_syev,
+///         fall back to the automatic choice with a warning)
+/// @see @ref design_rules_and_race (how the family is chosen), @ref perf_syev,
 ///      @ref md_docs_2cpp-api (convergence status)
 /// @ingroup api_eigen
 template <Backend B, typename Scalar>

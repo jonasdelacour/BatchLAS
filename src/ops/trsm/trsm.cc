@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// trsm (flat-kernel-selection.md §4.3, R1; flat-kernel-selection.md#phase-3-trsm): select::run takes
-// the first entry of the nearest tuned/trsm.<device>.txt row that can_run() admits. Cta and SgLeft
-// are register-resident solvers for order <= 32; Blocked solves 32-wide diagonal blocks with Cta and
-// updates the rest with the public gemm, which picks its own kernel.
+// trsm (flat-kernel-selection.md §4.3, R1; flat-kernel-selection.md#phase-3-trsm): select::run takes the
+// first kernel in the op's rules (or race) that can_run() admits. Cta and SgLeft are register-resident
+// solvers for order <= 32; Blocked solves 32-wide diagonal blocks with Cta and updates the rest with the
+// public gemm, which picks its own kernel.
 
 #include <batchlas/backend_config.h>
 
@@ -72,7 +72,7 @@ Event launch(Queue& q, const TrsmChoice& c, const MV<Scalar>& A, const MV<Scalar
         [&](Cta) { return ops::trsm::trsm_native_v1_dispatch<Scalar>(q, A, Bm, alpha, side, uplo, transA, diag); },
         [&](SgLeft) { return ops::trsm::trsm_native_sg_left_dispatch<Scalar>(q, A, Bm, alpha, uplo, transA, diag); },
         [&](Blocked) {
-            // The public gemm (table-routed): trsm's operands are sub-views carrying the
+            // The public gemm (picks its own kernel): trsm's operands are sub-views carrying the
             // parent's ld, where the native GEMM collapses.
             // evidence: docs/perf/gemm.md#the-strided-ld-defect-and-the-routing-fix
             return ops::trsm::trsm_native_blocked<Scalar>(

@@ -93,8 +93,6 @@ INPUT                  = docs/pages/index.md \
                          evaluation/README.md \
                          evaluation/tuning/README.md \
                          tests/README.md \
-                         tuned/README.md \
-                         tools/tune/README.md \
                          include/batchlas.hh \
                          include/batchlas \
                          src/select \

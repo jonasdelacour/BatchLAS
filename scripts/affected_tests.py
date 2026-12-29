@@ -215,14 +215,9 @@ def classify(path, ops, targets):
         return ("tests", {stem}) if stem else ("ignored", "not a registered test")
     if re.match(r"tests/[^/]+\.hh$", path):
         return "tests", test_includers([path], targets)
-    m = re.match(r"tuned/([a-z0-9_]+)\.", path)
-    if m:
-        return "ops", {m.group(1), "tuned_tables"}
-    if path.startswith("tools/tune/"):
-        return "tests", {"tune_tests", "tune_race_gpu_tests"} & set(targets)
     if path.startswith(("src/", "include/")):
         return "shared", "unmapped library path"
-    return "ignored", "outside src/, include/, tests/ and tuned/"
+    return "ignored", "outside src/, include/ and tests/"
 
 
 def affected(paths, heavy):

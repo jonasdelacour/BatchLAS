@@ -3,7 +3,7 @@
 
 /// @file
 /// @brief gemm: direct, tiled, small, reg, wide, splitk, vendor. evidence: docs/perf/gemm.md @ingroup api_selection_ops
-// Sycl-free on purpose: tests and the tuner include it to name the choices the library runs.
+// Sycl-free on purpose: tests include it to name the choices the library runs.
 
 #include <src/select/select.hh>
 
@@ -248,7 +248,7 @@ bool small_fits(const select::Device& d, bool nn, std::int64_t max_dim) {
            d.slm_budget_for(wg) >= small_slm_bytes<Scalar>(nn, mx);
 }
 
-/// Every compiled choice, once, in tie-break order (§6.3): simpler first, vendor last.
+/// Every compiled choice, once, in fallback order (§5.5): simpler first, vendor last.
 template <typename Scalar>
 constexpr auto candidates() {
     constexpr std::size_t wides = [] {
@@ -282,29 +282,7 @@ constexpr auto candidates() {
 inline constexpr std::array<std::string_view, 2> last_resort{"direct", "vendor"};
 inline constexpr select::OpSpec spec{Op::gemm, select::Lib::level3, {last_resort}};  ///< op, vendor library, rules
 
-/// Table keys: ta, tb (N|T|C; C folds to T for a real scalar) and layout (packed = A, B, C
-/// contiguous with 16-byte bases) exact; m, n, k, batch log, each weight 1 (work \f$\sim m n k \cdot\mathit{batch}\f$).
-inline constexpr std::array<std::string_view, 7> key_names{"ta:exact", "tb:exact", "layout:exact", "m:log",
-                                                           "n:log",    "k:log",    "batch:log"};
-
-/// The tuner's demand-driven grid; the transcriber (tuned/README.md) spells it again. Squares for
-/// every form and both layouts; panels and skinny shapes for the issued forms only, packed panels
-/// from \f$m, n \ge 128\f$. `evidence: docs/design/flat-kernel-selection.md#phase-3-grids`
-inline constexpr std::array<int, 14> grid_square{8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024};
-inline constexpr std::array<int, 7> grid_panel_mn{32, 64, 128, 256, 512, 1024, 2048};
-inline constexpr std::array<int, 6> grid_panel_k{8, 16, 32, 64, 96, 128};
-inline constexpr std::array<int, 6> grid_skinny_mn{64, 128, 256, 512, 1024, 2048};
-inline constexpr std::array<int, 2> grid_skinny_k{256, 1024};
-inline constexpr std::array<int, 3> grid_batch{128, 2048, 32768};
-/// Large k (not transcribed for sm_89): Gram \f$m = n\f$ squares, and \f$32 \times\f$ skinny both ways; panel forms, strided.
-inline constexpr std::array<int, 3> grid_gram_mn{16, 32, 64};
-inline constexpr std::array<int, 3> grid_gram_k{1024, 2048, 4096};
-inline constexpr std::array<int, 1> grid_large_skinny_k{2048};
-inline constexpr int grid_packed_panel_min = 128;
-inline constexpr std::array<std::string_view, 4> grid_real_forms{"NN", "NT", "TN", "TT"};
-inline constexpr std::array<std::string_view, 4> grid_real_panel_forms{"NN", "NT", "TN", "TT"};
-inline constexpr std::array<std::string_view, 9> grid_complex_forms{"NN", "NT", "TN", "NC", "CN",
-                                                                     "CT", "TC", "CC", "TT"};
-inline constexpr std::array<std::string_view, 5> grid_complex_panel_forms{"NN", "NT", "NC", "TN", "CN"};
+// Rule keys: ta, tb (N, T or C; C folds to T for a real scalar), layout (packed: A, B and C contiguous with
+// 16-byte bases, else strided), m, n, k, batch.
 
 }  // namespace batchlas::ops::gemm

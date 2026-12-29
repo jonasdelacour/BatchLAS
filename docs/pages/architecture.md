@@ -8,11 +8,9 @@ Design records: decisions and their rationale. Measured evidence is in @ref perf
 
 | Page | What you find there |
 | --- | --- |
-| @subpage design_rules_and_race "Rules and race" | Selecting kernels without tuned tables (off by default). |
-| @subpage design_flat_selection "Flat kernel selection" | Families, per-device tuned tables, `select::choose`, pins, rules R1-R8. API: @ref api_selection; inventory: @ref selection_tables. |
-| @subpage design_tiered_tuning "Tiered tuning" | The tuning engine behind the tables: tiers, racing, ledgers, workers. |
-| @subpage design_tuning_data "Tuning data layout" | The two files per (op, device): the ledger, the generated table, kernel hashes and the CI check. |
-| @subpage dev_extending "Extending BatchLAS" | Adding an op or entry point: `src/ops/<op>/`, tables, tuner spec, tests. |
+| @subpage design_rules_and_race "Rules and race" | How speed is decided: a short rule list per op, and a race on the caller's own GPU calls. |
+| @subpage design_flat_selection "Flat kernel selection" | Families, `can_run`, `select::choose`, pins, rules R1-R8. API: @ref api_selection; inventory: @ref op_kernels. |
+| @subpage dev_extending "Extending BatchLAS" | Adding an op or entry point: `src/ops/<op>/`, rules, tests. |
 | @subpage design_vendor_independence "Vendor independence" | The vendor seam, the vendor-free build and its current state, the coverage instrument. |
 
 ## Core model and API
@@ -28,7 +26,7 @@ Design records: decisions and their rationale. Measured evidence is in @ref perf
 | @subpage design_symbol_visibility "Symbol visibility" | What `BATCHLAS_API` must cover. |
 | @subpage design_runtime_internals "Runtime internals" | Queue implementation, settings snapshot, embedded tables, template instantiation. |
 | @subpage design_device_la "Device API design record" | The rules behind the in-kernel `batchlas::device` API, the SASS-parity gate, migration status and open debts. User guide: @ref guide_device_api; measurements: @ref perf_device_la. |
-| @subpage design_verification "Verification library" | `batchlas::verify`: the inputs, references, residuals and tolerances shared by tests, benchmarks and the tuner. |
+| @subpage design_verification "Verification library" | `batchlas::verify`: the inputs, references, residuals and tolerances shared by tests, benchmarks. |
 
 ## Operations
 

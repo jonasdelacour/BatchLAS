@@ -2,14 +2,17 @@
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.2 · measured 2026-09-10 to 2026-10-23
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Routing rules and the measurements behind them for native `getrf` (`tiny`, `cta`, `blocked`), `getrs` (`cta`, `blocked`), `getri` (`blocked`), `gesv` (`tiny`, `blocked`) and their shared row-interchange kernels. Machine: RTX 4090 (128 SMs, 97,280 B local memory per work-group, ~1008 GB/s). Every timed row was checked against a host oracle with its resolved route read back. Older evidence uses retired spellings (`native:cta`, `vendor:auto`); they are not valid pins.
 
 ## Selection
 
 - **Families** (`src/ops/<op>/choice.hh`, tie-break order): getrf `tiny`, `cta`, `blocked`, `vendor`; getrs `cta` (fused narrow-RHS), `blocked` (composition), `vendor`; getri `blocked`, `vendor`; gesv `tiny`, `blocked`. None has fields.
 - **Correctness** is one `can_run` per op in `src/ops/<op>/<op>.cc`, the only gate; it never carries a speed term. Every family refuses a batch mask.
-- **Speed** is the first runnable entry of the nearest row of `tuned/<op>.<device>.txt`. Keys: getrf and getri `n:log:3 batch:log` (getrf's `n` is `A.rows()`); getrs `n:log:2 nrhs:log batch:log`; gesv `n:log:3 nrhs:log`. The sm_89 tables are `transcribed` at `424a45bc` (the old routers' order per cell, **untimed**). The sm_120 tables are deep-measured, with 45 / 94 / 790 `transcribed` rows left in getrf / getri / getrs ([tuned/README.md](../../tuned/README.md)).
-- **Sub-op seams**: the blocked drivers call the public `gemm` and `trsm` (@ref selection_tables); an empty seam throws.
+- **Speed** is the first runnable entry of the nearest row of `tuned/<op>.<device>.txt`. Keys: getrf and getri `n:log:3 batch:log` (getrf's `n` is `A.rows()`); getrs `n:log:2 nrhs:log batch:log`; gesv `n:log:3 nrhs:log`. The sm_89 tables are `transcribed` at `424a45bc` (the old routers' order per cell, **untimed**). The sm_120 tables are deep-measured, with 45 / 94 / 790 `transcribed` rows left in getrf / getri / getrs ([tuned/README.md](https://github.com/jonasdelacour/BatchLAS/blob/0402c61b/tuned/README.md)).
+- **Sub-op seams**: the blocked drivers call the public `gemm` and `trsm` (@ref op_kernels); an empty seam throws.
 - **Pins**: `BATCHLAS_{GETRF,GETRS,GETRI,GESV}_ROUTE` take `auto`, `native`, `vendor` or a family spelling. A spelling that does not parse, is not compiled, or is refused by `can_run` throws. `native` takes the best runnable non-vendor entry. `vendor` with no runnable vendor family (vendor-free builds; always for gesv) warns once and runs Auto.
 - **Derived, not chosen**: the panel leaf (`BATCHLAS_GETRF_LEAF`), the interchange spellings (`BATCHLAS_GETRF_LASWP`, `BATCHLAS_GETRF_RIGHT_LASWP`, `BATCHLAS_GETRS_LASWP`), `nb`, the blocked driver's batch parts, the tiny bucket and launch bound. Launchers derive them; they are not families, keys or `can_run` terms.
 
@@ -35,7 +38,7 @@ Capacities are asked of the runtime local-memory budget. On this box `can_run(ct
 
 ### LU: what the tables rank first
 
-sm_89 rows, pinned by the `*TranscribedTable.*` cases and `GetrfCandidates.AutoReadsTheShippedTablesOnTheRealDevice`:
+sm_89 rows of the removed tables:
 
 | op | native first | vendor first (native order behind it) |
 |---|---|---|

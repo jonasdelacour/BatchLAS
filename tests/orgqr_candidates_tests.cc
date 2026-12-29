@@ -18,7 +18,7 @@
 
 #include <tests/test_utils.hh>
 #include <batchlas/verify/tolerance.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -161,15 +161,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("orgqr", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
-
-// The old predicate (route_orgqr.hh at 424a45bc): native to 512 on both extents where the
-// native driver runs, the vendor elsewhere; vendor-free, native wherever it runs.
-std::string old_first(int m, int n, bool vendor) {
-    const bool runs = n <= m && m >= 1 && n >= 1;
-    if (!vendor) return runs ? "blocked" : "none";
-    return runs && m <= 512 && n <= 512 ? "blocked" : "vendor";
-}
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -391,7 +383,7 @@ TYPED_TEST(OrgqrCandidates, ExactWorkspaceInAPoisonedArena) {
 }
 
 // The blocked apply's W1 = V^H C is a beta = 0 gemm into the arena. Pinning the native gemm
-// families that once read C there (known-defects.md #11) makes this independent of the gemm table.
+// families that once read C there (known-defects.md #11) makes this independent of which gemm Auto picks.
 TYPED_TEST(OrgqrCandidates, PoisonedArenaUnderEveryPinnedNativeGemm) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
@@ -555,47 +547,38 @@ TYPED_TEST(OrgqrCandidates, ScopedPinBeatsTheEnvironment) {
     }
 }
 
-// Auto against the shipped table this device reads (shipped_table_pick.hh): the transcribed 512
+// Auto against the shipped rules (shipped_rule_pick.hh): the 512
 // ceiling straddled on each extent, on and off the grid.
-TYPED_TEST(OrgqrCandidates, AutoReadsTheShippedTable) {
+TYPED_TEST(OrgqrCandidates, AutoFollowsTheRules) {
     if (this->ctx->device().type != DeviceType::GPU)
-        GTEST_SKIP() << "a host reads no shipped table; the last-resort case covers it";
+        GTEST_SKIP() << "a host has no rules; the last-resort case covers it";
     using T = typename TestFixture::T;
     struct Row { int m, n, batch; };
     const Row rows[] = {{1, 1, 3},     {96, 96, 2},  {200, 150, 2}, {512, 512, 1}, {512, 40, 1},
                         {513, 40, 1},  {520, 8, 1},  {700, 33, 1},  {513, 513, 1}, {530, 500, 1}};
     for (const Row& r : rows) {
         auto p = this->prob(r.m, r.n, r.batch, 41u + r.m);
-        const std::string want = test_utils::shipped_table_pick<C>(
+        const std::string want = test_utils::shipped_rule_pick<C>(
             "orgqr", select::dtype_name<T>(), select::device_of<TestFixture::B>(*this->ctx),
-            select::Key{{"m", r.m}, {"n", r.n}}, [&] {
+            select::Key{{"m", r.m}, {"n", r.n}, {"batch", r.batch}}, [&] {
                 auto q = this->prob(r.m, r.n, r.batch, 41u + r.m);
                 (void)this->auto_choice(q);
             });
-        ASSERT_NE(want, test_utils::kNoTableEntryRuns) << label(r.m, r.n, r.batch);
+        ASSERT_NE(want, test_utils::kNoRuleRuns) << label(r.m, r.n, r.batch);
         EXPECT_EQ(this->auto_choice(p), want) << label(r.m, r.n, r.batch);
         expect_q(*this->ctx, p, "auto " + label(r.m, r.n, r.batch));
     }
 }
 
-// key_of's both fields reach choose(): a synthetic table whose winner changes with m alone and
+// key_of's both fields reach choose(): synthetic rows whose winner changes with m alone and
 // with n alone. Fixing a field in key_of turns exactly its row red. Needs both candidates runnable.
 TYPED_TEST(OrgqrCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
     if (!TestFixture::kVendor) GTEST_SKIP() << "vendor-free: one runnable candidate cannot show a key";
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("orgqr.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("orgqr." + dtype + "." + dev + ".txt",
-                       "# op=orgqr dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: m:log n:log:2\n"
-                       "m=64 n=64 | blocked 1 | vendor 2\n"
-                       "m=256 n=64 | vendor 1 | blocked 2\n"
-                       "m=64 n=16 | vendor 1 | blocked 2\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("orgqr", "m=64 n=64 | blocked | vendor\n"
+                                    "m=256 n=64 | vendor | blocked\n"
+                                    "m=64 n=16 | vendor | blocked\n");
     struct Probe { int m, n; const char* expect; const char* field; };
     for (const Probe& k : {Probe{64, 64, "blocked", "base"}, Probe{256, 64, "vendor", "m"},
                            Probe{64, 16, "vendor", "n"}}) {
@@ -605,7 +588,7 @@ TYPED_TEST(OrgqrCandidates, AutoReadsEveryKeyField) {
     }
 }
 
-// The trace line carries the key the table lookup used, plus batch.
+// The trace line carries the key the lookup used, plus batch.
 TYPED_TEST(OrgqrCandidates, TraceKeyIsMAndN) {
     auto p = this->prob(37, 12, 5, 47u);
     const std::string line = traced_line([&] { this->run(p); });
@@ -613,20 +596,12 @@ TYPED_TEST(OrgqrCandidates, TraceKeyIsMAndN) {
     expect_q(*this->ctx, p, line);
 }
 
-// With a table naming only the vendor, a vendor-free build takes the last resort, blocked, at
-// n = 64 and above the transcribed ceiling; a vendor build takes the vendor.
+// With an order naming only the vendor, a vendor-free build takes the last resort, blocked, at
+// n = 64 and above the 512 ceiling; a vendor build takes the vendor.
 TYPED_TEST(OrgqrCandidates, VendorFreeLastResortIsBlocked) {
     using T = typename TestFixture::T;
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("orgqr.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("orgqr." + dtype + "." + dev + ".txt",
-                       "# op=orgqr dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: m:log n:log:2\nm=64 n=64 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("orgqr", "m=64 n=64 | vendor\n");
     for (auto [m, n] : {std::pair{64, 64}, std::pair{600, 520}}) {
         auto p = this->prob(m, n, 1, 53u);
         std::string all;
@@ -634,7 +609,7 @@ TYPED_TEST(OrgqrCandidates, VendorFreeLastResortIsBlocked) {
         const std::string got = traced_choice([&] { this->run(p); }, &all);
         EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "blocked") << label(m, n, 1);
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_q(*this->ctx, p, "vendor-only table, " + label(m, n, 1));
+        expect_q(*this->ctx, p, "vendor-only order, " + label(m, n, 1));
     }
 }
 
@@ -725,33 +700,6 @@ TYPED_TEST(OrgqrCandidatesCpu, CpuQueueRunsNoNativeFamily) {
         EXPECT_NO_THROW(((void)orgqr_buffer_size<B, T>(*this->ctx, A, tau.to_span())));
     else
         EXPECT_THROW(((void)orgqr_buffer_size<B, T>(*this->ctx, A, tau.to_span())), batchlas::NoRouteError);
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every device checks them: at
-// grid and off-grid (m, n) below the diagonal, the first entry is the old predicate's choice, and
-// every row ranks both candidates. sm_120 is deep-measured since 2026-10-09.
-TEST(OrgqrTranscribedTable, RowsHoldTheTranscribedWindowOnSm89) {
-    test_utils::TranscribedRowsHeld held;
-    const std::pair<int, int> points[] = {{1, 1},     {96, 96},    {300, 299},  {511, 511}, {512, 512},
-                                          {513, 1},   {513, 513},  {514, 300},  {600, 512}, {640, 513},
-                                          {1000, 10}, {2000, 600}, {9000, 9000}, {450, 449}, {512, 384}};
-    for (const char* dev : {"sm_89"})
-        for (const char* dt : {"float", "double", "cfloat", "cdouble"}) {
-            const auto tables = select::tables_in_borrow_order("orgqr", dt, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << dt;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << dt;
-            for (auto [m, n] : points) {
-                const select::TableRow* row = t.nearest(select::Key{{"m", m}, {"n", n}});
-                ASSERT_NE(row, nullptr) << t.file;
-                // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-                if (held.skip(row->timed)) continue;
-                const std::string what = t.file + ":" + std::to_string(row->line) + " for " + label(m, n, 0);
-                ASSERT_EQ(row->ranked.size(), 2u) << what;
-                EXPECT_EQ(row->ranked.front().spelling, old_first(m, n, true)) << what;
-            }
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 }  // namespace

@@ -25,7 +25,7 @@
 #include <src/select/vendor.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <memory>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <map>
 #include <set>
 #include <sstream>
@@ -1315,7 +1315,7 @@ INSTANTIATE_TEST_SUITE_P(FindLargestAndSmallest, SyevxJacobiTest, ::testing::Val
                          });
 
 // The same smallest-end solve with the projected syev pinned per family, so the result does
-// not hang on which family a tuned table ranks first. cuSOLVER returns Ritz vectors whose P/R
+// not hang on which family the rules rank first. cuSOLVER returns Ritz vectors whose P/R
 // coefficients are exactly zero once a column has converged; the P column built from them was
 // null, StAS gained a spurious eigenvalue 0 and the smallest-end selection took it.
 // evidence: docs/design/known-defects.md#lobpcg-picked-a-spurious-zero-ritz-value-from-a-null-p-column
@@ -1347,10 +1347,10 @@ INSTANTIATE_TEST_SUITE_P(Pinned, SyevxProjectedSyevRouteTest,
                              return std::string(info.param);
                          });
 
-// The accuracy pin, under a syev table that ranks the vendor first everywhere. neig 4 (block 6):
+// The accuracy pin, under a syev order that ranks the vendor first everywhere. neig 4 (block 6):
 // StAS (n 18) and XtAX (n 6) run cta_fused through the pin; ortho's own n = 6 Gram solves are not
-// LOBPCG's projected solves and stay on the table. neig 12 (block 15): StAS is n = 45 > 32 and
-// takes the table. An explicit BATCHLAS_SYEV_ROUTE wins everywhere.
+// LOBPCG's projected solves and follow the order. neig 12 (block 15): StAS is n = 45 > 32 and
+// takes the order. An explicit BATCHLAS_SYEV_ROUTE wins everywhere.
 // evidence: docs/perf/syevx.md#lobpcg-the-accuracy-pin-on-the-projected-syev
 namespace {
 // n -> "<choice>" or "<choice> pinned" -> count, over the top-level "syev float" trace lines.
@@ -1369,7 +1369,7 @@ std::map<int, std::map<std::string, int>> syev_trace_counts(const std::string& e
 }
 }  // namespace
 
-TEST(SyevxProjectedSyevPin, CtaFusedAtOrBelow32EvenWhenTheTableRanksTheVendorFirst) {
+TEST(SyevxProjectedSyevPin, CtaFusedAtOrBelow32EvenWhenTheRulesRankTheVendorFirst) {
     if (syevx_algorithm_overridden_to_other("lobpcg")) GTEST_SKIP() << "algorithm forced via env";
     if (Device::get_devices(DeviceType::GPU).empty()) GTEST_SKIP() << "native syev families are GPU-only";
 #if BATCHLAS_HAS_CUDA_BACKEND
@@ -1383,18 +1383,8 @@ TEST(SyevxProjectedSyevPin, CtaFusedAtOrBelow32EvenWhenTheTableRanksTheVendorFir
     const ScopedEnvVar clear("BATCHLAS_SYEV_ROUTE", nullptr);
     const ScopedEnvVar extra("BATCHLAS_SYEVX_EXTRA_DIRECTIONS", nullptr);
     auto ctx = std::make_shared<Queue>(Device::default_device(), true);
-    const std::string dev = select::describe(ctx->device(), kGpu, false).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("syev.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("syev.float." + dev + ".txt",
-                       "# op=syev dtype=float device=" + dev + " kernels=unknown\n"
-                       "# keys: jobz:exact n:log:3 batch:log\n"
-                       "jobz=V n=16 batch=2 | vendor 1 | blocked 2\n");
-    struct Restore {
-        ~Restore() { select::testing::use_embedded_tables(); }
-    } restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const test_support::OrderGuard restore;
+    test_support::use_rows("syev", "jobz=V n=16 batch=2 | vendor | blocked\n");
     auto A = make_graded_symmetric(n, batch, 60.0f);
     ctx->wait();
     SYEVX_REQUIRE_LAPACKE();
@@ -1411,7 +1401,7 @@ TEST(SyevxProjectedSyevPin, CtaFusedAtOrBelow32EvenWhenTheTableRanksTheVendorFir
         check_against_reference(run.W, W_ref, n, neig, false);
         return std::pair{syev_trace_counts(err), err};
     };
-    const std::string table_pick = select::device_of<kGpu>(*ctx, select::Lib::solver).has_vendor ? "vendor" : "blocked";
+    const std::string rule_pick = select::device_of<kGpu>(*ctx, select::Lib::solver).has_vendor ? "vendor" : "blocked";
 
     const auto [small, err] = traced(nullptr, 4);
     ASSERT_TRUE(small.count(18)) << err;
@@ -1421,12 +1411,12 @@ TEST(SyevxProjectedSyevPin, CtaFusedAtOrBelow32EvenWhenTheTableRanksTheVendorFir
     EXPECT_EQ(small.at(6).count("cta_fused pinned"), 1u) << "XtAX\n" << err;
     for (const auto& [m, counts] : small)
         for (const auto& [what, c] : counts)
-            EXPECT_TRUE(what == "cta_fused pinned" || what == table_pick) << "n " << m << ": " << what << "\n" << err;
+            EXPECT_TRUE(what == "cta_fused pinned" || what == rule_pick) << "n " << m << ": " << what << "\n" << err;
 
     const auto [large, err_large] = traced(nullptr, 12);
     ASSERT_TRUE(large.count(45)) << err_large;
     EXPECT_EQ(large.at(45).size(), 1u) << err_large;
-    EXPECT_TRUE(large.at(45).count(table_pick)) << "n 45 is above the pin\n" << err_large;
+    EXPECT_TRUE(large.at(45).count(rule_pick)) << "n 45 is above the pin\n" << err_large;
 
     const auto [by_env, err_env] = traced("blocked", 4);
     ASSERT_TRUE(by_env.count(18)) << err_env;

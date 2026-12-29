@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// sygvd: the generalized Hermitian-definite eigensolver. select::run takes the first entry of the nearest
-// tuned/sygvd.<device>.txt row that can_run() admits. Compose is potrf(B) -> sygst -> syev -> back-transform,
-// each child a public routed op; Vendor is cuSOLVER ?sygvd per item or LAPACKE on the host. sygvd_factored
-// takes potrf's factor of B and always composes (no vendor library takes a factored B).
-// evidence: docs/perf/sygvd.md#sygvd-routes
+// sygvd: the generalized Hermitian-definite eigensolver. select::run takes the first kernel in the op's
+// rules (or race) that can_run() admits. Compose is potrf(B) -> sygst -> syev -> back-transform, each
+// child a public routed op; Vendor is cuSOLVER ?sygvd per item or LAPACKE on the host. sygvd_factored
+// takes potrf's factor of B and always composes (no vendor library takes a factored B). evidence:
+// docs/perf/sygvd.md#sygvd-routes
 
 #include <batchlas/backend_config.h>
 

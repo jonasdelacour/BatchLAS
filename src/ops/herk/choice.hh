@@ -22,7 +22,7 @@ struct Vendor : select::NoFields<"vendor"> {};  ///< backend::herk_vendor (per-i
 
 using HerkChoice = std::variant<Gram, Triangular, Fold, Vendor>;  ///< fieldless: tile, chunk, gemm kernel derived
 
-/// Every compiled choice, in tie-break order. No complex<double> triangular: its 64 accumulators
+/// Every compiled choice, in fallback order. No complex<double> triangular: its 64 accumulators
 /// alone fill the 255-register file.
 template <typename Scalar>
 constexpr auto candidates() {
@@ -33,14 +33,7 @@ constexpr auto candidates() {
 inline constexpr std::array<std::string_view, 4> last_resort{"fold", "triangular", "gram", "vendor"};  ///< nothing in the row runs
 inline constexpr select::OpSpec spec{Op::herk, select::Lib::level3, {last_resort}};  ///< op, vendor library, rules
 
-/// Keys: trans N|C exact; n = C's order, weight 2 (work \f$\sim n^2 k \cdot \mathit{batch}\f$); k = op(A)'s inner extent.
-inline constexpr std::array<std::string_view, 4> key_names{"trans:exact", "n:log:2", "k:log", "batch:log"};
-
-// The transcription grid: 768|769 and 3|4 straddle the old rule (fold iff batch >= 4 and n <= 768).
-inline constexpr std::array<std::string_view, 2> grid_trans{"N", "C"};  ///< trans axis
-inline constexpr std::array<int, 15> grid_n{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 769, 1024, 2048, 4096};
-inline constexpr std::array<int, 5> grid_k{1, 8, 64, 512, 4096};  ///< k axis
-inline constexpr std::array<int, 9> grid_batch{1, 2, 3, 4, 8, 128, 1024, 8192, 32768};  ///< batch axis
+// Rule keys: trans (N or C), n (C's order), k (op(A)'s inner extent), batch.
 
 // gram's launch for complex T (syrk_gram_tiles.hh): 4x4 thread tiles, 8x8 at the 128 tile; KC = 32.
 inline constexpr int gram_tile(std::int64_t n) { return n <= 32 ? 32 : (n <= 64 ? 64 : 128); }  ///< tile width

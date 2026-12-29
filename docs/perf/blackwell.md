@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX PRO 6000 Blackwell Max-Q (sm_120), threadripper02, icpx 2026.0, CUDA 13.2 · measured 2026-09-30 to 2026-10-05
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 The sm_120-specific facts that still drive code: the icpx fp-model fix and its guard, the device
 key, and the kernel changes (spmm pair loads, potrf LPanel vector sB, fused getrs, trsm ladder cap and
 sub-group Left kernel, small wide gemm tiles) that came out of the sm_120 campaign. sm_120 has 188 SMs,
@@ -11,7 +14,7 @@ FP32 peak.
 ## What sm_120 selects
 
 Routing on sm_120 has no architecture predicates. Every op reads `tuned/<op>.sm_120.txt`
-([tuned/README.md](../../tuned/README.md), "The sm_120 deep tables"); gemm float and complex<float>
+([tuned/README.md](https://github.com/jonasdelacour/BatchLAS/blob/0402c61b/tuned/README.md), "The sm_120 deep tables"); gemm float and complex<float>
 were re-measured 2026-10-21 ([gemm.md](gemm.md)). The windows the campaign measured on the
 `worktree-blackwell-tuning` branch are not code; where a section below quotes one, the deep table
 decides instead. Branch results that never shipped:

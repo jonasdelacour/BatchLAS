@@ -2,7 +2,7 @@
 
 > **Status:** current · checked 2026-10-29
 
-Batched SVD has four families, ranked per shape by `tuned/gesvd.<device>.txt`: one-sided Jacobi
+Batched SVD has four families, ranked per shape by rules and a race (@ref design_rules_and_race): one-sided Jacobi
 (`jacobi`, \f$\max(m,n) \le 64\f$, lower where local memory is short), the normal-equations `cta`
 path (\f$\le 32\f$), the bidiagonal `blocked` path (`gebrd`, `bdsdc` on the batched `stedc`,
 `ormbr`), and the vendor. Complex general input takes `blocked`: `gebrd` uses a real-beta

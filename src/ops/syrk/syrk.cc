@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// syrk (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first entry of the nearest
-// tuned/syrk.<device>.txt row that can_run() admits. Gram puts all of C in one tile sized to n
-// (n <= 128) and stages A once; Triangular walks 128-wide tiles of the requested triangle only.
+// syrk (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first kernel in the op's rules (or
+// race) that can_run() admits. Gram puts all of C in one tile sized to n (n <= 128) and stages A once;
+// Triangular walks 128-wide tiles of the requested triangle only.
 
 #include <batchlas/backend_config.h>
 
@@ -46,10 +46,10 @@ select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {
 
 // Correctness only (R3): false means the kernel would throw or answer wrongly. The tile kernels
 // are portable SYCL wired for CUDA, SYCL and a vendor-free host (NETLIB), take one
-// (n, k, ld, stride) per launch (no heterogeneous batch) and put the batch (chunked by the launch) and triangular's tile count
-// (not chunkable) in grid dimensions capped at 65535 on CUDA. syrk is real-only, so ConjTrans is Trans to both kernels (the table, not
-// can_run, keeps it on the vendor). Every vendor loop (cuBLAS, rocBLAS, netlib) runs each item
-// at the top-level (n, k), a wrong answer for a heterogeneous batch, so no family takes one.
+// (n, k, ld, stride) per launch (no heterogeneous batch) and put the batch (chunked by the launch) and
+// triangular's tile count (not chunkable) in grid dimensions capped at 65535 on CUDA. syrk is real-only,
+// so ConjTrans is Trans to both kernels. Every vendor loop (cuBLAS, rocBLAS, netlib) runs each item at
+// the top-level (n, k), a wrong answer for a heterogeneous batch, so no family takes one.
 // Shapes are validated before this runs.
 template <Backend B, typename Scalar>
 bool can_run(const SyrkChoice& c, const select::Device& d, const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {

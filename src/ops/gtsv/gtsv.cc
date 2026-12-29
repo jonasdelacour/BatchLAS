@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // gtsv: Gaussian elimination with partial pivoting on batched tridiagonal systems, LAPACK ?gtsv, in
-// one recurrence for every backend and shape (src/kernels/common/batch_tile.hh). No tuned table and no
+// one recurrence for every backend and shape (src/kernels/common/batch_tile.hh). One kernel and no
 // workspace. evidence: docs/algorithms/gtsv.md
 
 #include <batchlas/blas/functions/gtsv.hh>

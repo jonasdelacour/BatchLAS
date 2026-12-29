@@ -49,7 +49,7 @@ using her2k_vendor = Event(Queue&,
 /// `her2k(ctx, A, B, C, Her2kOptions<T>{...})`, with owning `Matrix` arguments,
 /// and without `Ba` (taken from `ctx.backend()`).
 ///
-/// Table-selected (`tuned/her2k.<device>.txt`): `fold` runs one strided-batched gemm into scratch
+/// The kernel is chosen per call (@ref design_rules_and_race): `fold` runs one strided-batched gemm into scratch
 /// that carries both terms, folded into the `uplo` triangle; `triangular` (complex<float>) is a
 /// tile kernel over that triangle only; `vendor` is the per-item `cublas?her2k` / `cblas_?her2k`
 /// loop. `BATCHLAS_HER2K_ROUTE` = `auto` | `native` | `vendor` | `fold` | `triangular` pins it.

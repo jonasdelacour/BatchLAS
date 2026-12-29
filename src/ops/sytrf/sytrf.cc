@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-// sytrf (flat-kernel-selection.md §4.3): select::run takes the first entry of the nearest
-// tuned/sytrf.<device>.txt row that can_run() admits. sytrs is routed on its own (src/ops/sytrs/).
-// evidence: docs/perf/sytrf.md
+// sytrf (flat-kernel-selection.md §4.3): select::run takes the first kernel in the op's rules (or race)
+// that can_run() admits. sytrs is routed on its own (src/ops/sytrs/). evidence: docs/perf/sytrf.md
 
 #include <batchlas/backend_config.h>
 
@@ -66,7 +65,7 @@ Event launch(Queue& q, const SytrfChoice& c, const MV<Scalar>& A, Uplo uplo, Spa
         [&](Cta) { return ops::sytrf::sytrf_cta_dispatch<Scalar>(q, A, uplo, pivots, ws, info); },
         [&](Wg) { return ops::sytrf::sytrf_wg_dispatch<Scalar>(q, A, uplo, pivots, ws, info); },
         [&](Blocked) {
-            // The public gemm (table-routed): its operands are sub-views carrying the parent's ld.
+            // The public gemm (picks its own kernel): its operands are sub-views carrying the parent's ld.
             return ops::sytrf::sytrf_blocked_dispatch<Scalar>(
                 q, A, uplo, pivots, ws, info,
                 [](Queue& c2, const MV<Scalar>& ga, const MV<Scalar>& gb, const MV<Scalar>& gc, Scalar galpha,

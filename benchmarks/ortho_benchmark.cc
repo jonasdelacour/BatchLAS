@@ -15,7 +15,7 @@ void BM_Ortho(minibench::State& state) {
     const size_t batch = state.range(2);
     const OrthoAlgorithm algo = static_cast<OrthoAlgorithm>(state.range(3));
 
-    // arg4 SELECTS THE TRSM SIDE, and without it half of trsm's routing table
+    // arg4 SELECTS THE TRSM SIDE, and without it half of trsm's selection
     // is unreachable from the only caller that exercises it end to end.
     // ortho.cc:205,290 pick `is_A_trans ? Side::Left : Side::Right`, and
     // is_A_trans is just transA != NoTrans -- so a benchmark hardcoding NoTrans

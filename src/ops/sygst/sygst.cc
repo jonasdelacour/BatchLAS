@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-// sygst: the two-sided triangular reduction of sygvd. select::run takes the first entry of the nearest
-// tuned/sygst.<device>.txt row that can_run() admits. Blocked is LAPACK's dsygst/zhegst schedule on the
-// uplo triangles only: the SLM diagonal kernel (kernels/sygst_diag.cc) and the public trsm, gemm (for
-// LAPACK's hemm/symm), her2k/syr2k and trmm, each selecting its own kernel. TwoSided mirrors A and applies the factor from
-// both sides with two full trsm or trmm; Vendor is LAPACKE ?sygst/?hegst on the host (cuSOLVER has none).
-// evidence: docs/perf/sygvd.md#sygvd-routes, docs/perf/sygvd.md#sygst-the-blocked-family
+// sygst: the two-sided triangular reduction of sygvd. select::run takes the first kernel in the op's
+// rules (or race) that can_run() admits. Blocked is LAPACK's dsygst/zhegst schedule on the uplo triangles
+// only: the SLM diagonal kernel (kernels/sygst_diag.cc) and the public trsm, gemm (for LAPACK's
+// hemm/symm), her2k/syr2k and trmm, each selecting its own kernel. TwoSided mirrors A and applies the
+// factor from both sides with two full trsm or trmm; Vendor is LAPACKE ?sygst/?hegst on the host
+// (cuSOLVER has none). evidence: docs/perf/sygvd.md#sygvd-routes,
+// docs/perf/sygvd.md#sygst-the-blocked-family
 
 #include <batchlas/backend_config.h>
 

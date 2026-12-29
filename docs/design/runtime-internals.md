@@ -4,7 +4,7 @@
 
 The private runtime under `src/` that every entry point runs through: the `Queue` implementation,
 the workspace arena, the settings loader, the per-item `info` span, matrix layout checks,
-instantiation macros, symbol visibility, the object-library cut and the embedded tuned tables.
+instantiation macros, symbol visibility, and the object-library cut.
 Caller-facing contracts are in `<batchlas/settings.hh>`, `<batchlas/util/workspace.hh>` and
 `<batchlas/util/sycl-device-queue.hh>`.
 
@@ -205,17 +205,3 @@ tables), `batchlas_extensions_*_obj` (native drivers, grouped by device-link clu
 - **Split by default, monolithic for release** (`BATCHLAS_MONOLITHIC_LIBRARY`, required on macOS). The
   merged device link took 575 s of an 11 m 38 s `-j16` build on the RTX 4090 box. Hidden visibility
   is monolithic-only: split, inline process-wide state would get one copy per `.so`.
-
-## Embedded tuned tables {#embedded-tuned-tables}
-
-`tuned/*.txt` (@ref design_tuning_data) is globbed with `CONFIGURE_DEPENDS` and written by
-`cmake/BatchLASEmbedTables.cmake` into `<build>/generated/select/tuned_tables.cc`
-(`select::embedded_tables()`), rewritten only when a table changes.
-
-- Each table is one `char` array sized by `sizeof`: a `string_view` from a literal runs a constexpr
-  `strlen`, and the tables (about 50 MB) exceed clang's constexpr step limit. DPC++ has no `#embed`.
-  A table containing the raw-string delimiter `batchlas_tbl` is a configure error.
-- Tables are parsed lazily per `(op, dtype)` and cached with the `BATCHLAS_TUNED_DIR` value and a
-  generation counter. The cache is deliberately leaked: `choose()` can run from static destructors
-  and the coverage writer from `atexit`. Tests swap tables with `select::testing::set_builtin_tables`
-  / `use_embedded_tables`, each bumping the generation.

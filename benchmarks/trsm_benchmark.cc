@@ -113,7 +113,7 @@ void trsm_announce_route_env() {
         std::fprintf(stderr, "trsm route pinned: BATCHLAS_TRSM_ROUTE=%s (choices: %s)\n", raw,
                      "auto | native | vendor | cta | sg_left | blocked");
     } else {
-        std::fprintf(stderr, "trsm route: unset (the tuned table's choice)\n");
+        std::fprintf(stderr, "trsm route: unset (the automatic choice)\n");
     }
 }
 

@@ -47,7 +47,7 @@ using herk_vendor = Event(Queue&,
 /// `herk(ctx, A, C, HerkOptions<T>{...})`, with owning `Matrix` arguments, and
 /// without `Ba` (taken from `ctx.backend()`).
 ///
-/// Table-selected (`tuned/herk.<device>.txt`): `fold` runs one strided-batched gemm into scratch
+/// The kernel is chosen per call (@ref design_rules_and_race): `fold` runs one strided-batched gemm into scratch
 /// folded into the `uplo` triangle; `gram` (\f$n \le 128\f$) and `triangular` (complex<float>) are tile
 /// kernels over that triangle only; `vendor` is the per-item `cublas?herk` / `cblas_?herk` loop.
 /// `BATCHLAS_HERK_ROUTE` = `auto` | `native` | `vendor` | `gram` | `triangular` | `fold` pins it.

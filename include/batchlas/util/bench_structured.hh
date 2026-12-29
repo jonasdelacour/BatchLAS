@@ -38,7 +38,7 @@ inline double bench_event_elapsed_ms(const batchlas::Event& start, const batchla
 
 namespace bench {
 
-// The cold-cache protocol of the tuner and minibench: min(4 x L2, global memory / 16) bytes.
+// The cold-cache protocol of minibench and factor_bench: min(4 x L2, global memory / 16) bytes.
 inline std::size_t scrub_bytes(const batchlas::Queue& q) {
     const batchlas::Device d = q.device();
     const std::size_t l2 = d.get_property(batchlas::DeviceProperty::GLOBAL_MEM_CACHE_SIZE);

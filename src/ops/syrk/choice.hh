@@ -22,7 +22,7 @@ struct Vendor : select::NoFields<"vendor"> {};          ///< backend::syrk_vendo
 
 using SyrkChoice = std::variant<Gram, Triangular, Vendor>;  ///< fieldless (tile, leg derived); natives: CUDA GPU
 
-/// Every compiled choice in tie-break order (§6.3); complex<double> has no triangular (registers).
+/// Every compiled choice in fallback order (§5.5); complex<double> has no triangular (registers).
 template <typename Scalar>
 constexpr auto candidates() {
     if constexpr (std::is_same_v<Scalar, std::complex<double>>) return std::array<SyrkChoice, 2>{Gram{}, Vendor{}};
@@ -37,24 +37,11 @@ inline constexpr bool vendor_wired = select::has_library<B>(select::Lib::level3)
 inline constexpr std::array<std::string_view, 3> last_resort{"triangular", "gram", "vendor"};  ///< none runs
 inline constexpr select::OpSpec spec{Op::syrk, select::Lib::level3, {last_resort}};  ///< op, vendor library, rules
 
-/// Keys: form (transcribed squareish ratio of n, k) and trans N|T|C exact; n weight 2 (work \f$\sim n^2 k \cdot \mathit{batch}\f$);
-/// k = op(A)'s inner.
-inline constexpr std::array<std::string_view, 5> key_names{"form:exact", "trans:exact", "n:log:2", "k:log",
-                                                           "batch:log"};
+// Rule keys: form (sq, tall or wide, of n and k), trans (N, T or C), n, k (op(A)'s inner extent), batch.
 
 inline std::string_view form_of(std::int64_t a, std::int64_t b) {
     return 2 * std::min(a, b) >= std::max(a, b) ? "sq" : (a > 2 * b ? "tall" : "wide");
 }
-
-// Both sides of every transcribed threshold (n 128|129 and each 128-tile band edge,
-// k 7|8, every band's batch floor); the transcriber spells the same grid.
-inline constexpr std::array<int, 30> grid_n{1,   2,   4,   8,   16,  32,   64,   128,  129,  256,
-                                            257, 384, 385, 512, 513, 640,  641,  768,  769,  896,
-                                            897, 1024, 1025, 1152, 1153, 1536, 1537, 2176, 2177, 4096};  ///< n axis
-// N and T take the full product; C only the n axis at k = batch = 1 (vendor-first everywhere).
-inline constexpr std::array<std::string_view, 3> grid_trans{"N", "T", "C"};  ///< trans axis of the grid
-inline constexpr std::array<int, 6> grid_k{1, 7, 8, 64, 512, 4096};  ///< k axis of the grid
-inline constexpr std::array<int, 17> grid_batch{1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 15, 16, 26, 27, 128, 1024, 32768};
 
 // Both tile kernels put the batch in a grid dimension, and triangular its T(T+1)/2 tiles
 // (T = ceil(n/128)) in another; each is capped at 65535 work-groups, past which the launch throws.

@@ -12,7 +12,7 @@ rewrite: every text file under DST_BUILD gets each OLD path replaced by its NEW 
 pass (longest OLD first, so a build dir inside its source dir and a destination inside the
 seed's source both map correctly). Byte-level; files holding a NUL byte are left alone; mode
 and mtime are kept, so make sees no regenerated input. Except: a flags.make whose -D values
-changed (BATCHLAS_TUNED_SOURCE_DIR="/abs/tuned") gets mtime now, so that target recompiles;
+changed (PATH_MACRO="/abs/dir") gets mtime now, so that target recompiles;
 its objects hold the seed's path as a string literal and would read the seed's files.
 
 runpath: an ELF whose RUNPATH/RPATH names the seed would load the SEED's libraries until it is
@@ -293,7 +293,7 @@ def keep_outputs(build, work):
     """Save custom-command outputs before regeneration.
 
     A moved tree changes every rule hash (the commands carry absolute paths), so cmake deletes
-    those outputs, e.g. generated/select/tuned_tables.cc, and make would regenerate, recompile
+    those outputs, and make would regenerate, recompile
     and relink them.
     """
     saved = 0

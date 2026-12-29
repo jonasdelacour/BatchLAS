@@ -2,7 +2,7 @@
 #pragma once
 
 /// @file
-/// @brief Table-free selection: a short rule list per op, optionally settled by a race on
+/// @brief Kernel selection: a short rule list per op, optionally settled by a race on
 /// the caller's device. evidence: docs/design/rules-and-race.md @ingroup api_selection
 
 #include <batchlas/export.hh>
@@ -19,7 +19,7 @@
 
 namespace batchlas::select {
 
-/// One field of a lookup key, value as text; a Key lists the fields an op's table keys name.
+/// One field of a lookup key, value as text; a Key lists the fields an op's rules may name.
 struct KeyField {
     std::string name;
     std::string value;
@@ -32,10 +32,10 @@ using Key = std::vector<KeyField>;
 
 namespace batchlas::select::race {
 
-enum class Mode { tables, rules, race };
+enum class Mode { rules, race };
 
-/// `BATCHLAS_SELECT`; unset: race on a GPU queue, but tables where the caller brings their own
-/// (`BATCHLAS_TUNED_DIR`) and on a CPU queue. @throws batchlas::invalid_argument for any other word
+/// `BATCHLAS_SELECT`; unset: race on a GPU queue, rules on a CPU queue. @throws batchlas::invalid_argument
+/// for any other word
 BATCHLAS_API Mode mode(bool gpu);
 
 struct Rule {
@@ -45,13 +45,13 @@ struct Rule {
 
 struct RuleSet {
     std::string_view op;
-    std::string_view weights;     ///< the log keys as "<field>:<weight>", as in a table's `# keys:`
+    std::string_view weights;     ///< the log keys as "<field>:<weight>"
     std::size_t arms;             ///< kernels per race; 1: the op takes its rules
     std::span<const Rule> rules;  ///< first match first
 };
 
-/// nullptr for an op without rules (iluk).
-BATCHLAS_API const RuleSet* rules_of(std::string_view op);
+/// nullptr for an op without rules: iluk, and on a CPU queue every op but spmm. Races use the GPU rules.
+BATCHLAS_API const RuleSet* rules_of(std::string_view op, bool gpu = true);
 
 /// Does @p when hold? @throws batchlas::internal_error if it does not parse or names no field.
 BATCHLAS_API bool holds(std::string_view when, std::string_view dtype, const Key& key);
@@ -59,7 +59,7 @@ BATCHLAS_API bool holds(std::string_view when, std::string_view dtype, const Key
 /// Every spelling of the matching rules, first match first, without repeats.
 BATCHLAS_API std::vector<std::string> ranked(const RuleSet& set, std::string_view dtype, const Key& key);
 
-/// ranked() of a rules_of() set, memoized by op, dtype and key: rules mode asks on every call.
+/// ranked() of a rules_of() set, memoized by op, device type, dtype and key: rules mode asks on every call.
 BATCHLAS_API std::shared_ptr<const std::vector<std::string>> shipped_order(const RuleSet& set, std::string_view dtype,
                                                                            const Key& key);
 

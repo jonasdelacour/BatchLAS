@@ -2,6 +2,9 @@
 
 > **Status:** current · RTX PRO 6000 Blackwell Max-Q (sm_120, 188 SMs, 128 MiB L2), threadripper02 GPU 2, CUDA 13.2, 2026-10-20/21; chunk rules and the cold-protocol A/B on RTX 4090 (sm_89), 2026-10-23
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Why per-item time depends on batch, and what was done about it. Most of the "degrades past
 saturation" signal was the L2-warm timing harness, not the kernels; the small-batch half is a real
 one-work-group-per-item property. Grid-stride loops fix neither.
@@ -22,7 +25,7 @@ Under-fill, measured on sm_120 at b128: potrf \f$n = 64\f$ `lpanel:8` fills 64 o
 potrf \f$n = 16\f$ `tiny` runs 30 ns/item against 0.75 saturated. Families with different capacity and
 single-item latency therefore swap winners as batch crosses one wave, which is what the batch axis of
 the tables genuinely encodes. The tuner samples batch at CU multiples for that reason
-([the CU-aligned batch ladder](../design/tiered-tuning.md#engine-the-cu-aligned-batch-ladder)).
+(the tuner's CU-aligned batch ladder).
 
 ## Batch sensitivity: C5, co-tenant contamination of sm_120 cells {#batch-sensitivity-c5-co-tenant}
 

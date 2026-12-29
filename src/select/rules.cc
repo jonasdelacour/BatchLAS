@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Every op's rule list, fitted to the timed table rows with equal weight per device (her2k and sygvd
-// have none: to their ranked rows). Two gemm kernels (reg:m=128, splitk:m=128) come from RTX 4090
+// Every op's rule list, fitted to recorded timings with equal weight per device (her2k and sygvd had
+// none: to a hand ranking). Two gemm kernels (reg:m=128, splitk:m=128) come from RTX 4090
 // timings. evidence: docs/design/rules-and-race.md#rules-and-race-the-rules
 
 #include <src/select/race.hh>
@@ -176,6 +176,13 @@ constexpr std::array spmm{
     Rule{"", "direct vendor"},
 };
 
+// On a CPU queue. A ranking by hand, never timed.
+constexpr std::array spmm_cpu{
+    Rule{"transA=N transB=T complex bytes<=8", "vendor direct"},
+    Rule{"transA=N", "direct vendor"},
+    Rule{"", "vendor direct"},
+};
+
 constexpr std::array sygst{
     Rule{"n<=8 uplo=L n>2", "blocked:nb=32 blocked:nb=256 twosided blocked:nb=128"},
     Rule{"bytes<=4 n>32 n<=256", "twosided blocked:nb=64 blocked:nb=128"},
@@ -284,7 +291,9 @@ constexpr std::array sets{
 
 }  // namespace
 
-const RuleSet* rules_of(std::string_view op) {
+const RuleSet* rules_of(std::string_view op, bool gpu) {
+    static constexpr RuleSet cpu{"spmm", "m:1 nrhs:1 batch:1", 1, spmm_cpu};
+    if (!gpu) return op == cpu.op ? &cpu : nullptr;
     for (const RuleSet& s : sets)
         if (s.op == op) return &s;
     return nullptr;

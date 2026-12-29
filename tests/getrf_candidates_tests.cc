@@ -19,7 +19,7 @@
 #include <batchlas/util/sycl-vector.hh>
 
 #include <tests/test_utils.hh>
-#include <tests/shipped_table_pick.hh>
+#include <tests/shipped_rule_pick.hh>
 #include <tests/test_support/coverage_rows.hh>
 #include <tests/test_support/storage.hh>
 
@@ -203,7 +203,7 @@ std::string traced_choice(F&& run, std::string* all = nullptr) {
     return test_support::traced_choice("getrf", std::forward<F>(run), all);
 }
 
-using test_support::TableGuard;
+using test_support::OrderGuard;
 
 template <typename Scalar, Backend B>
 struct Cfg {
@@ -729,7 +729,7 @@ TYPED_TEST(GetrfCandidates, NetlibBackendRunsNoNativeFamily) {
 }
 
 // §5.3: spellings (case-folded) and the class words, via ScopedPin and via the environment.
-// Bare `native` is the row's best runnable non-vendor; bare `vendor` falls back to Auto
+// Bare `native` is the best runnable non-vendor; bare `vendor` falls back to Auto
 // (with the warning) where there is no vendor.
 TYPED_TEST(GetrfCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
@@ -800,50 +800,40 @@ TYPED_TEST(GetrfCandidates, ScopedPinBeatsTheEnvironment) {
     expect_factored(*this->ctx, r, "outer cta");
 }
 
-// Auto against the shipped tables on the real device (shipped_table_pick.hh), on the cells that
-// straddle the transcribed edges: the
+// Auto against the shipped rules on the real device (shipped_rule_pick.hh), on the cells that
+// straddle the old edges: the
 // tiny window, the blocked windows on both of cfloat's axes; off-grid orders and batches on purpose.
-TYPED_TEST(GetrfCandidates, AutoReadsTheShippedTablesOnTheRealDevice) {
+TYPED_TEST(GetrfCandidates, AutoFollowsTheRulesOnTheRealDevice) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     const std::pair<int, int> cells[] = {{3, 3},    {4, 7},     {5, 3},     {7, 300},   {8, 2},    {9, 3},
                                          {13, 600}, {24, 5},    {25, 5},    {31, 1000}, {33, 3},   {40, 2},
                                          {200, 2},  {255, 300}, {256, 2},   {256, 256}, {300, 255}, {300, 257},
                                          {511, 2},  {512, 2},   {600, 3}};
-    // A device with no table at all (the vendor-free host) takes the last resort, blocked (§5.5).
-    const bool untabled =
-        select::tables_in_borrow_order("getrf", select::dtype_name<T>(), select::device_of<B>(*this->ctx)).empty();
+    // A queue without rules (the host) takes the last resort, blocked (§5.5).
+    const bool ruled = test_utils::has_rules("getrf", select::device_of<B>(*this->ctx));
     for (auto [n, batch] : cells) {
-        const std::string want = untabled ? std::string("blocked") : test_utils::shipped_table_pick<C>(
+        const std::string want = !ruled ? std::string("blocked") : test_utils::shipped_rule_pick<C>(
             "getrf", select::dtype_name<T>(), select::device_of<B>(*this->ctx), select::Key{{"n", n}, {"batch", batch}},
             [&, n = n, batch = batch] {
                 auto q = make_lu<T>(n, batch, 41u + n);
                 this->run(q);
             });
-        ASSERT_NE(want, test_utils::kNoTableEntryRuns) << "n=" << n << " batch=" << batch;
+        ASSERT_NE(want, test_utils::kNoRuleRuns) << "n=" << n << " batch=" << batch;
         auto p = make_lu<T>(n, batch, 41u + n);
         EXPECT_EQ(this->auto_choice(p), want) << "n=" << n << " batch=" << batch;
         expect_factored(*this->ctx, p, "auto n=" + std::to_string(n) + " batch=" + std::to_string(batch));
     }
 }
 
-// key_of's every field reaches choose(): a synthetic table for this device whose winner changes
+// key_of's every field reaches choose(): synthetic rows whose winner changes
 // with n alone and with batch alone. Fixing a field in key_of turns exactly its row red.
 TYPED_TEST(GetrfCandidates, AutoReadsEveryKeyField) {
     using T = typename TestFixture::T;
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("getrf.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("getrf." + dtype + "." + dev + ".txt",
-                       "# op=getrf dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: n:log:3 batch:log\n"
-                       "n=8 batch=128 | tiny 1 | cta 2 | blocked 3\n"
-                       "n=8 batch=32768 | blocked 1 | cta 2 | tiny 3\n"
-                       "n=12 batch=128 | cta 1 | blocked 2 | tiny 3\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("getrf", "n=8 batch=128 | tiny | cta | blocked\n"
+                                    "n=8 batch=32768 | blocked | cta | tiny\n"
+                                    "n=12 batch=128 | cta | blocked | tiny\n");
     struct Probe { int n, batch; const char* expect; const char* field; };
     const Probe probes[] = {{8, 128, "tiny", "base"}, {8, 30000, "blocked", "batch"}, {12, 128, "cta", "n"}};
     for (const auto& k : probes) {
@@ -854,20 +844,11 @@ TYPED_TEST(GetrfCandidates, AutoReadsEveryKeyField) {
     }
 }
 
-// A table naming only the vendor: a vendor-free build takes the last resort, blocked.
+// An order naming only the vendor: a vendor-free build takes the last resort, blocked.
 TYPED_TEST(GetrfCandidates, VendorFreeLastResortIsBlocked) {
     using T = typename TestFixture::T;
-    const std::string dtype(select::dtype_name<T>());
-    const std::string dev = select::device_of<TestFixture::B>(*this->ctx).key;
-    std::vector<std::pair<std::string, std::string>> files;
-    for (const auto& t : select::embedded_tables())
-        if (t.name.rfind("getrf.", 0) != 0) files.emplace_back(std::string(t.name), std::string(t.text));
-    files.emplace_back("getrf." + dtype + "." + dev + ".txt",
-                       "# op=getrf dtype=" + dtype + " device=" + dev + " kernels=unknown\n"
-                       "# keys: n:log:3 batch:log\n"
-                       "n=32 batch=128 | vendor 1\n");
-    const TableGuard restore;
-    select::testing::set_builtin_tables(test_utils::dtype_keyed(std::move(files)));
+    const OrderGuard restore;
+    test_support::use_rows("getrf", "n=32 batch=128 | vendor\n");
     for (int n : {8, 200}) {
         auto p = make_lu<T>(n, 3, 17u);
         std::string all;
@@ -875,7 +856,7 @@ TYPED_TEST(GetrfCandidates, VendorFreeLastResortIsBlocked) {
         const std::string got = traced_choice([&] { this->run(p); }, &all);
         EXPECT_EQ(got, TestFixture::kVendor ? "vendor" : "blocked") << "n=" << n;
         if (!TestFixture::kVendor) EXPECT_NE(all.find("last resort"), std::string::npos) << all;
-        expect_factored(*this->ctx, p, "vendor-only table, n=" + std::to_string(n));
+        expect_factored(*this->ctx, p, "vendor-only order, n=" + std::to_string(n));
     }
 }
 
@@ -965,41 +946,6 @@ TYPED_TEST(GetrfCandidatesCpu, CpuQueueRunsNoNativeFamily) {
     } else {
         EXPECT_THROW(((void)getrf_buffer_size<B, T>(*this->ctx, p.A())), batchlas::NoRouteError);
     }
-}
-
-// The sm_89 transcribed rows, read with Table::nearest directly so every device checks them: each
-// threshold of the old predicates from both sides. sm_120 is deep-measured since 2026-10-09.
-TEST(GetrfTranscribedTable, RowsHoldTheTranscribedPreferenceOnSm89) {
-    test_utils::TranscribedRowsHeld held;
-    struct Row { const char* dtype; int n, batch; const char* ranked; };
-    const Row rows[] = {
-        {"float", 4, 128, "vendor tiny cta blocked"},      {"float", 5, 128, "tiny vendor cta blocked"},
-        {"float", 32, 8192, "tiny vendor cta blocked"},    {"float", 33, 8192, "vendor cta blocked"},
-        {"float", 255, 2, "vendor cta blocked"},           {"float", 256, 2, "blocked vendor cta"},
-        {"cfloat", 7, 512, "tiny vendor cta blocked"},     {"cfloat", 8, 512, "vendor tiny cta blocked"},
-        {"cfloat", 9, 512, "tiny vendor cta blocked"},     {"cfloat", 24, 512, "tiny vendor cta blocked"},
-        {"cfloat", 25, 512, "vendor tiny cta blocked"},    {"cfloat", 33, 512, "vendor cta blocked"},
-        {"cfloat", 256, 255, "vendor cta blocked"},        {"cfloat", 256, 256, "blocked vendor cta"},
-        {"cfloat", 511, 64, "vendor cta blocked"},         {"cfloat", 512, 64, "blocked vendor cta"},
-        {"double", 32, 2048, "vendor cta tiny blocked"},   {"double", 33, 2048, "vendor blocked cta"},
-        {"double", 1024, 32768, "vendor blocked cta"},     {"cdouble", 16, 128, "vendor cta tiny blocked"},
-        {"cdouble", 17, 128, "vendor cta blocked"},        {"cdouble", 1024, 32768, "vendor cta blocked"},
-    };
-    for (const char* dev : {"sm_89"})
-        for (const Row& r : rows) {
-            const auto tables = select::tables_in_borrow_order("getrf", r.dtype, select::device_from_key(dev));
-            ASSERT_FALSE(tables.empty()) << r.dtype;
-            const select::Table& t = *tables.front();
-            ASSERT_EQ(t.device, dev) << r.dtype;
-            const select::TableRow* row = t.nearest(select::Key{{"n", r.n}, {"batch", r.batch}});
-            ASSERT_NE(row, nullptr) << t.file;
-            // A measured (timed) row ranks by the tuner, not by the transcription: nothing to hold it to.
-            if (held.skip(row->timed)) continue;
-            std::string got;
-            for (const auto& e : row->ranked) got += (got.empty() ? "" : " ") + e.spelling;
-            EXPECT_EQ(got, r.ranked) << t.file << ":" << row->line << " n=" << r.n << " batch=" << r.batch;
-        }
-    SKIP_IF_NO_TRANSCRIBED_ROWS(held);
 }
 
 // ---- honest pivots: 1-based int64 on every route -------------------------------------------------

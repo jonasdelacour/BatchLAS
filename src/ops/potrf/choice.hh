@@ -31,7 +31,7 @@ struct Vendor : select::NoFields<"vendor"> {};    ///< backend::potrf_vendor; ne
 /// natives need select::natives_run_on (a GPU, or a vendor-free host), sub-group 32, \f$n \ge 1\f$
 using PotrfChoice = std::variant<Tiny, Cta, Lpanel, Blocked, Vendor>;
 
-/// Every compiled choice, once, in tie-break order (§6.3): simpler first, vendor last.
+/// Every compiled choice, once, in fallback order (§5.5): simpler first, vendor last.
 template <typename Scalar>
 constexpr auto candidates() {
     if constexpr (std::is_same_v<Scalar, float>)
@@ -41,13 +41,5 @@ constexpr auto candidates() {
 }
 
 inline constexpr select::OpSpec spec{Op::potrf, select::Lib::solver};  ///< default last resort: blocked, vendor
-
-/// Keys (evidence: docs/design/flat-kernel-selection.md §5.4): uplo exact; n log, weight 3 (\f$\sim n^3\f$); batch log.
-inline constexpr std::array<std::string_view, 3> key_names{"uplo:exact", "n:log:3", "batch:log"};
-
-/// The tuner's coarse grid (§6.2): today's sweep grid, so converted and tuned tables line up.
-inline constexpr std::array<int, 34> grid_n{1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48,
-    56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 288, 320, 384, 448, 512, 640, 768, 1024, 1280};
-inline constexpr std::array<int, 5> grid_batch{128, 512, 2048, 8192, 32768};  ///< batch axis of the grid
 
 }  // namespace batchlas::ops::potrf

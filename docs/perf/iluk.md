@@ -4,7 +4,7 @@
 > or raw file.
 
 `src/ops/iluk/iluk.cc` runs the numeric phase on the host or the device, by batch size alone. All
-items share one pattern: pattern-only work runs once on the host. No flat selection op, tuned table
+items share one pattern: pattern-only work runs once on the host. No flat selection op
 or `BATCHLAS_ILUK_ROUTE` (see [flat kernel selection](../design/flat-kernel-selection.md)).
 
 ## iluk: the host-versus-device crossover

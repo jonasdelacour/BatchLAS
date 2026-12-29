@@ -19,19 +19,11 @@ struct Vendor : select::NoFields<"vendor"> {};    ///< backend::trsm_vendor; nee
 
 using TrsmChoice = std::variant<Cta, SgLeft, Blocked, Vendor>;  ///< fieldless: buckets, wg ladder, outer block derived
 
-template <typename Scalar>  /// Every compiled choice, once, in tie-break order (§6.3): native first, vendor last.
+template <typename Scalar>  /// Every compiled choice, once, in fallback order (§5.5): native first, vendor last.
 constexpr auto candidates() { return select::all_of<TrsmChoice>(); }
 
 inline constexpr select::OpSpec spec{Op::trsm, select::Lib::level3};  ///< last resort (§5.5): blocked, vendor (CPU)
 
-inline constexpr std::array<std::string_view, 5> key_names{  ///< q: B.cols (Left) or B.rows (Right)
-    "side:exact", "trans:exact", "order:log:2", "q:log", "batch:log"};  // ConjTrans is T; no uplo/diag key; work ~ order^2 q batch
-
-/// The tuner's grid; the transcriber (tuned/README.md) spells the same grid.
-/// `evidence: docs/design/flat-kernel-selection.md#phase-3-grids`
-inline constexpr std::array<int, 18> grid_order{1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512,
-                                                768, 1024};
-inline constexpr std::array<int, 12> grid_q{1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096};
-inline constexpr std::array<int, 5> grid_batch{128, 512, 2048, 8192, 32768};
+// Rule keys: side, trans (ConjTrans folds to T), order (A's), q (B.cols() for Left, B.rows() for Right), batch.
 
 }  // namespace batchlas::ops::trsm

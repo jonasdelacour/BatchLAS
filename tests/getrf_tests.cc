@@ -2072,7 +2072,7 @@ TYPED_TEST(LuTest, GetriInvertsAndLeavesTheFactorUntouched) {
 }
 
 // L10 / L11. THE DROP-IN CONTRACT, BOTH DIRECTIONS. getrf, getrs and getri carry
-// INDEPENDENT env variables and INDEPENDENT tuned tables, so every mixture
+// INDEPENDENT env variables and INDEPENDENT rules, so every mixture
 // of native and vendor arms is reachable in a shipped build. The two getrf
 // implementations are NOT required to agree on the PIVOTS they choose: cuBLAS
 // pivots on the modulus for complex.
@@ -2905,7 +2905,7 @@ TYPED_TEST(LuTest, FacadeReachesTheFusedGetrsBitExactly) {
     }
 
     // Which tier Auto picks on either side of the old window is getrs_candidates_tests'
-    // AutoReadsTheTranscribedTable; the blocked pin's bit-exactness is its
+    // AutoFollowsTheRules; the blocked pin's bit-exactness is its
     // PinnedRunIsTheDirectKernelBitForBit.
 }
 

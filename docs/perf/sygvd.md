@@ -2,6 +2,9 @@
 
 > **Status:** current · sygst measured on sm_89 (float, cfloat; 2026-10-26); sygvd routes and tables are still untimed hypotheses (RTX 4090 sm_89, CUDA 13.2)
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 `sygvd` solves the generalized Hermitian-definite eigenproblem LAPACK `?sygvd` / `?hegvd` solves, for a
 batch. `sygst` is its reduction step, also public. The consumer is gfn2-xTB's SCC loop: every iteration
 solves \f$ H C = S C \varepsilon \f$ (itype 1, `jobz = V`, `uplo = U`) per molecule, for \f$n\f$ of about

@@ -3,7 +3,7 @@
 // local memory, factor by ?GETF2's right-looking rank-1 recurrence with partial pivoting, store
 // back. The device body is the public ?GETF2 (lapack/getrf.hh) because getrf_blocked.cc's panel
 // step runs the SAME code from global memory, so a fix must not miss one residency. Whether Auto picks
-// THIS arm is the tuned/getrf.* table's call; BATCHLAS_GETRF_ROUTE=cta pins it.
+// THIS arm is selection's call; BATCHLAS_GETRF_ROUTE=cta pins it.
 // evidence: docs/perf/lu.md#getrf-window-evidence
 
 #include <src/ops/getrf/getrf_native.hh>

@@ -34,7 +34,7 @@ inline double nanmax(double a, double b) {
 /// divide and conquer, inverse iteration). \f$n\f$ per kind, as each was calibrated: orthogonality, the rows
 /// of Q (Householder error grows with the reflector length); orthogonality_rotations, the number of
 /// vectors checked (columns of Q). blas: \f$n\f$ is the inner dimension \f$k\f$
-/// (the tuner's componentwise trsm check: \f$k\f$ = the order); trsm_residual is normwise and judged under solve.
+/// (a componentwise trsm check: \f$k\f$ = the order); trsm_residual is normwise and judged under solve.
 enum class Check { factorization, solve, blas, orthogonality, orthogonality_rotations, eigen_residual, values };
 
 namespace detail {

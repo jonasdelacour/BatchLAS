@@ -3,8 +3,7 @@
 > **Status:** current · checked 2026-10-29 · tolerances calibrated 2026-10-09 on threadripper02
 > (RTX PRO 6000, sm_120)
 
-Tests, benchmark harnesses (`benchmarks/factor_bench.cc`, the `*_acc` harnesses) and the tuner
-(`tools/tune/*_spec.cc`, which refuses to time a wrong answer) check results with one facility:
+Tests, benchmark harnesses (`benchmarks/factor_bench.cc`, the `*_acc` harnesses) check results with one facility:
 residual checks as `MatrixView` statics, and `batchlas::verify` for the tolerance policy and the
 LAPACKE references. In a test the entry point is `EXPECT_VERIFY` (`tests/test_utils.hh`).
 
@@ -53,7 +52,7 @@ Policy: [AdaptiveCpp Metal](sycl-implementations.md#sycl-impl-metal-fp64-policy)
 | --- | --- | --- | --- |
 | `factorization` | \f$\lVert A - LL^{H}\rVert\f$, \f$\lVert PA - LU\rVert\f$, \f$\lVert A - QR\rVert\f$, \f$\lVert A - U\Sigma V^{H}\rVert\f$, over \f$\lVert A\rVert_F\f$ | \f$n\f$ (svd: \f$\max(m, n)\f$) | 16 |
 | `solve` | \f$\lVert AX - B\rVert_F / (\lVert A\rVert_F \lVert X\rVert_F)\f$; trsm's normwise residual | \f$n\f$ | 16 |
-| `blas` | componentwise backward error (gemm, gemv, spmm, rank-k, trmm, the tuner's trsm) | \f$k + 2\f$ | 8 |
+| `blas` | componentwise backward error (gemm, gemv, spmm, rank-k, trmm) | \f$k + 2\f$ | 8 |
 | `orthogonality` | \f$\lVert Q^{H}Q - I\rVert_F\f$, Householder or direct orthogonalization (geqrf, orgqr, `form_q`, `ortho`) | rows of \f$Q\f$ | 32 |
 | `orthogonality_rotations` | \f$\lVert Q^{H}Q - I\rVert_F\f$, iterative eigen/singular vectors (Jacobi, steqr/stedc syev, syevx, stein, bdsqr, bdsdc, gesvd) | columns checked | 256 |
 | `eigen_residual` | \f$\lVert AV - V\Lambda\rVert_F / \lVert A\rVert_F\f$ | \f$n\f$ | 32 |
@@ -103,10 +102,10 @@ gesvd cases were red (needs 16.3-59.4), hence `orthogonality_rotations`.
 | `tests/syfn_tests.cc` `inv_sqrt` (2 sites) | `factorization` | 100 | forward error of \f$A^{-1/2}\f$ scales with \f$\operatorname{cond}(A) = 100\f$ |
 
 The real `cta` gesvd pins (`gesvd_cta_slack`, 0.25 float / 0.5 double) and `BATCHLAS_GESVD_BIDIAG=normal`
-(0.5 float, one site measured) are below 1 on `orthogonality_rotations` but square \f$\kappa\f$. In the tuner,
-`svd_residual` keeps \f$c = 16\f$ (native arms need at most 5.68); cuSOLVER's \f$2 \times 2\f$ Hermitian double cells
+(0.5 float, one site measured) are below 1 on `orthogonality_rotations` but square \f$\kappa\f$. In the removed tuner
+`svd_residual` kept \f$c = 16\f$ (native arms need at most 5.68); cuSOLVER's \f$2 \times 2\f$ Hermitian double cells
 (need 25.3) and `cta` square vector cells (\f$\varepsilon\kappa^2\f$,
-[defect A](../perf/gesvd.md#gesvd-defect-a-the-normal-equations-square-kappa)) are recorded `bad`.
+[defect A](../perf/gesvd.md#gesvd-defect-a-the-normal-equations-square-kappa)) were recorded `bad`.
 
 **Kept outside the library**, deliberately: independent oracles for a convention no residual sees
 (`host_geqr2`, `ref_sytd2_upper`, `reference_jacobi_eigenvalues`, the long-double Sturm oracle and

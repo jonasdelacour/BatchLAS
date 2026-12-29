@@ -2,6 +2,9 @@
 
 > **Status:** current · sytrf routes untimed; sytrs and sysv timed on the RTX 4090 box (sm_89, float and cfloat), sm_120 transcribed · CUDA 13.2 · 2026-10-26
 
+> The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
+> and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
+
 Batched symmetric indefinite factorization by Bunch-Kaufman pivoting with LAPACK `?sytrf` semantics,
 its solve `?sytrs`, and the composed `?sysv`. Consumers: KKT systems \f$\begin{bmatrix} H & A^T \\ A & 0 \end{bmatrix}\f$ (optimize)
 and `dsysv` (gfn2). Complex is symmetric, not Hermitian (`csytrf`).

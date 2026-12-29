@@ -27,9 +27,8 @@ struct Blocked {
 
 using PotriChoice = std::variant<Cta, Blocked>;
 
-// Tie-break order (§6.3): cta first; nb = 128 for float only; nb = 32 last, for complex only: on 32
+// Fallback order (§5.5): cta first; nb = 128 for float only; nb = 32 last, for complex only: on 32
 // KiB of local memory (Apple) its CTA ceiling is under 64, and nothing else serves n above it.
-// evidence: docs/perf/potri.md#potri-selection
 template <class Scalar>
 constexpr auto candidates() {
     if constexpr (std::is_same_v<Scalar, float>)
@@ -42,10 +41,5 @@ constexpr auto candidates() {
 
 inline constexpr std::array<std::string_view, 2> last_resort{"blocked", "cta"};  ///< generality order (§5.5)
 inline constexpr select::OpSpec spec{Op::potri, select::Lib::none, {last_resort}};  ///< no library
-
-inline constexpr std::array<std::string_view, 2> key_names{"n:log:3", "batch:log"};  ///< work \f$\sim n^3 \cdot \mathit{batch}\f$
-
-inline constexpr std::array<int, 18> grid_n{1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512};
-inline constexpr std::array<int, 5> grid_batch{128, 512, 2048, 8192, 32768};
 
 }  // namespace batchlas::ops::potri

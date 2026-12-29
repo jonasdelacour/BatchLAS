@@ -7,5 +7,5 @@ Generated from the tree on every documentation build. To add results, see @ref d
 | Page | What you find there |
 | --- | --- |
 | @subpage results_database "Results database" | Raw measurement files: what, where, when, and the evidence pages that distil them. |
-| @subpage selection_tables "Kernel selection tables" | Per op: kernel families, table keys, and per dtype and device which family ranks first where; measured or transcribed. |
+| @subpage op_kernels "Kernel families per op" | Per op: the kernel families, their knobs and the evidence page. |
 | @subpage evidence_index "Evidence index" | Per cited evidence section: the code, tests and build files that depend on it. Check before renaming or deleting a section. |

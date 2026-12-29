@@ -16,7 +16,7 @@ endif()
 
 # Host-only (no GPU slot, tests/cmake/BatchLASTestGpus.cmake); RUN_SERIAL under
 # any -j: syev_cta_tests has a concurrency wrong-answer flake (docs/developer/agent-guide.md section 8).
-set(BATCHLAS_HOST_ONLY_TESTS tune_tests)
+set(BATCHLAS_HOST_ONLY_TESTS)
 set(BATCHLAS_RUN_SERIAL_TESTS syev_cta_tests)
 
 # Define test executables
@@ -187,9 +187,6 @@ set(TEST_TARGETS
     trsm_kernels_tests
     trsm_mask_tests
     trsm_tests
-    tune_race_gpu_tests
-    tune_tests
-    tuned_tables_tests
     util_device_queue_tests
     util_span_tests
     util_vector_tests
@@ -247,12 +244,6 @@ else()
     message(STATUS "Skipping CPU SYCL-dependent tests (no CPU target in fsycl-targets): ${CPU_SYCL_DEPENDENT_TESTS}")
 endif()
 
-# The tuner's specs time a GPU vendor arm (tools/tune/cell_runner.hh); without a GPU backend
-# they reference instantiations that do not exist, so neither the tuner nor this test is built.
-if(NOT BATCHLAS_BUILD_TUNE_TOOL)
-    list(REMOVE_ITEM TEST_TARGETS tune_race_gpu_tests)
-endif()
-
 if(BATCHLAS_TEST_TARGET_SET STREQUAL "smoke")
     set(TEST_TARGETS ${BATCHLAS_SMOKE_TEST_TARGETS})
     message(STATUS "Configuring smoke-test subset: ${TEST_TARGETS}")
@@ -281,7 +272,7 @@ set(BATCHLAS_TEST_LABELS_util
     mempool_tests matrix_tests matrix_view_tests batch_mask_view_tests batch_mask_entries_tests masked_contract_tests minibench_cli_tests
     backend_dispatch_tests options_api_tests
     settings_tests error_model_tests
-    linalg_layer_tests select_tests race_tests tuned_tables_tests tune_tests verify_tests tune_race_gpu_tests)
+    linalg_layer_tests select_tests race_tests verify_tests)
 set(BATCHLAS_TEST_LABELS_blas
     band_tests
     cond_tests
@@ -470,7 +461,7 @@ set(BATCHLAS_HEAVY_TESTS
     potrf_candidates_tests potrf_tests potri_tests potrs_tests spmm_candidates_tests spmm_tests syev_blocked_tests
     syev_candidates_tests syev_cta_tests symm_candidates_tests syr2k_candidates_tests
     syrk_candidates_tests trmm_candidates_tests trsm_candidates_tests trsm_tests
-    tune_race_gpu_tests verify_tests geqrf_tests getrf_tests gesvd_tests ormqr_blocked_tests
+    verify_tests geqrf_tests getrf_tests gesvd_tests ormqr_blocked_tests
     syev_tests sygvd_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS sytrf_tests sytrf_mask_tests gtsv_tests band_tests)
 list(APPEND BATCHLAS_HEAVY_TESTS norm_mask_tests ortho_mask_tests)
@@ -535,41 +526,10 @@ function(batchlas_add_test_target test_name)
                 GTest::gtest_main
                 batchlas_util
         )
-    elseif(test_name STREQUAL "tune_tests")
-        # Host-only: the tuner core (tools/tune/tune_core.cc) and no batchlas library. The
-        # round-trip case runs scripts/sweep_to_table.py, so it needs the interpreter's path.
-        target_sources(${test_name} PRIVATE "${PROJECT_SOURCE_DIR}/tools/tune/tune_core.cc"
-                                            "${PROJECT_SOURCE_DIR}/tools/tune/race.cc"
-                                            "${PROJECT_SOURCE_DIR}/tools/tune/grid.cc"
-                                            "${PROJECT_SOURCE_DIR}/tools/tune/ledger.cc"
-                                            "${PROJECT_SOURCE_DIR}/tools/tune/replay_core.cc"
-                                            "${PROJECT_SOURCE_DIR}/tools/tune/schedule.cc"
-                                            "${PROJECT_SOURCE_DIR}/tools/tune/spec.cc"
-                                            "${PROJECT_SOURCE_DIR}/tools/tune/tiered_driver.cc"
-                                            "${PROJECT_SOURCE_DIR}/tools/tune/worker.cc")
-        batchlas_configure_binary_target(${test_name} NO_FACADE LIBRARIES GTest::gtest GTest::gtest_main)
-        find_package(Python3 QUIET COMPONENTS Interpreter)
-        target_compile_definitions(${test_name} PRIVATE
-            BATCHLAS_TUNE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
-            BATCHLAS_TUNE_PYTHON="$<$<BOOL:${Python3_Interpreter_FOUND}>:${Python3_EXECUTABLE}>")
     elseif(test_name STREQUAL "verify_tests")
         # libbatchlas_verify's kernels run on a GPU slot; MatrixView's constructor lives in the library.
         target_sources(${test_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/verify_residuals_tests.cc")
         batchlas_configure_binary_target(${test_name} LIBRARIES GTest::gtest GTest::gtest_main batchlas::verify)
-    elseif(test_name STREQUAL "tune_race_gpu_tests")
-        # The tuner's GPU side: the race and the worker against real kernels (potrf, posv, trsm specs).
-        # The worker cases run batchlas_tune_impl, built with the benchmarks.
-        # gemm, ormqr and the level-3 four: their batch-ladder hooks (TuneSpecLadder).
-        foreach(_src tune_core race grid ledger schedule spec worker nvml_guard potrf_spec posv_spec trsm_spec gemm_spec ormqr_spec
-                     syrk_spec symm_spec syr2k_spec trmm_spec)
-            target_sources(${test_name} PRIVATE "${PROJECT_SOURCE_DIR}/tools/tune/${_src}.cc")
-        endforeach()
-        batchlas_configure_binary_target(${test_name} LIBRARIES GTest::gtest GTest::gtest_main batchlas::verify)
-        target_link_libraries(${test_name} PRIVATE ${CMAKE_DL_LIBS})  # nvml_guard.cc dlopens libnvidia-ml
-        if(BATCHLAS_BUILD_BENCHMARKS)
-            target_compile_definitions(${test_name} PRIVATE BATCHLAS_TUNE_IMPL="$<TARGET_FILE:batchlas_tune_impl>")
-            add_dependencies(${test_name} batchlas_tune_impl)
-        endif()
     elseif(test_name STREQUAL "matrix_tests")
         batchlas_configure_binary_target(${test_name}
             LIBRARIES
@@ -672,13 +632,6 @@ function(batchlas_add_test_target test_name)
         target_compile_definitions(${test_name} PRIVATE
             BATCHLAS_INCLUDE_DIR_PATH="${PROJECT_SOURCE_DIR}/include/batchlas")
     endif()
-    # tuned_tables_tests compares the embedded set against tuned/*.txt by name and bytes,
-    # so a broken embed step fails instead of leaving nothing to check.
-    if(test_name STREQUAL "tuned_tables_tests")
-        target_compile_definitions(${test_name} PRIVATE
-            BATCHLAS_TUNED_SOURCE_DIR="${PROJECT_SOURCE_DIR}/tuned")
-    endif()
-
     list(FIND BATCHLAS_HOST_ONLY_TESTS ${test_name} _host_only_idx)
     if(_host_only_idx EQUAL -1)
         batchlas_gpu_test_command(_cmd ${test_name})
@@ -764,14 +717,14 @@ endfunction()
 # ---------------------------------------------------------------------------
 # Route-pinned reruns.
 #
-# The tuned table decides the DEFAULT kernel, so on a vendor-present box a suite for
-# an op whose tables rank the vendor first measures the vendor and validates none of
+# The rules decide the kernel here, so on a vendor-present box a suite for
+# an op whose rules rank the vendor first measures the vendor and validates none of
 # the native kernel it was written for. That is how spmm's whole transposed arm (two of its three kernel bodies)
 # and every one of gemv's 264 cases came to run cuSPARSE/cuBLAS under ctest while
 # the coverage table reported a native route available: LINKED IS NOT REACHABLE.
 #
 # Each entry below reruns one suite with its op pinned native. `native` is select's
-# class word: the table walk restricted to native candidates, so an op with several
+# class word: the rules restricted to native candidates, so an op with several
 # native kernels never names one that cannot serve the shape. Labelled route-native
 # so `ctest -LE route-native` gets the old, shorter run.
 set(BATCHLAS_ROUTE_PINNED_TESTS
@@ -793,11 +746,10 @@ set(BATCHLAS_ROUTE_PINNED_TESTS
     hemm_tests   "BATCHLAS_HEMM_ROUTE=native"
     herk_tests   "BATCHLAS_HERK_ROUTE=native"
     her2k_tests  "BATCHLAS_HER2K_ROUTE=native"
-    # No trsm_tests/trmm_tests rerun: their sm_89 and apple_m5_max tables rank a native first
-    # in every row (tuned_tables_tests TrmmTrsmRowsRankANativeFirstOnSm89AndAppleM5Max).
+    trmm_tests   "BATCHLAS_TRMM_ROUTE=native"
 )
 
-# Reruns with every op racing, the default on a GPU queue; the plain entries choose by the tables
+# Reruns with every op racing, the default on a GPU queue; the plain entries choose by the rules
 # (tests/test_support/select_mode.cc). Pairs of a suite and its filter: cases left out compare the bits
 # of two calls, or of items that parts of a batch may solve with different kernels while a race runs.
 set(BATCHLAS_RACE_TESTS
@@ -845,6 +797,8 @@ foreach(_i RANGE ${_rp_last})
     list(GET BATCHLAS_ROUTE_PINNED_TESTS ${_env_i} _rp_env)
     batchlas_add_rerun(${_rp_name} native route-native "${_rp_env}")
 endforeach()
+# The rest of trsm_tests calls one kernel directly, whatever the pin.
+batchlas_add_rerun(trsm_tests native route-native "BATCHLAS_TRSM_ROUTE=native" "--gtest_filter=TrsmOperationsTest*")
 
 set(_race_name "")
 foreach(_word IN LISTS BATCHLAS_RACE_TESTS)

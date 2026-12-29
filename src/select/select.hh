@@ -2,10 +2,10 @@
 #pragma once
 
 /// @file
-/// @brief Flat kernel selection: one choose() per op over measured per-device tables.
+/// @brief Flat kernel selection: one choose() per op over a short rule list, or a race (race.hh).
 /// Spec: docs/design/flat-kernel-selection.md §4-§5. Everything here is generic over a choice
 /// std::variant whose alternatives are family structs (§4.1). @ingroup api_selection
-// State that a test and the library must share (pins, table cache, trace depth) lives in select.cc
+// State that a test and the library must share (pins, test orders, trace depth) lives in select.cc
 // behind BATCHLAS_API: a header-local static would be one copy per DSO under -fvisibility=hidden.
 
 #include <src/select/coverage.hh>
@@ -23,11 +23,9 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -44,11 +42,10 @@ namespace batchlas::select {
 
 // ---- device facts (§5.1) ---------------------------------------------------------------
 
-/// The device facts a `can_run` predicate and the table lookup read (§5.1).
+/// The device facts a `can_run` predicate reads (§5.1).
 struct Device {
-    std::string key;     ///< table key: "sm_120", "gfx90a", "intel", "apple_m5_max", "cpu"
-    std::string family;  ///< "sm", "gfx", "intel", "apple", "cpu": borrowing stays in a family first
-    int arch_number = 0; ///< 120, 89, 90 (gfx90a), 5 (apple_m5_max), 0 for cpu
+    std::string key;     ///< "sm_120", "gfx90a", "intel", "apple_m5_max", "cpu"
+    std::string family;  ///< "sm", "gfx", "intel", "apple", "cpu"
     bool is_gpu = false;
     bool has_sg32 = false;
     bool has_vendor = false;  ///< the asking op's library group (OpSpec::vendor) is compiled in
@@ -65,10 +62,10 @@ struct Device {
     }
 };
 
-/// Key, family and arch only; the capability fields stay default. Tables and tests use it.
+/// Key and family only; the capability fields stay default.
 BATCHLAS_API Device device_from_key(std::string_view key);
 
-/// The table key of an Apple GPU from its device name: "Apple M5 Max" -> "apple_m5_max".
+/// The device key of an Apple GPU from its device name: "Apple M5 Max" -> "apple_m5_max".
 BATCHLAS_API std::string apple_device_key(std::string_view device_name);
 
 /// The facts of @p dev for backend @p b; memoized per (device, backend, has_vendor).
@@ -80,7 +77,7 @@ const Device& device_of(const Queue& q, Lib vendor = Lib::none) {
     return describe(q.device(), B, has_library<B>(vendor));
 }
 
-/// The dtype key of a table row (the first, exact key of every tuned file): float, double, cfloat or cdouble.
+/// The dtype word of rules, races and traces: float, double, cfloat or cdouble.
 template <typename Scalar>
 constexpr std::string_view dtype_name() {
     if constexpr (std::is_same_v<Scalar, float>) return "float";
@@ -110,7 +107,7 @@ struct NoFields {
     bool operator==(const NoFields&) const = default;
 };
 
-/// Every alternative of a field-less choice variant, in declaration (= tie-break) order.
+/// Every alternative of a field-less choice variant, in declaration (= fallback) order.
 template <typename Choice>
 constexpr auto all_of() {
     return [&]<std::size_t... I>(std::index_sequence<I...>) {
@@ -231,92 +228,20 @@ struct Rules {
     std::span<const std::string_view> last_resort{};
 };
 
-// ---- keys and tables (§5.4) -------------------------------------------------------------
-
-/// One entry of a table's `# keys:` line.
-struct TableKey {
-    std::string name;
-    bool log = false;     ///< false: ":exact", compared as text
-    double weight = 1.0;  ///< ":log:<w>": this key's share of the distance
-};
-
-/// One ranked candidate of a row: its spelling and milliseconds per call for the whole batch.
-struct TableEntry {
-    std::string spelling;
-    double ms = 0.0;
-};
-
-/// One measured (or transcribed) shape and every candidate ranked there, fastest first.
-struct TableRow {
-    std::vector<std::string> keys;  ///< in Table::keys order
-    std::vector<double> log2_keys;  ///< log2 of each :log key, 0 for :exact
-    std::vector<TableEntry> ranked;
-    int line = 0;
-    /// False for a transcribed row ("<spelling> -" entries, every ms 0): ranked, never timed.
-    /// Untimed rows need a `source=transcribed:<sha>` header; such a table may also hold timed rows.
-    bool timed = true;
-};
-
-/// One dtype's table: a `tuned/<op>.<device>.txt` file holds one per dtype.
-struct Table {
-    std::string file;  ///< basename, e.g. "potrf.sm_120.txt"
-    std::string op, dtype, device, family;
-    int arch_number = 0;
-    std::string source;  ///< the header's source= value, e.g. "transcribed:2b46acab"
-    bool is_override = false;  ///< read from BATCHLAS_TUNED_DIR
-    std::vector<TableKey> keys;
-    std::vector<TableRow> rows;
-    // nearest() results by key text, as row indices (copies may share it); set by parse_table.
-    // gemm tables hold thousands of rows and gemm is called per panel, so the scan is memoized.
-    struct Memo;
-    std::shared_ptr<Memo> memo;
-
-    /// Rows matching the longest prefix of the :exact keys (in '# keys:' order; exact keys are
-    /// dropped from the right until some row matches, possibly all of them), then min
-    /// \f$\sum w \lvert \log_2(\mathrm{row}/\mathrm{key}) \rvert\f$, ties lexicographic by the :log keys in declared order.
-    /// @throws batchlas::internal_error (invalid_argument for an override table) if @p key lacks a table key.
-    BATCHLAS_API const TableRow* nearest(const Key& key) const;
-    const TableRow* nearest_scan(const std::vector<std::string>& kv, const std::vector<double>& kl) const;
-};
-
-/// Parses one single-dtype table: op and device from the header or file name, dtype from the header.
-/// @throws batchlas::internal_error `"<file>:<line>: <reason>"`.
-BATCHLAS_API Table parse_table(std::string_view text, std::string_view file);
-
-/// Parses one tuned table file, named op.device.txt with the exact key dtype first, into one
-/// Table per dtype without that key.
-/// @throws batchlas::internal_error as parse_table does.
-BATCHLAS_API std::vector<Table> parse_tables(std::string_view text, std::string_view file);
-
-/// A `tuned/*.txt` file compiled into the library: its basename and text.
-struct EmbeddedTable {
-    std::string_view name;
-    std::string_view text;
-};
-BATCHLAS_API std::span<const EmbeddedTable> embedded_tables();  ///< generated from tuned/*.txt
-
-/// §5.5: own key; same family at-or-below by nearest arch, then above; then sm, gfx, intel,
-/// other, cpu. Built-in tables plus BATCHLAS_TUNED_DIR; each file is parsed once per dir (not per dtype).
-/// A CPU device gets only its own table.
-BATCHLAS_API std::vector<const Table*> tables_in_borrow_order(std::string_view op, std::string_view dtype,
-                                                              const Device& d);
-
 namespace detail {
 
 BATCHLAS_API bool trace_enabled() noexcept;
 
-/// testing::set_builtin_tables() is in effect.
-BATCHLAS_API bool tables_replaced() noexcept;
-BATCHLAS_API void note_decision(std::string_view op, std::string spelling, std::string detail, std::string tag);
-BATCHLAS_API void note_borrow(std::string_view op, std::string_view dtype, const Device& d, const Table& t);
+/// testing::set_order() is in effect for @p op, which then neither follows its rules nor races.
+BATCHLAS_API bool order_replaced(std::string_view op);
+
+/// The kernels to try for one call, best first: the test's order, else the op's rules for a GPU or CPU
+/// queue; nullptr when there are none and the last resort decides.
+BATCHLAS_API std::shared_ptr<const std::vector<std::string>> order_of(std::string_view op, std::string_view dtype,
+                                                                      const Key& key, bool gpu);
+BATCHLAS_API void note_decision(std::string_view op, std::string spelling, std::string tag);
 // A class-word pin ("native", "vendor") that nothing in its class can serve: once per op and word.
 BATCHLAS_API void warn_pin_fallback(std::string_view op, std::string_view word, const Device& d);
-// `own_table_exists`: the device has a table but its row had nothing runnable ("fallthrough"),
-// as opposed to an untuned device ("borrowed").
-BATCHLAS_API std::string table_tag(const Table& t, const Device& d, bool own_table_exists);
-BATCHLAS_API std::string format_detail(double ms, const std::string* next, double next_ms);
-// The trace detail for a ranked entry: "transcribed" on an untimed row, else format_detail.
-BATCHLAS_API std::string entry_detail(const TableRow& row, std::size_t i, const TableEntry* next);
 BATCHLAS_API std::optional<std::string> pin_text(std::string_view op, std::string* source);
 BATCHLAS_API void push_pin(std::string_view op, std::string text, bool strict = false);
 BATCHLAS_API bool pin_strict(std::string_view op);  // the innermost ScopedPin of op is strict
@@ -327,30 +252,12 @@ BATCHLAS_API bool trace_open(std::string_view op, const std::string& spelling, b
                              const coverage::Shape& shape, const NativeFacts& facts, const Key& fields);
 BATCHLAS_API void trace_close();
 
-// A bad spelling in a built-in table is a build defect, so it fails loudly on first use.
-template <typename Choice>
-void validate(const Table& t) {
-    static std::mutex mu;
-    static std::set<const Table*> done;  // tables are never freed, so pointers stay unique
-    std::lock_guard<std::mutex> lock(mu);
-    if (done.count(&t)) return;
-    for (const auto& row : t.rows)
-        for (const auto& e : row.ranked) {
-            std::string err;
-            if (parse<Choice>(e.spelling, &err)) continue;
-            const std::string what = t.file + ":" + std::to_string(row.line) + ": " + err;
-            if (t.is_override) throw ::batchlas::invalid_argument("BATCHLAS_TUNED_DIR: " + what);
-            throw ::batchlas::internal_error(what);
-        }
-    done.insert(&t);
-}
-
 template <typename Choice, std::size_t N>
 bool is_candidate(const Choice& c, const std::array<Choice, N>& candidates) {
     return std::find(candidates.begin(), candidates.end(), c) != candidates.end();
 }
 
-// The ranked walk of §5.4, then the last resort. nullopt only when native_only.
+// The rules' order (§5.5), then the last resort. nullopt only when native_only.
 template <typename Choice, std::size_t N, typename CanRun>
 std::optional<Choice> walk(std::string_view op, std::string_view dtype, const Device& d, const Key& key,
                            const std::array<Choice, N>& candidates, CanRun& can_run, const Rules& rules,
@@ -359,27 +266,15 @@ std::optional<Choice> walk(std::string_view op, std::string_view dtype, const De
         return is_candidate(c, candidates) && !(native_only && family_of(c) == "vendor") && can_run(c);
     };
     const char* pin_note = native_only ? ", pinned native" : "";
-    const auto tables = tables_in_borrow_order(op, dtype, d);
-    const bool own = std::any_of(tables.begin(), tables.end(), [&](const Table* t) { return t->device == d.key; });
-    for (const Table* t : tables) {
-        validate<Choice>(*t);
-        const TableRow* row = t->nearest(key);
-        if (!row) continue;
-        for (std::size_t i = 0; i < row->ranked.size(); ++i) {
-            const auto c = parse<Choice>(row->ranked[i].spelling);
+    if (const auto ranked = order_of(op, dtype, key, d.is_gpu))
+        for (const std::string& s : *ranked) {
+            std::string err;
+            const auto c = parse<Choice>(s, &err);
+            if (!c) throw ::batchlas::internal_error(std::string(op) + ": bad kernel in its rules: " + err);
             if (!eligible(*c)) continue;
-            // A tuned device whose row has nothing runnable is expected (Upper on Lower-only
-            // rows, vendor-free builds); only an untuned device gets the R8 warning.
-            if (t->device != d.key && !own) note_borrow(op, dtype, d, *t);
-            if (trace_enabled()) {
-                const TableEntry* next = nullptr;
-                for (std::size_t j = i + 1; j < row->ranked.size() && !next; ++j)
-                    if (eligible(*parse<Choice>(row->ranked[j].spelling))) next = &row->ranked[j];
-                note_decision(op, to_string(*c), entry_detail(*row, i, next), table_tag(*t, d, own) + pin_note);
-            }
+            if (trace_enabled()) note_decision(op, to_string(*c), std::string("rules") + pin_note);
             return c;
         }
-    }
     std::vector<Choice> order;
     for (std::string_view fam : rules.last_resort)
         for (const Choice& c : candidates)
@@ -388,7 +283,7 @@ std::optional<Choice> walk(std::string_view op, std::string_view dtype, const De
         if (std::find(order.begin(), order.end(), c) == order.end()) order.push_back(c);
     for (const Choice& c : order) {
         if (!eligible(c)) continue;
-        if (trace_enabled()) note_decision(op, to_string(c), "", std::string("last resort") + pin_note);
+        if (trace_enabled()) note_decision(op, to_string(c), std::string("last resort") + pin_note);
         return c;
     }
     if (native_only) return std::nullopt;
@@ -397,7 +292,7 @@ std::optional<Choice> walk(std::string_view op, std::string_view dtype, const De
 
 // §5.2 / R6. nullopt means "auto": the caller runs the normal walk. The class words
 // `native` and `vendor` fall back to auto with a warning; every other spelling throws.
-// `strict` (the tuner's arms): a class word that cannot serve the shape throws too, and
+// `strict`: a class word that cannot serve the shape throws too, and
 // `vendor` must resolve to the candidate spelled `vendor`.
 template <typename Choice, std::size_t N, typename CanRun>
 std::optional<Choice> resolve_pin(std::string_view op, std::string_view dtype, const Device& d, const Key& key,
@@ -415,7 +310,7 @@ std::optional<Choice> resolve_pin(std::string_view op, std::string_view dtype, c
     if (text == "vendor") {
         for (const Choice& k : candidates)
             if (family_of(k) == "vendor" && (!strict || to_string(k) == text) && can_run(k)) {
-                if (trace_enabled()) note_decision(op, to_string(k), "", "pinned");
+                if (trace_enabled()) note_decision(op, to_string(k), "pinned");
                 return k;
             }
         if (strict) throw ::batchlas::invalid_argument(refused);
@@ -430,7 +325,7 @@ std::optional<Choice> resolve_pin(std::string_view op, std::string_view dtype, c
                                            " " + std::string(dtype) + " candidate");
     if (!can_run(*c))
         throw ::batchlas::invalid_argument(where + ": " + to_string(*c) + " cannot run this shape on " + d.key);
-    if (trace_enabled()) note_decision(op, to_string(*c), "", "pinned");
+    if (trace_enabled()) note_decision(op, to_string(*c), "pinned");
     return c;
 }
 
@@ -470,9 +365,9 @@ inline bool pinned(std::string_view op) {
     return pin && *pin != "auto";
 }
 
-/// The op's rules when the mode asks for them and no pin overrides; else nullptr.
-inline const race::RuleSet* active_rules(std::string_view op, bool gpu) {
-    return race::mode(gpu) == race::Mode::tables || pinned(op) ? nullptr : race::rules_of(op);
+/// Does this call race? Not under a test's own order.
+inline bool races(std::string_view op, bool gpu) {
+    return race::mode(gpu) == race::Mode::race && !order_replaced(op);
 }
 
 /// The default `fits` of run(): the op takes no caller workspace.
@@ -503,7 +398,7 @@ auto runnable_spelling(const std::array<Choice, N>& candidates, CanRun& can_run)
     };
 }
 
-/// A race is per physical device and per set of compiled libraries, not per table key.
+/// A race is per physical device and per set of compiled libraries, not per device key.
 inline const std::string& race_device(const Queue& q, const Device& d) {
     thread_local std::unordered_map<const Device*, std::string> names;  // get_name() is a driver query
     std::string& name = names[&d];
@@ -516,10 +411,10 @@ inline const std::string& race_device(const Queue& q, const Device& d) {
 
 }  // namespace detail
 
-// ---- the selection algorithm (§5.4) -----------------------------------------------------
+// ---- the selection algorithm (§5.5) -----------------------------------------------------
 
-/// The only selection algorithm: the pin, else the first candidate passing @p can_run in the nearest
-/// row of each table in borrow order, else the first runnable candidate in @p rules' last-resort order.
+/// Selection without a race: the pin, else the first candidate passing @p can_run in the op's rules, else
+/// in @p rules' last-resort order.
 /// @throws batchlas::invalid_argument for a bad pin (R6); batchlas::unsupported when nothing can run.
 template <typename Choice, std::size_t N, typename CanRun>
 Choice choose(std::string_view op, std::string_view dtype, const Device& d, const Key& key,
@@ -529,16 +424,6 @@ Choice choose(std::string_view op, std::string_view dtype, const Device& d, cons
         if (auto c = detail::resolve_pin(op, dtype, d, key, candidates, can_run, rules, *text, source,
                                          detail::pin_strict(op)))
             return *c;
-    // The rules were fitted on GPUs; a CPU queue keeps its own table or the last resort.
-    if (const race::RuleSet* set = d.is_gpu ? detail::active_rules(op, true) : nullptr) {
-        const auto order = race::shipped_order(*set, dtype, key);
-        for (const std::string& s : *order) {
-            const auto c = parse<Choice>(s);
-            if (!c || !detail::is_candidate(*c, candidates) || !can_run(*c)) continue;
-            if (detail::trace_enabled()) detail::note_decision(op, s, "", "rules");
-            return *c;
-        }
-    }
     return *detail::walk(op, dtype, d, key, candidates, can_run, rules, false);
 }
 
@@ -597,7 +482,7 @@ struct OpSpec {
     Op op;
     Lib vendor = Lib::none;  ///< Lib::none: the op has no vendor family
     Rules rules{kBlockedThenVendor};
-    constexpr std::string_view name() const { return op_name(op); }  ///< table, pin and trace name
+    constexpr std::string_view name() const { return op_name(op); }  ///< rule, pin and trace name
 };
 
 /// The Vendor arm of an op without its library: record the miss and throw NoRouteError.
@@ -641,7 +526,7 @@ race::Ticket enter_race(const OpSpec& op, const Queue& q, const Device& d, const
     auto ok = [&](const Choice& c) { return can_run(c, d) && fits(c); };
     race::Ticket t = race::enter(*rules, race_device(q, d), dtype_name<Scalar>(), key,
                                  runnable_spelling<Scalar>(candidates, ok));
-    if (trace_enabled() && !t.spelling.empty()) note_decision(op.name(), t.spelling, "", std::string(t.tag));
+    if (trace_enabled() && !t.spelling.empty()) note_decision(op.name(), t.spelling, std::string(t.tag));
     return t;
 }
 
@@ -668,7 +553,7 @@ decltype(auto) run(const OpSpec& op, Queue& q, const Key& key, const std::array<
     ::batchlas::detail::require_device_fp64<Scalar>(q, std::string(op.name()).c_str());  // <NETLIB> on Metal
     const Device& d = device_of<B>(q, op.vendor);
     // A pin promises repeatable results, so nothing races below a pinned call.
-    const bool racing = race::mode(d.is_gpu) == race::Mode::race, pinned = racing && detail::pinned(op.name());
+    const bool racing = detail::races(op.name(), d.is_gpu), pinned = racing && detail::pinned(op.name());
     const race::Quiet quiet(pinned);
     race::Ticket ticket;
     if (racing && !pinned) ticket = detail::enter_race<Scalar>(op, q, d, key, candidates, can_run, fits);
@@ -695,10 +580,10 @@ template <Backend B, typename Scalar, typename Choice, std::size_t N, typename C
 std::size_t workspace_of(const OpSpec& op, const Queue& q, const Key& key, const std::array<Choice, N>& candidates,
                          CanRun&& can_run, Need&& need) {
     const Device& d = device_of<B>(q, op.vendor);
-    const bool racing = race::mode(d.is_gpu) == race::Mode::race;
+    const bool racing = detail::races(op.name(), d.is_gpu);
     const race::Quiet quiet(racing && detail::pinned(op.name()));  // as in run(): the ops inside take their rules
     if (racing && !race::Quiet::on())
-        if (const race::RuleSet* rules = detail::active_rules(op.name(), d.is_gpu)) {
+        if (const race::RuleSet* rules = race::rules_of(op.name())) {
             auto ok = [&](const Choice& c) { return can_run(c, d); };
             const auto budget = static_cast<std::size_t>(std::max<std::int64_t>(0, d.scratch_budget));
             // Settled: only the winner runs, and sizes only shrink over time, so an older one still fits.
@@ -725,11 +610,12 @@ using ::batchlas::detail::on_in_order_queue;
 /// @}
 
 namespace testing {
-// Replace the embedded tables with {file name, text} pairs; caches are dropped.
-BATCHLAS_API void set_builtin_tables(std::vector<std::pair<std::string, std::string>> files);
-BATCHLAS_API void use_embedded_tables();
+/// Ranks one op's spellings for a dtype and key, best first.
+using Order = std::function<std::vector<std::string>(std::string_view dtype, const Key& key)>;
+/// Replaces @p op's rules, on every queue, until clear_orders().
+BATCHLAS_API void set_order(std::string_view op, Order order);
+BATCHLAS_API void clear_orders();
 BATCHLAS_API void reset_warnings();
-BATCHLAS_API std::size_t parse_count();  ///< table files parsed since load (the loader's cost)
 }  // namespace testing
 
 }  // namespace batchlas::select

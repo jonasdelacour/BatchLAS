@@ -75,11 +75,12 @@ TYPED_TEST(InverseInfo, NonSquareIsRejected) {
 
 // Sizes only, on null views: n * batch passes 2^31 pivots. Every term is linear in the batch, so an
 // overflow shows against a multiple of the size at a small one. `fixed` covers the padding that does not
-// grow with the batch (93 KB on Metal, counted 64 times); an overflow is short by gigabytes.
+// grow with the batch (93 KB on Metal, 174 KB on CUDA, counted 64 times); a wrapped 32-bit count is short by
+// at least 4 GiB.
 TEST(InverseTest, BufferSizeAtLargeBatch) {
     Queue ctx(Device::default_device());
     const int n = 64;
-    constexpr std::size_t fixed = 8 << 20;
+    constexpr std::size_t fixed = std::size_t(1) << 30;
     auto bytes = [&](int batch) {
         return inv_buffer_size(ctx, MatrixView<float, MatrixFormat::Dense>(nullptr, n, n, n, n * n, batch));
     };

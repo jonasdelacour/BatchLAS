@@ -15,13 +15,7 @@
 # 25 failed. The seven getrf/getri entries were re-run after the register-panel fix: all passed.
 # Design: docs/design/sycl-implementations.md#sycl-impl-cuda-aot.
 #
-# DELIBERATELY ABSENT, not multipass. tune_tests has two red cases here:
-# TuneHash.OpLevelHashUnchangedByFamilyPrefixes (gemm, posv, potrf, trsm pins) is also red on the
-# same box's DPC++ main tree, but TuneHash.SharedKernelHeadersAreCommonInEverySpec (potri_spec.cc
-# lacks include/batchlas/util/group-collectives.hh in its common headers) is a BRANCH DEFECT of
-# the PR #193 integration branch, to fix with the TuneHash pins before merge
-# (scripts/agent/repin_tune_hashes.py), not an environment absence. Also absent:
-# tune_race_gpu_tests (an L2-warm vs cold timing ratio on a GPU other jobs were using) and
+# DELIBERATELY ABSENT, not multipass:
 # sytrf_tests, killed after 53 min in ctest once while two standalone runs of all 40 cases passed
 # in about 3 min. device_calls_tests and acpp_jit_tests are not registered on a multipass tree.
 # The host ledger (tests/known-failures-host-<host>.txt) is NOT read for an acpp tree.
@@ -64,7 +58,3 @@ gesvd_tests::GesvdTest/0.CtaProviderCoversAllJobCombinations;type_param=GesvdCon
 gesvd_tests::GesvdTest/1.CtaProviderCoversAllJobCombinations;type_param=GesvdConfig<double,(batchlas::Backend)1>
 linalg_layer_tests::LinalgWrappers.ScratchOutlivesKernels
 sytrd_blocked_tests::SytrdBlockedLatrdGridCudaTest.GridMatchesLegacyTridiagonal
-
-# Table content, not multipass (was excused by the per-host ledger, which an acpp tree no longer
-# reads): gemm.sm_120.txt has 0 timed double and cdouble rows (tests/tuned_tables_tests.cc:496).
-tuned_tables_tests::TunedTables.Sm120TablesAreDeepLedgerTablesNamingTheirLedger

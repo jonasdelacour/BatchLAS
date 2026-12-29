@@ -194,7 +194,7 @@ the promise is kept by review.
 - The generated `<batchlas/backend_config.h>` and `<batchlas/export.hh>` (read them through
   `<batchlas/config.hh>`) and AdaptiveCpp's `<batchlas/acpp/annexg_complex.hh>` (the package adds
   its `-include` itself).
-- `<batchlas/tuning_params.hh>` and the contents of the tuned tables: which route runs, and with it
+- `<batchlas/tuning_params.hh>` and the kernel selection rules: which route runs, and with it
   the speed and the last bits of a result, can change in any release.
 - The `BATCHLAS_*` tuning environment variables and the `BATCHLAS_<OP>_ROUTE` route spellings (a pin
   that no longer names a route throws; @ref design_environment lists them).
@@ -447,11 +447,12 @@ with_backend(ctx, [&](auto Back) {
 });
 ```
 
-The backend does not pick the kernel. Each op chooses a native kernel family or `vendor` from a
-per-device tuned table, among the families whose correctness predicate admits the call.
+The backend does not pick the kernel. Each op chooses a native kernel family or `vendor` among
+the families whose correctness predicate admits the call: by fixed rules on a CPU queue, and by timing
+the likeliest ones on your own calls on a GPU queue ([rules and race](design/rules-and-race.md)).
 `BATCHLAS_<OP>_ROUTE=<spelling>` pins one (a bad pin throws) and `BATCHLAS_SELECT_TRACE=1` prints
 each choice. Design: [flat kernel selection](design/flat-kernel-selection.md); families per op:
-@ref selection_tables.
+@ref op_kernels.
 
 ## Configuration {#configuration}
 

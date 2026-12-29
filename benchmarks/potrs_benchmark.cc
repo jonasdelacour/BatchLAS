@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // potrs: B := A^-1 B from a Cholesky factor made once, untimed, by the public potrf. Pin a family with
-// BATCHLAS_POTRS_ROUTE=fused|trsm (unset: the tuned table's choice). evidence: docs/perf/potrs.md#potrs-selection
+// BATCHLAS_POTRS_ROUTE=fused|trsm (unset: the automatic choice). evidence: docs/perf/potrs.md#potrs-selection
 #include <batchlas/util/minibench.hh>
 #include <batchlas/blas/linalg.hh>
 #include <batchlas/settings.hh>
@@ -35,7 +35,7 @@ void potrs_announce_route_env() {
     done = true;
     const char* raw = batchlas::settings().routing.route("potrs").get();
     std::fprintf(stderr, raw && *raw ? "potrs route pinned: BATCHLAS_POTRS_ROUTE=%s (choices: auto | fused | trsm)\n"
-                                     : "potrs route: unset (the tuned table's choice)%s\n", raw ? raw : "");
+                                     : "potrs route: unset (the automatic choice)%s\n", raw ? raw : "");
 }
 
 template <typename Scalar, Backend B, Uplo U>

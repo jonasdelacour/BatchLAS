@@ -36,10 +36,6 @@ Each tunable quantity has five constants, one per size bucket of \f$n\f$, and a 
 | `STEDC_THREADS_PER_ROOT_*`, `STEDC_WG_MULTIPLIER_*` | stedc secular-solve geometry | n/a |
 | `BLOCKED_L2_CHUNK_PERCENT`, `BLOCKED_L2_CHUNK_MIN_CU_MULTIPLE` | batch chunk of the getrf and potrf blocked drivers (`blocked_chunk_items`); one value, not bucketed by \f$n\f$ | n/a |
 
-Because of the last two, `tools/tune/getrf_spec.cc` and `potrf_spec.cc` list the whole `tuning_params.hh` as a
-`blocked` kernel dependency: editing any constant in it marks the getrf and potrf `blocked` rows stale and moves the
-potrf op hash pinned in `TuneHash.OpLevelHashUnchangedByFamilyPrefixes`.
-
 Production code calls the runtime accessors `<knob>_for_n(n)`. Each consults its `BATCHLAS_TUNE_*`
 override first and falls back to the table. `latrd_lower_panel_wg_hint()` pins \f$n\f$ to 256 (the only
 latrd kernel). `sytrd_fuse_panel_update_for_n` has no caller since the device sytrd path was deleted; the fuse
