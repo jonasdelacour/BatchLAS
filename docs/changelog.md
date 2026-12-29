@@ -43,6 +43,11 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   uses a short built-in rule list, and `race` also times the likeliest kernels during a program's own
   calls and remembers the winner (@ref design_rules_and_race).
 
+- `packaging/conda/recipe.yaml` builds a Linux conda package of the library and the Python module from
+  conda-forge's AdaptiveCpp ([building guide](guide/build.md#guide_build_conda)).
+- AdaptiveCpp: `-DBATCHLAS_ENABLE_CUDA=ON` builds the CUDA backend on a machine without an NVIDIA GPU
+  when `acpp` has its CUDA runtime backend. It was a configure error.
+
 ### Changed {#changelog-unreleased-changed}
 
 - **GPU queues choose kernels by racing them** (@ref design_rules_and_race) instead of by the tuned
@@ -94,6 +99,11 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Calls that take a `Matrix` or `MatrixView`, such as `potrf(ctx, A, PotrfOptions{})`, compile with
   clang 19, which AdaptiveCpp 25.10 can be built on. They stopped at an ambiguous specialization of
   `container_elem`.
+- Python calls without `backend=` use the backend of the device they run on. A library built with CUDA
+  called cuBLAS on a machine without an NVIDIA GPU, which failed with a `DeviceError`.
+- `steqr` and `steqr_cta` with `JobType::NoEigenVectors` accept a workspace of the size their `_buffer_size`
+  returns when the eigenvector argument is a 1 x 1 stand-in. They threw `workspace_error` on GPU queues for
+  n <= 32, also from Python with `compute_vectors=False`.
 - `make install CMAKE_ARGS=-DBATCHLAS_BUILD_PYTHON=ON` builds the Python module before installing it. It
   stopped at the install step because the `release` presets built only the library.
 

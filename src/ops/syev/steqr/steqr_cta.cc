@@ -240,7 +240,9 @@ Event steqr_cta(Queue& ctx, const VectorView<Real>& d_in, const VectorView<Real>
     }
 
     if (params.sort) {
-        auto ws_sort = pool.allocate<std::byte>(ctx, sort_buffer_size<Real>(ctx, eigenvalues.data(), eigvects, jobz));
+        // Sized from n as in the size query: without eigenvectors `eigvects` may be a 1 x 1 stand-in.
+        const MatrixView<Real, MatrixFormat::Dense> sort_shape(nullptr, n, n, n, n * n, batch_size);
+        auto ws_sort = pool.allocate<std::byte>(ctx, sort_buffer_size<Real>(ctx, eigenvalues.data(), sort_shape, jobz));
         (void)sort(ctx, evals, eigvects_mut, jobz, params.sort_order, ws_sort);
     }
 

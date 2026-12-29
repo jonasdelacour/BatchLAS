@@ -18,15 +18,16 @@ version, and opens one `Release vX.Y.Z` PR. Merging that PR publishes the releas
 
 ## Releasing: where the version number lives {#releasing-version-bump-points}
 
-Two files carry the number, and they must agree:
+Three files carry the number, and they must agree:
 
 | File | What to change |
 | --- | --- |
 | `CMakeLists.txt` | `project(BatchLAS VERSION X.Y.Z ...)` |
 | `include/batchlas/version.hh` | `BATCHLAS_VERSION_MAJOR`, `_MINOR`, `_PATCH` and `BATCHLAS_VERSION_STRING` |
+| `packaging/conda/recipe.yaml` | `context: version` |
 
 `version.hh` is checked in, not generated, because header-only use never runs CMake. Configure
-stops when the two disagree (`cmake/BatchLASVersion.cmake`). Everything else follows from
+stops when the two disagree (`cmake/BatchLASVersion.cmake`); the package's own test catches the recipe. Everything else follows from
 `project()`:
 
 - the SONAME: `SOVERSION` is the major (`src/CMakeLists.txt`), so `libbatchlas*.so.2`;
