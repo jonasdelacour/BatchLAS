@@ -8,6 +8,7 @@ NumPy itself. The second half runs where a library and an NVIDIA GPU are present
 
 from __future__ import annotations
 
+import functools
 import os
 import types
 
@@ -239,17 +240,17 @@ def test_library(library, dtype):
     np.testing.assert_allclose(get(single), np.linalg.norm(a[0, 0]), rtol=tol)
 
 
-@pytest.fixture(scope="module")
-def orthogonal():
+@functools.lru_cache
+def _orthogonal():
     """A matrix whose powers keep their size, so a stale or lost result is far off; and its 256th power."""
     q = np.linalg.qr(_rand((1500, 1500), np.float64))[0]
     return q, np.linalg.matrix_power(q, 256)
 
 
-def test_library_orders_kernels(library, orthogonal):
+def test_library_orders_kernels(library):
     """Results are right when the input is still being computed and is used right after the call."""
     put, get, _ = library
-    q, want = orthogonal
+    q, want = _orthogonal()
     a = np.stack([q, q.T, -q, -q.T]).astype(np.float32)
     start = put(a)
 
