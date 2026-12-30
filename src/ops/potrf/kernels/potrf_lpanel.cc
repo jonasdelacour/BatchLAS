@@ -12,6 +12,7 @@
 #include <src/sycl/device_scalar.hh>
 
 #include <src/queue.hh>
+#include <src/sycl/local_mem.hh>
 #include <src/util/resident_capacity.hh>
 #include <src/util/template-instantiations.hh>
 #include <src/util/batch_mask.hh>
@@ -100,7 +101,7 @@ PotrfLpanelLaunch potrf_lpanel_launch_params(int n, int nb, int batch, std::size
 
     p.wg_size = p.G * p.L;
     p.num_wg = (batch + p.G - 1) / p.G;
-    p.slm_total = resident::hole_padded(static_cast<std::size_t>(p.G) * p.slm_per_matrix);
+    p.slm_total = impl::shared_slm_total(static_cast<std::size_t>(p.G) * p.slm_per_matrix, slm_budget);
     p.fits = (p.L >= n) && (p.slm_total <= slm_budget) && (p.wg_size <= max_wg);
     return p;
 }

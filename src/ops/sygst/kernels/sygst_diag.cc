@@ -11,6 +11,7 @@
 #include <src/queue.hh>
 #include <src/select/select.hh>
 #include <src/sycl/impl.hh>
+#include <src/sycl/local_mem.hh>
 
 #include <sycl/sycl.hpp>
 
@@ -42,7 +43,7 @@ void launch_diag(Queue& ctx, D* ap, int lda, std::ptrdiff_t stride_a, const D* b
     const int wg = diag_group_size<Scalar>(kb, cap);
     const std::size_t packs = (static_cast<std::size_t>(ipw) * (fper + sper) + kVec<D> - 1) / kVec<D>;
     ctx->submit([&](sycl::handler& h) {
-        sycl::local_accessor<Pack<D>, 1> slm(sycl::range<1>(packs), h);
+        sycl::local_accessor<Pack<D>, 1> slm(sycl::range<1>(batchlas::impl::shared_size(packs, cap / sizeof(Pack<D>))), h);
         batchlas::impl::parallel_for<SygstDiagKernel<D, Inverse, KB>>(
             h, sycl::nd_range<1>(static_cast<std::size_t>(groups) * wg, wg), [=](sycl::nd_item<1> it) {
                 // The arguments name the captures in the hand kernel's order (its parameter order).

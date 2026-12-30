@@ -28,6 +28,15 @@ constexpr std::size_t hole_padded(std::size_t bytes) {
     return (bytes > kLaunchHoleLo && bytes <= kLaunchHoleHi) ? kLaunchHolePadTo : bytes;
 }
 
+// n rounded up to a few steps: at least 16, then powers of two to 64, then four per doubling (at most 25% over).
+constexpr std::size_t step_up(std::size_t n) {
+    std::size_t p = 16;
+    while (p < n) p *= 2;
+    if (p <= 64) return p;
+    const std::size_t step = p / 8;
+    return (n + step - 1) / step * step;
+}
+
 // The tiny tier's work-group: two 32-lane sub-groups. A tuning constant, not a contract; sycl-free
 // so can_run's capacity and the launchers read one spelling.
 inline constexpr int kTinyWgSize = 64;

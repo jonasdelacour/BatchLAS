@@ -7,6 +7,7 @@
 #include <batchlas/util/sycl-local-accessor-helpers.hh>
 #include <batchlas/util/group-collectives.hh>
 #include <src/sort.hh>
+#include <src/sycl/local_mem.hh>
 #include <batchlas/backend_config.h>
 #include <batchlas/tuning_params.hh>
 #include <src/math-helpers.hh>
@@ -172,10 +173,10 @@ void stedc_merge_step(Queue& ctx,
     // Deflation scheme
     ctx->submit([&](sycl::handler& h) {
         auto Q = eigvects.kernel_view();
-        auto perm_local = sycl::local_accessor<int32_t, 1>(sycl::range<1>(n), h);
-        auto scan_mem_include = sycl::local_accessor<int32_t, 1>(sycl::range<1>(n), h);
-        auto scan_mem_exclude = sycl::local_accessor<int32_t, 1>(sycl::range<1>(n), h);
-        auto norm_mem = sycl::local_accessor<Real, 1>(sycl::range<1>(n), h);
+        auto perm_local = sycl::local_accessor<int32_t, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
+        auto scan_mem_include = sycl::local_accessor<int32_t, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
+        auto scan_mem_exclude = sycl::local_accessor<int32_t, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
+        auto norm_mem = sycl::local_accessor<Real, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
         batchlas::impl::parallel_for<StedcDeflation<B, Real>>(h, sycl::nd_range<1>(batch_size*128, 128), [=](sycl::nd_item<1> item) {
         auto bid = item.get_group_linear_id();
         const device::RtGroup<> ex{item};
@@ -615,7 +616,7 @@ Event stedc_levels_impl(Queue& ctx, const VectorView<Real>& d, const VectorView<
     //    Gershgorin bound so those eigenvalues sort past every real one.
     const bool needs_pad = (N > n);
     ctx->submit([&](sycl::handler& h) {
-        auto scratch = sycl::local_accessor<Real, 1>(sycl::range<1>(needs_pad ? n : 1), h);
+        auto scratch = sycl::local_accessor<Real, 1>(sycl::range<1>(batchlas::impl::local_extent(needs_pad ? n : 1)), h);
         batchlas::impl::parallel_for<StedcLevelPad<B, Real>>(h, sycl::nd_range<1>(bs * 128, 128), [=](sycl::nd_item<1> item) {
             const int bid = item.get_group_linear_id();
             if (!d.active(bid)) return;  // I1, before the barrier

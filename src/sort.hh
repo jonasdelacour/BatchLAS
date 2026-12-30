@@ -5,6 +5,7 @@
 #include <batchlas/blas/enums.hh>
 #include <batchlas/blas/matrix.hh>
 #include <src/queue.hh>
+#include <src/sycl/local_mem.hh>
 #include <batchlas/util/kernel-heuristics.hh>
 
 namespace batchlas {
@@ -20,7 +21,7 @@ Event permute(Queue& ctx, VectorView<T> data, VectorView<K> indices) {
     }
 
     ctx->submit([&](sycl::handler& h) {
-        auto temp_mem = sycl::local_accessor<T, 1>(sycl::range<1>(n), h);
+        auto temp_mem = sycl::local_accessor<T, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
         batchlas::impl::parallel_for(h, sycl::nd_range<1>(batch_size*128, 128), [=](sycl::nd_item<1> it) {
             auto bid = it.get_group_linear_id();
             if (!data.active(bid)) return;  // I1: before the barrier, uniform per work-group
@@ -99,8 +100,8 @@ Event permute(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& data, c
     }
 
     ctx->submit([&](sycl::handler& h) {
-        auto temp_indices = sycl::local_accessor<K, 1>(sycl::range<1>(n), h);
-        auto temp_vec = sycl::local_accessor<Scalar, 1>(sycl::range<1>(n), h);
+        auto temp_indices = sycl::local_accessor<K, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
+        auto temp_vec = sycl::local_accessor<Scalar, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
         auto data_view = data.kernel_view();
         batchlas::impl::parallel_for(h, sycl::nd_range<1>(batch_size*128, 128), [=](sycl::nd_item<1> it) {
             auto cta = it.get_group();
@@ -161,8 +162,8 @@ Event argsort(Queue& ctx, VectorView<Real> data, VectorView<K> indices, SortOrde
     }
 
     ctx->submit([&](sycl::handler& h) {
-        auto local_indices = sycl::local_accessor<K, 1>(sycl::range<1>(n), h);
-        auto local_values = sycl::local_accessor<Real, 1>(sycl::range<1>(n), h);
+        auto local_indices = sycl::local_accessor<K, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
+        auto local_values = sycl::local_accessor<Real, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
 
         batchlas::impl::parallel_for(h, sycl::nd_range<1>(batch_size*128, 128), [=](sycl::nd_item<1> it) {
             auto bid = it.get_group_linear_id();

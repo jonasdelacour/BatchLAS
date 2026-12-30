@@ -29,12 +29,39 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 using namespace batchlas;
 
 namespace {
+
+// Local sizes that nearby orders share, so that a build that compiles at first launch compiles less often.
+TEST(SharedLocalSize, StepsHoldTheRequestAndStayWithinTheBudget) {
+    std::set<std::size_t> steps;
+    for (std::size_t n = 0; n <= 4096; ++n) {
+        const std::size_t up = resident::step_up(n);
+        ASSERT_GE(up, n);
+        if (n > 64) ASSERT_LE(4 * up, 5 * n + 4) << n;
+        ASSERT_EQ(resident::step_up(up), up) << n;
+        steps.insert(up);
+    }
+    EXPECT_EQ(steps.size(), 3u + 4u * 6u);
+
+    const bool shares = BATCHLAS_SYCL_IMPL_ACPP;
+    EXPECT_EQ(impl::local_extent(33), shares ? 64u : 33u);
+    EXPECT_EQ(impl::local_extent(1023), shares ? 1024u : 1023u);
+    EXPECT_EQ(impl::local_extent(1025), 1025u) << "the exact size may be all that fits";
+    for (std::size_t budget : {std::size_t(11264), std::size_t(45056), std::size_t(97280)})
+        for (std::size_t b = 64; b <= budget; b += 4) {
+            const std::size_t exact = resident::hole_padded(b), got = impl::shared_slm_total(b, budget);
+            ASSERT_GE(got, exact);
+            ASSERT_LE(got, std::max(budget, exact)) << b;
+            ASSERT_EQ(resident::hole_padded(got), got) << b;
+            if (!shares) ASSERT_EQ(got, exact);
+        }
+}
 
 // 1. THE WALK -- on a SYNTHETIC non-monotone bytes(n), not on a device.
 

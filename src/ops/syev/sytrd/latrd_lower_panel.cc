@@ -11,6 +11,7 @@
 
 #include <src/math-helpers.hh>
 #include <src/queue.hh>
+#include <src/sycl/local_mem.hh>
 #include <src/util/batch_mask.hh>
 
 #include <batchlas/util/env.hh>
@@ -200,14 +201,16 @@ Event latrd_lower_panel_batched_wg_legacy(Queue& q,
         const int batch = A_view.batch_size();
         const int ib = W_view.cols();
 
-        auto v_local   = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(n)), h);
+        const std::size_t n_loc = batchlas::impl::local_extent(n), ib_loc = batchlas::impl::local_extent(ib);
+        auto v_local   = sycl::local_accessor<Scalar, 1>(sycl::range<1>(n_loc), h);
         // Pad wcol_local so the four accessors total >= slm_floor bytes (occupancy cap; tuning_params.hh).
         const std::ptrdiff_t pad = (slm_floor + static_cast<std::ptrdiff_t>(sizeof(Scalar)) - 1) /
-                                       static_cast<std::ptrdiff_t>(sizeof(Scalar)) - n - 2 * ib;
-        const size_t wcol_elems = static_cast<size_t>(std::max<std::ptrdiff_t>(n, pad));
+                                       static_cast<std::ptrdiff_t>(sizeof(Scalar)) -
+                                   static_cast<std::ptrdiff_t>(n_loc + 2 * ib_loc);
+        const size_t wcol_elems = std::max(n_loc, static_cast<size_t>(std::max<std::ptrdiff_t>(pad, 0)));
         auto wcol_local = sycl::local_accessor<Scalar, 1>(sycl::range<1>(wcol_elems), h);
-        auto vip_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(ib)), h);
-        auto wip_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(ib)), h);
+        auto vip_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(ib_loc), h);
+        auto wip_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(ib_loc), h);
 
         batchlas::impl::parallel_for<LatrdLowerPanelKernelLegacy<Scalar, WG, FuseTrailingUpdate>>(h,
             sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(batch) * wg), sycl::range<1>(wg)),
@@ -323,12 +326,12 @@ Event latrd_lower_panel_batched_wg_grid(Queue& q,
         GridBarrierWord* bar_all = bar_base;
         Scalar* red_all = red_base_ptr;
 
-        auto v_local    = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(n)), h);
-        auto wcol_local = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(n)), h);
-        auto vip_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(std::max(ib_host, 1))), h);
-        auto wip_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(std::max(ib_host, 1))), h);
-        auto gam_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(std::max(ib_host, 1))), h);
-        auto del_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(static_cast<size_t>(std::max(ib_host, 1))), h);
+        auto v_local    = sycl::local_accessor<Scalar, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
+        auto wcol_local = sycl::local_accessor<Scalar, 1>(sycl::range<1>(batchlas::impl::local_extent(n)), h);
+        auto vip_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(batchlas::impl::local_extent(std::max(ib_host, 1))), h);
+        auto wip_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(batchlas::impl::local_extent(std::max(ib_host, 1))), h);
+        auto gam_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(batchlas::impl::local_extent(std::max(ib_host, 1))), h);
+        auto del_local  = sycl::local_accessor<Scalar, 1>(sycl::range<1>(batchlas::impl::local_extent(std::max(ib_host, 1))), h);
 
         batchlas::impl::parallel_for<LatrdLowerPanelKernelGrid<Scalar, WG, FuseTrailingUpdate>>(h,
             sycl::nd_range<1>(sycl::range<1>(static_cast<size_t>(batch) * static_cast<size_t>(G) * wg),

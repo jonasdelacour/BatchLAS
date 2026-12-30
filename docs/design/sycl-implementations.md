@@ -213,6 +213,17 @@ Rule: `src/`, `tests/`, `benchmarks/` and `tools/` compile under both compilers
 | A11 | Contraction differed (acpp `fast` at -O2, DPC++ `on`) | driver defaults | `-ffp-contract=on` in `BatchLASSyclAcpp.cmake`; other FP settings already match |
 | A12 | cp.async gemm pipeline compiled out | `BATCHLAS_GEMM_CP_ASYNC` needs `__NVPTX__`/`__SYCL_CUDA_ARCH__` | correct, slower; cost not measured |
 
+### Kernels built again for new sizes {#sycl-impl-jit-sizes}
+
+acpp's `generic` target builds a kernel at its first launch, and at `ACPP_ADAPTIVITY_LEVEL=1` again for each new
+work-group size, total local memory, extent and offset of every `local_accessor`, and 32-byte alignment of every
+pointer argument. One build takes about 0.2 s and they run one after another. `eigh(a, b)` over 52 orders (8 to 59) on an RTX 4090
+with an empty cache built 62 kernels 449 times: 102 s, against 12 s for the same matrices padded to one order.
+
+So a local size that follows the matrix order goes through `src/sycl/local_mem.hh`: `local_extent` for vectors of
+about one entry per row, `shared_slm_total` for a launcher that pads to a total, `shared_size` for the rest. On acpp they round up to
+16, 32 or 64, then to four steps per doubling; on DPC++ they change nothing.
+
 ## Correctness A/B {#sycl-impl-correctness-ab}
 
 - Each tree has its own self-contained ledger (`tests/known-failures{,-acpp,-acpp-cuda,-acpp-metal}.txt`);

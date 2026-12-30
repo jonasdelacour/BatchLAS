@@ -17,6 +17,7 @@
 #include <batchlas/util/sycl-local-accessor-helpers.hh>
 
 #include <src/math-helpers.hh>
+#include <src/sycl/local_mem.hh>
 #include <src/ops/syev/stedc/stedc_merge_kernels.hh>
 #include <src/kernels/common/info_span.hh>
 #include <batchlas/device/detail/kernel_attrs.hh>
@@ -110,8 +111,8 @@ void stedc_merge_fused_cta_impl(Queue& ctx,
 
     ctx->submit([&](sycl::handler& h) {
         auto Qview = Qprime.kernel_view();
-        auto d_local = sycl::local_accessor<Real, 1>(sycl::range<1>(nloc), h);
-        auto z_local = sycl::local_accessor<Real, 1>(sycl::range<1>(nloc), h);
+        auto d_local = sycl::local_accessor<Real, 1>(sycl::range<1>(batchlas::impl::local_extent(nloc)), h);
+        auto z_local = sycl::local_accessor<Real, 1>(sycl::range<1>(batchlas::impl::local_extent(nloc)), h);
 
         batchlas::impl::parallel_for<StedcFusedCtaMerge<B, Real, P>>(h,
             sycl::nd_range<1>(batch_size * wg_size, wg_size),
@@ -182,8 +183,8 @@ void stedc_merge_fused_wg(Queue& ctx,
 
     ctx->submit([&](sycl::handler& h) {
         auto Qview = Qprime.kernel_view();
-        auto d_local = sycl::local_accessor<Real, 1>(sycl::range<1>(nloc), h);
-        auto z_local = sycl::local_accessor<Real, 1>(sycl::range<1>(nloc), h);
+        auto d_local = sycl::local_accessor<Real, 1>(sycl::range<1>(batchlas::impl::local_extent(nloc)), h);
+        auto z_local = sycl::local_accessor<Real, 1>(sycl::range<1>(batchlas::impl::local_extent(nloc)), h);
 
         batchlas::impl::parallel_for<StedcFusedWgMerge<B, Real>>(h,
             sycl::nd_range<1>(batch_size * wg_size, wg_size),
