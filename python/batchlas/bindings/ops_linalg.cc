@@ -271,6 +271,25 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
+    // Returns (values, vectors or None, info or None): eigvalsh reports no status.
+    module.def("_linalg_eigh_generalized", [](const DenseMatrix& a, const DenseMatrix& b, bool vectors,
+                                              const std::string& uplo, const std::string& backend,
+                                              const py::object& device) {
+        ensure_same_dtype(a, b, "matrix dtypes must match");
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue) -> py::object {
+            using T = typename decltype(tag)::type;
+            const auto av = typed<T>(a).view();
+            const auto bv = typed<T>(b).view();
+            if (!vectors) {
+                auto w = linalg::eigvalsh(queue, av, bv, parse_uplo(uplo));
+                return py::make_tuple(values_to_python(w, a.rows(), a.batch_size()), py::none(), py::none());
+            }
+            auto r = linalg::eigh(queue, av, bv, parse_uplo(uplo));
+            return py::make_tuple(values_to_python(r.values, a.rows(), a.batch_size()),
+                                  dense_matrix_to_numpy_t(r.vectors), info_to_python(r.info, a.batch_size()));
+        });
+    });
+
     // Returns (values, vectors or None, count, info); `values` has k slots per item and the
     // ones past count[b] are unwritten, which linalg.py masks.
     module.def("_linalg_eigh_subset", [](const DenseMatrix& a, const py::dict& subset, bool vectors,
