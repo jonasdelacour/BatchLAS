@@ -11,6 +11,8 @@
 #include <batchlas/blas/extensions.hh>
 #include <batchlas/blas/functions.hh>
 
+#include <python/batchlas/bindings/cuda.hh>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -169,6 +171,18 @@ struct wrapped_scalar<ILUKPreconditioner<Scalar>> {
 struct DenseMatrix {
     DenseMatrixVariant storage;
     bool from_dlpack = false;  // batchlas.linalg then returns DLPack arrays instead of NumPy ones
+    // An operand of batchlas.linalg can sit, packed, in the GPU's own memory instead. `storage` is then
+    // empty and only names the dtype; read such an operand through view().
+    std::shared_ptr<void> device_data;
+    std::array<int, 3> device_shape{};  // batch, rows, cols
+
+    template <typename Scalar>
+    MatrixView<Scalar, MatrixFormat::Dense> view() const {
+        const auto& matrix = std::get<DenseMatrixT<Scalar>>(storage);
+        if (!device_data) return matrix.view();
+        const auto [batch, rows, cols] = device_shape;
+        return {static_cast<Scalar*>(device_data.get()), rows, cols, rows, rows * cols, batch};
+    }
 
     DTypeCode dtype() const {
         return std::visit([](const auto& matrix) {
@@ -178,15 +192,16 @@ struct DenseMatrix {
     }
 
     int rows() const {
-        return std::visit([](const auto& matrix) { return matrix.rows(); }, storage);
+        return device_data ? device_shape[1] : std::visit([](const auto& matrix) { return matrix.rows(); }, storage);
     }
 
     int cols() const {
-        return std::visit([](const auto& matrix) { return matrix.cols(); }, storage);
+        return device_data ? device_shape[2] : std::visit([](const auto& matrix) { return matrix.cols(); }, storage);
     }
 
     int batch_size() const {
-        return std::visit([](const auto& matrix) { return matrix.batch_size(); }, storage);
+        return device_data ? device_shape[0]
+                           : std::visit([](const auto& matrix) { return matrix.batch_size(); }, storage);
     }
 
     bool is_heterogeneous() const {
@@ -768,36 +783,115 @@ inline Queue& acquire_queue(const std::optional<std::string>& device_name, Backe
     return *it->second;
 }
 
+// One side of a host copy: element (i, j) of item b is at data + b * item + i * row + j * col bytes.
+template <typename Byte>
+struct HostSide {
+    Byte* data;
+    std::ptrdiff_t item, row, col;
+};
+
 template <typename Scalar>
-DenseMatrixT<Scalar> dense_matrix_from_array_t(const py::array_t<Scalar, py::array::forcecast>& array) {
-    const py::buffer_info info = array.request();
-    if (info.ndim != 2 && info.ndim != 3) {
-        throw py::value_error("dense arrays must have shape (m, n) or (batch, m, n)");
-    }
-
-    const int batch_size = info.ndim == 2 ? 1 : static_cast<int>(info.shape[0]);
-    const int rows = static_cast<int>(info.shape[info.ndim - 2]);
-    const int cols = static_cast<int>(info.shape[info.ndim - 1]);
-    DenseMatrixT<Scalar> matrix(rows, cols, batch_size);
-
-    if (info.ndim == 2) {
-        auto view = array.template unchecked<2>();
-        for (int row = 0; row < rows; ++row) {
-            for (int col = 0; col < cols; ++col) {
-                matrix(row, col, 0) = view(row, col);
-            }
-        }
-    } else {
-        auto view = array.template unchecked<3>();
-        for (int batch = 0; batch < batch_size; ++batch) {
-            for (int row = 0; row < rows; ++row) {
-                for (int col = 0; col < cols; ++col) {
-                    matrix(row, col, batch) = view(batch, row, col);
+void copy_on_host(HostSide<const char> from, HostSide<char> to, int batch, int rows, int cols) {
+    constexpr int kBlock = 16;  // both sides stay in cache although one is read across its rows
+    for (std::ptrdiff_t b = 0; b < batch; ++b) {
+        for (int i0 = 0; i0 < rows; i0 += kBlock) {
+            for (int j0 = 0; j0 < cols; j0 += kBlock) {
+                for (std::ptrdiff_t i = i0; i < std::min(i0 + kBlock, rows); ++i) {
+                    const char* in = from.data + b * from.item + i * from.row;
+                    char* out = to.data + b * to.item + i * to.row;
+                    for (std::ptrdiff_t j = j0; j < std::min(j0 + kBlock, cols); ++j) {
+                        *reinterpret_cast<Scalar*>(out + j * to.col) = *reinterpret_cast<const Scalar*>(in + j * from.col);
+                    }
                 }
             }
         }
     }
+}
 
+template <typename Scalar, typename Byte, typename View>
+HostSide<Byte> host_side(const View& matrix) {
+    constexpr std::ptrdiff_t size = sizeof(Scalar);
+    return {reinterpret_cast<Byte*>(matrix.data_ptr()), matrix.stride() * size, size, matrix.ld() * size};
+}
+
+// Below this size the host loops are faster than a driver call and a kernel.
+inline constexpr std::size_t kGpuCopyBytes = std::size_t{64} << 10;
+
+// The queue and context that copy `bytes` between NumPy and `queue`'s device, or no context when the
+// host does it. Without a queue it is the default device, which holds every Matrix.
+struct GpuCopy {
+    Queue* queue = nullptr;
+    void* context = nullptr;
+
+    GpuCopy(Queue* on, std::size_t bytes) {
+        if (bytes < kGpuCopyBytes) return;
+        queue = on ? on : &acquire_queue(std::nullopt, Backend::Auto);
+        context = cuda_context(*queue);
+    }
+};
+
+// Whether the array's elements fill one block of memory, in any axis order; a repeated axis counts once.
+inline bool is_one_block(const py::array& array, py::ssize_t item_size, std::size_t& bytes) {
+    std::vector<std::pair<py::ssize_t, py::ssize_t>> axes;  // stride, size
+    for (py::ssize_t i = 0; i < array.ndim(); ++i) {
+        if (array.shape(i) != 1 && array.strides(i) != 0) axes.emplace_back(array.strides(i), array.shape(i));
+    }
+    std::sort(axes.begin(), axes.end());
+    py::ssize_t span = item_size;
+    for (const auto& [stride, size] : axes) {
+        if (stride != span) return false;
+        span *= size;
+    }
+    bytes = static_cast<std::size_t>(span);
+    return true;
+}
+
+// `array`, of shape (rows, cols) or (batch, rows, cols), into a matrix of that shape.
+template <typename Scalar>
+void copy_from_numpy(py::array array, const MatrixView<Scalar, MatrixFormat::Dense>& out, Queue* queue = nullptr) {
+    if (array.size() == 0) return;
+    const auto side = [&] {
+        const py::ssize_t n = array.ndim();
+        return HostSide<const char>{static_cast<const char*>(array.data()), n == 3 ? array.strides(0) : 0,
+                                    array.strides(n - 2), array.strides(n - 1)};
+    };
+    const GpuCopy gpu(queue, static_cast<std::size_t>(array.size()) * sizeof(Scalar));
+    if (gpu.context) {
+        std::size_t bytes = 0;
+        if (!is_one_block(array, sizeof(Scalar), bytes)) {
+            array = py::array_t<Scalar, py::array::c_style | py::array::forcecast>(array);
+            bytes = static_cast<std::size_t>(array.size()) * sizeof(Scalar);
+        }
+        if (const auto staged = cuda_memory(gpu.context, bytes)) {
+            constexpr std::ptrdiff_t size = sizeof(Scalar);
+            const HostSide<const char> from = side();
+            cuda_copy_in(gpu.context, staged.get(), from.data, bytes);
+            const WaitOnUnwind guard(*gpu.queue);
+            (void)linalg::copy_strided_into<Scalar>(*gpu.queue, static_cast<const Scalar*>(staged.get()), from.row / size,
+                                                    from.col / size, from.item / size, out);
+            gpu.queue->wait();
+            return;
+        }
+    }
+    const HostSide<const char> from = side();
+    const py::gil_scoped_release unlocked;
+    copy_on_host<Scalar>(from, host_side<Scalar, char>(out), out.batch_size(), out.rows(), out.cols());
+}
+
+template <typename Scalar>
+std::array<int, 3> batch_rows_cols(const py::array_t<Scalar, py::array::forcecast>& array) {
+    if (array.ndim() != 2 && array.ndim() != 3) {
+        throw py::value_error("dense arrays must have shape (m, n) or (batch, m, n)");
+    }
+    return {array.ndim() == 2 ? 1 : static_cast<int>(array.shape(0)), static_cast<int>(array.shape(array.ndim() - 2)),
+            static_cast<int>(array.shape(array.ndim() - 1))};
+}
+
+template <typename Scalar>
+DenseMatrixT<Scalar> dense_matrix_from_array_t(const py::array_t<Scalar, py::array::forcecast>& array) {
+    const auto [batch, rows, cols] = batch_rows_cols(array);
+    DenseMatrixT<Scalar> matrix(rows, cols, batch);
+    copy_from_numpy<Scalar>(array, matrix.view());
     return matrix;
 }
 
@@ -1039,27 +1133,45 @@ inline SparseMatrix sparse_matrix_batch_from_sequence(const py::sequence& items)
     });
 }
 
+// A finished matrix as (rows, cols), or (batch, rows, cols) when it holds more than one item.
 template <typename Scalar>
-py::array_t<Scalar> dense_matrix_to_numpy_t(const DenseMatrixT<Scalar>& matrix) {
-    if (matrix.batch_size() == 1) {
-        py::array_t<Scalar> out({matrix.rows(), matrix.cols()});
-        auto view = out.template mutable_unchecked<2>();
-        for (int row = 0; row < matrix.rows(); ++row) {
-            for (int col = 0; col < matrix.cols(); ++col) {
-                view(row, col) = matrix(row, col, 0);
-            }
-        }
+py::array_t<Scalar> dense_matrix_to_numpy_t(const DenseMatrixT<Scalar>& matrix, Queue* queue = nullptr) {
+    const int batch = matrix.batch_size(), rows = matrix.rows(), cols = matrix.cols();
+    std::vector<py::ssize_t> shape{rows, cols};
+    if (batch != 1) shape.insert(shape.begin(), batch);
+    py::array_t<Scalar> out(shape);
+    if (out.size() == 0) return out;
+    const std::size_t bytes = static_cast<std::size_t>(out.size()) * sizeof(Scalar);
+    const GpuCopy gpu(queue, bytes);
+    if (const auto staged = cuda_memory(gpu.context, bytes)) {
+        // Column-major with rows and columns swapped is the row-major result.
+        const MatrixView<Scalar, MatrixFormat::Dense> swapped(static_cast<Scalar*>(staged.get()), cols, rows, cols,
+                                                              rows * cols, batch);
+        const auto from = matrix.view();
+        const WaitOnUnwind guard(*gpu.queue);
+        (void)linalg::copy_strided_into<Scalar>(*gpu.queue, from.data_ptr(), from.ld(), 1, from.stride(), swapped);
+        gpu.queue->wait();
+        cuda_copy_out(gpu.context, out.mutable_data(), staged.get(), bytes);
         return out;
     }
+    constexpr std::ptrdiff_t size = sizeof(Scalar);
+    const HostSide<char> to{reinterpret_cast<char*>(out.mutable_data()), rows * (cols * size), cols * size, size};
+    const py::gil_scoped_release unlocked;
+    copy_on_host<Scalar>(host_side<Scalar, const char>(matrix.view()), to, batch, rows, cols);
+    return out;
+}
 
-    py::array_t<Scalar> out({matrix.batch_size(), matrix.rows(), matrix.cols()});
-    auto view = out.template mutable_unchecked<3>();
-    for (int batch = 0; batch < matrix.batch_size(); ++batch) {
-        for (int row = 0; row < matrix.rows(); ++row) {
-            for (int col = 0; col < matrix.cols(); ++col) {
-                view(batch, row, col) = matrix(row, col, batch);
-            }
-        }
+// Finished, packed values: `size` for each item, without the batch axis when there is one item.
+template <typename Scalar>
+py::array_t<Scalar> packed_to_numpy(const Scalar* values, int size, int batch, Queue* queue = nullptr) {
+    std::vector<py::ssize_t> shape{size};
+    if (batch != 1) shape.insert(shape.begin(), batch);
+    py::array_t<Scalar> out(shape);
+    const auto count = static_cast<std::size_t>(out.size());
+    if (const GpuCopy gpu(queue, count * sizeof(Scalar)); gpu.context) {
+        cuda_copy_out(gpu.context, out.mutable_data(), values, count * sizeof(Scalar));
+    } else {
+        std::copy_n(values, count, out.mutable_data());
     }
     return out;
 }
@@ -1094,23 +1206,19 @@ inline py::object dense_matrix_to_python(const DenseMatrix& matrix) {
 // count constructor takes its strides from dtype.itemsize(), which pybind11 < 2.12 misreads under
 // NumPy 2 (0), so every 1-D result had stride 0 and showed its last element n times.
 template <typename Scalar>
-py::array_t<Scalar> dense_vector_to_numpy_t(const Vector<Scalar>& vector) {
+py::array_t<Scalar> dense_vector_to_numpy_t(const Vector<Scalar>& vector, Queue* queue = nullptr) {
+    const int size = vector.size(), batch = vector.batch_size();
     const auto data = vector.data();
-    if (vector.batch_size() == 1) {
-        py::array_t<Scalar> out(std::vector<py::ssize_t>{vector.size()});
-        auto view = out.template mutable_unchecked<1>();
-        for (int index = 0; index < vector.size(); ++index) {
-            view(index) = data[static_cast<std::size_t>(index * vector.inc())];
-        }
-        return out;
+    if (vector.inc() == 1 && (batch == 1 || vector.stride() == size)) {
+        return packed_to_numpy<Scalar>(data.data(), size, batch, queue);
     }
-
-    py::array_t<Scalar> out({vector.batch_size(), vector.size()});
-    auto view = out.template mutable_unchecked<2>();
-    for (int batch = 0; batch < vector.batch_size(); ++batch) {
-        for (int index = 0; index < vector.size(); ++index) {
-            view(batch, index) =
-                data[static_cast<std::size_t>(batch * vector.stride() + index * vector.inc())];
+    std::vector<py::ssize_t> shape{size};
+    if (batch != 1) shape.insert(shape.begin(), batch);
+    py::array_t<Scalar> out(shape);
+    Scalar* to = out.mutable_data();
+    for (int item = 0; item < batch; ++item) {
+        for (int index = 0; index < size; ++index) {
+            *to++ = data[static_cast<std::size_t>(item * vector.stride() + index * vector.inc())];
         }
     }
     return out;
@@ -1331,38 +1439,16 @@ inline DenseVector make_vector(int size, int batch_size) {
 // was not requested", and that is exactly the empty span the C++ layer treats as
 // not-requested. Returning None rather than a zero-length array keeps a caller
 // from mistaking "nothing asked" for "nothing failed".
-inline py::object info_to_python(const UnifiedVector<std::int32_t>& info, int batch_size) {
+inline py::object info_to_python(const UnifiedVector<std::int32_t>& info, int batch_size, Queue* queue = nullptr) {
     if (info.size() == 0 || batch_size <= 0) return py::none();
-    py::array_t<std::int32_t> out = int32_array(batch_size);
-    auto view = out.mutable_unchecked<1>();
-    for (int b = 0; b < batch_size; ++b) {
-        view(static_cast<py::ssize_t>(b)) = info[static_cast<std::size_t>(b)];
-    }
-    return out;
+    return packed_to_numpy(info.data(), batch_size, 1, queue);
 }
 
 // getrf's pivots are 1-based int64 on every backend (include/batchlas/blas/functions/getrf.hh), so
 // Python sees the span as it is, one row of pivots per item.
 inline py::array_t<int64_t> pivots_to_numpy(const UnifiedVector<int64_t>& pivots, int pivots_per_batch,
                                             int batch_size) {
-    auto read = [&](std::size_t index) -> int64_t { return pivots[index]; };
-    if (batch_size == 1) {
-        py::array_t<int64_t> out(std::vector<py::ssize_t>{pivots_per_batch});
-        auto view = out.mutable_unchecked<1>();
-        for (int index = 0; index < pivots_per_batch; ++index) {
-            view(index) = read(static_cast<std::size_t>(index));
-        }
-        return out;
-    }
-
-    py::array_t<int64_t> out({batch_size, pivots_per_batch});
-    auto view = out.mutable_unchecked<2>();
-    for (int batch = 0; batch < batch_size; ++batch) {
-        for (int index = 0; index < pivots_per_batch; ++index) {
-            view(batch, index) = read(static_cast<std::size_t>(batch * pivots_per_batch + index));
-        }
-    }
-    return out;
+    return packed_to_numpy(pivots.data(), pivots_per_batch, batch_size);
 }
 
 template <typename Scalar>

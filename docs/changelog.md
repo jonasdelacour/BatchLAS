@@ -59,6 +59,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Changed {#changelog-unreleased-changed}
 
+- Python: NumPy arrays from 64 KB on go to an NVIDIA GPU and back with a driver copy and a kernel instead
+  of element by element on one processor core, and `batchlas.linalg` keeps its operands in the GPU's own
+  memory. The module holds on to at most 256 MB of GPU memory between calls for this.
 - **GPU queues choose kernels by racing them** (@ref design_rules_and_race) instead of by the tuned
   tables. The first tens of calls of a new shape run different kernels, wait for the queue, and can
   differ in the last bits. Winners are kept in `~/.cache/batchlas`. Set `BATCHLAS_SELECT=rules` for a
