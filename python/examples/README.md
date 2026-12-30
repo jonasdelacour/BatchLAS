@@ -1,6 +1,6 @@
 # BatchLAS Python examples {#python_examples}
 
-Twelve self-checking notebooks for the `batchlas` Python package. Each explains part of the API,
+Thirteen self-checking notebooks for the `batchlas` Python package. Each explains part of the API,
 computes something, and checks the result against NumPy/SciPy, so a clean run doubles as a smoke
 test:
 
@@ -24,7 +24,7 @@ cd python/examples
 PYTHONPATH=../../build/python jupyter lab
 ```
 
-To execute and check all twelve without Jupyter:
+To execute and check all thirteen without Jupyter:
 
 ```bash
 PYTHONPATH=../../build/python python3 run_all.py
@@ -38,7 +38,7 @@ notebook, `--save` re-executes it and writes the refreshed output back:
 PYTHONPATH=../../build/python python3 run_all.py 07 --save
 ```
 
-Requirements: NumPy for all notebooks, SciPy for notebook 09, and `nbformat`, `nbclient` and
+Requirements: NumPy for all notebooks, SciPy for notebook 09 (and for the comparison in 13), and `nbformat`, `nbclient` and
 `ipykernel` for `run_all.py`. A GPU is optional. The notebooks fall back to the device the library
 picks, but some routines are GPU-only (see Device requirements below).
 
@@ -58,6 +58,7 @@ picks, but some routines are GPU-only (see Device requirements below).
 | 10 | `10_jacobi_relative_accuracy.ipynb` | Why `syev_jacobi_cta` exists: relative accuracy on graded matrices |
 | 11 | `11_generators_and_utilities.ipynb` | Constructors, conditioned random generators, `norm`, `cond`, `transpose`, `lascl` |
 | 12 | `12_choosing_a_variant.ipynb` | Batching speed-up, throughput scaling, picking a `syev` variant, CPU vs GPU |
+| 13 | `13_many_small_molecules.ipynb` | A whole problem: energy gaps of thousands of molecules of different sizes in one `linalg.eigh(a, b)` call, checked against SciPy |
 
 `_common.py` holds shared helpers, not library API. Notebook 12's timings are from an RTX 4090.
 

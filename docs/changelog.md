@@ -49,6 +49,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   when `acpp` has its CUDA runtime backend. It was a configure error.
 - Python: `linalg.matrix_function(a, "sqrt")` computes the square root, inverse square root, exponential
   or inverse of every Hermitian matrix in a batch, as C++ `linalg::matrix_function` does.
+- Python: a thirteenth example notebook solves a whole problem, the energy gaps of thousands of molecules of
+  different sizes in one call, and checks it against SciPy.
 - Python: `linalg.eigh(a, b)` and `linalg.eigvalsh(a, b)` solve the generalized eigenproblem, as in SciPy.
 - Python: `linalg.matmul`, `matvec`, `solve`, `solve_spd` and `solve_triangular` use an operand without batch
   axes for every item of the other one.
