@@ -107,7 +107,7 @@ ctx.wait();                                          // nothing is readable befo
 Matrices are column-major in device-accessible (USM) memory.
 
 From Python, with NumPy arrays in and out (install with `-DBATCHLAS_BUILD_PYTHON=ON` in `CMAKE_ARGS`,
-or as a [conda package](../docs/guide/build.md#conda-package-guide_build_conda) you build yourself):
+or as a [conda package](../docs/guide/build.md) you build yourself):
 
 ```python
 import numpy as np
