@@ -37,8 +37,8 @@ if [ "$os" = Darwin ]; then
     want='Native SYCL GPU backend (Metal): TRUE'
 else
     configure=(--preset benchmarks -DCMAKE_CXX_COMPILER="${BATCHLAS_GATE_CXX:-/opt/dpcpp-cuda/bin/clang++}"
-        -DBATCHLAS_ENABLE_CUDA=ON -DBATCHLAS_MONOLITHIC_LIBRARY=OFF)
-    want='Using SYCL targets:.*nvidia_gpu_sm_89'
+        -DBATCHLAS_ENABLE_CUDA=ON -DBATCHLAS_CPU_TARGET=spir64_x86_64 -DBATCHLAS_MONOLITHIC_LIBRARY=OFF)
+    want='Using SYCL targets:.*\(spir64.*nvidia_gpu_sm_89\|nvidia_gpu_sm_89.*spir64\)'
 fi
 cmake "${configure[@]}" -S . -B "$tree" > "$out/configure.log" 2>&1 || { tail -n 40 "$out/configure.log"; exit 1; }
 grep "$want" "$out/configure.log" || { echo "perf: configure did not report '$want'" >&2; exit 1; }
