@@ -9,6 +9,11 @@ returns NumPy arrays. Conventions:
   leading axes, and per-item scalars (``info``, ``count``, ``norm``, ``cond``) have
   exactly the batch shape, so a 2-D input gives a NumPy scalar.
   With two operands, one without batch axes is used for every item of the other.
+- **Matrices of different sizes.** Pad them with zeros to the largest size and make one call.
+  On the added diagonal put 1 (``solve``, ``b`` of ``eigh``) or, for ``a`` of ``eigh``, a value
+  a little above every real eigenvalue: the added ones then come last. A far larger value costs
+  accuracy. One call per size also works, but on a GPU each new size can compile its own
+  kernels the first time.
 - **dtypes.** float32, float64, complex64, complex128. Integer and bool input is
   promoted to float64; two operands are promoted to their common dtype.
 - **info is always returned.** The C++ layer always fills a per-item status, so
