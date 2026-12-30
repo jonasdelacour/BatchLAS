@@ -204,9 +204,11 @@ TEST(RaceRules, CpuQueuesHaveRulesForGemvAndSpmmOnly) {
     EXPECT_EQ(gemv_first(100, 20, 101, "float"), "direct");
     EXPECT_EQ(gemv_first(2, 2, 256, "cfloat"), "vendor");
     EXPECT_EQ(gemv_first(2, 2, 257, "cfloat"), "direct");
-    EXPECT_EQ(gemv_first(65, 63, 2, "cfloat"), "vendor");  // 4095 elements per matrix
-    EXPECT_EQ(gemv_first(64, 64, 2, "cfloat"), "direct");
-    EXPECT_EQ(gemv_first(64, 64, 2, "double"), "vendor");
+    EXPECT_EQ(gemv_first(65, 63, 5, "cfloat"), "vendor");  // 4095 elements per matrix
+    EXPECT_EQ(gemv_first(64, 64, 5, "cfloat"), "direct");
+    EXPECT_EQ(gemv_first(64, 64, 5, "double"), "vendor");
+    EXPECT_EQ(gemv_first(625, 8, 4, "cfloat"), "vendor");  // 20000 elements in all
+    EXPECT_EQ(gemv_first(5001, 1, 4, "cfloat"), "direct");
     EXPECT_EQ(gemv_first(2000, 2000, 1, "cfloat"), "vendor");
 
     const race::RuleSet* set = race::rules_of("spmm", false);
@@ -330,6 +332,47 @@ TEST_F(RaceTest, AllKeysPayForFirstLaunchesTogether) {
     EXPECT_EQ(compiled.size(), 1u) << "60 ms of calls cannot pay for a second one";
     for (int i = 0; i < 300 && compiled.size() < 2; ++i) parent(6);
     EXPECT_EQ(compiled.size(), 2u) << "but enough calls can";
+}
+
+// On a CPU a kernel's first calls can be faster than its later ones: they must not win the race.
+TEST_F(RaceTest, OnACpuEarlyTimesDoNotDecide) {
+    const auto& set = *race::rules_of("gemv", false);
+    const sel::Key key{{"trans", "N"}, {"out", 300}, {"red", 300}, {"batch", 100}};
+    std::map<std::string, int> runs;
+    int calls = 0;
+    for (; calls < 64; ++calls) {
+        auto t = race::enter(set, "cpu", "float", key, [](const std::string&) { return true; });
+        if (!t.timed()) break;
+        const int run = ++runs[t.spelling];
+        t.start();
+        // A slow first launch, as when the kernel is loaded, must not hold up the other arm.
+        work(run == 1 ? 250.0 : t.spelling == "vendor" ? 0.5 : run <= race::kSettlingRuns ? 0.4 : 0.7);
+        t.stop();
+    }
+    EXPECT_EQ(race::winner(set, "cpu", "float", key), "vendor");
+    EXPECT_EQ(calls, 2 * (race::kSettlingRuns + race::kTimedRuns)) << "neither arm waited, and the race ended";
+}
+
+TEST_F(RaceTest, AnOrderThatStandsAloneIsNotRaced) {
+    const auto& set = *race::rules_of("gemv", false);
+    const auto any = [](const std::string&) { return true; };
+    const auto key = [](int batch) { return sel::Key{{"trans", "N"}, {"out", 40}, {"red", 40}, {"batch", batch}}; };
+    for (int i = 0; i < 32; ++i) {  // a settled neighbour that prefers the other kernel
+        auto t = race::enter(set, "cpu", "float", key(13), any);
+        if (!t.timed()) break;
+        t.start();
+        work(t.spelling == "direct" ? 0.02 : 2.0);
+        t.stop();
+    }
+    ASSERT_EQ(race::winner(set, "cpu", "float", key(13)), "direct");
+    for (const int batch : {1, 12}) {
+        const auto t = race::enter(set, "cpu", "float", key(batch), any);
+        EXPECT_FALSE(t.timed()) << batch;
+        EXPECT_EQ(t.spelling, "vendor") << batch;
+        EXPECT_EQ(race::arms(set, "cpu", "float", key(batch), any), std::vector<std::string>{"vendor"});
+    }
+    EXPECT_EQ(race::enter(set, "cpu", "float", key(1), [](const std::string& s) { return s == "direct"; }).spelling, "")
+        << "a vendor-free build: the caller falls back to its last resort";
 }
 
 TEST_F(RaceTest, OnlyRunnableArmsAndAtMostFourRace) {

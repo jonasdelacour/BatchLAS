@@ -16,7 +16,9 @@ list of kernels; the first rule that matches leads, and later matches fill in be
 kernel that `can_run` accepts is the choice in `rules` mode. The
 rules were fitted on GPUs. On a CPU queue only gemv and spmm have rules, and every other op takes its last-resort
 order. The gemv ones were fitted to float and cfloat timings on an M5 Max and a Xeon, and pick the first kernel to run: the two machines want
-opposite kernels for some shapes, so gemv also races on a CPU queue.
+opposite kernels for some shapes, so gemv also races on a CPU queue. A rule can stand alone: later rules and
+neighbours then add nothing, and with one kernel there is no race. gemv on a CPU keeps to the BLAS that way
+for one matrix and for up to 32 matrices of 20000 elements in all.
 
 The gemm, trsm and syev lists were fitted to the timed rows of the old sm_120 and apple_m5_max tables,
 each device with equal weight. The other ops add the sm_89 rows where those are timed. her2k and
@@ -40,6 +42,9 @@ the cost is that some early calls run a slower kernel.
 - Each arm runs once untimed (JIT, module load), then twice timed, or five times where the fastest
   arm takes under 0.2 ms. An arm 1.5x behind the leader after two timed runs leaves, or 8x behind
   after one. The fastest wins; within 3% the earlier arm does.
+- **On a CPU queue** (gemv), calls of 0.1 to 1 ms start faster or slower than they go on: on an M5 Max the first few
+  put the wrong kernel first in 3% of the float races. So the first eight times of each arm there only drop clear losers.
+  Kernels are loaded a few times per process and not per shape, so a first launch is not charged to the race.
 - **A race pays its way.** Once a shape's race has lost 0.2 s, it may lose no more than its calls would have taken
   with the leader. Until then the leader runs and is not timed. The first runs of new arms share one such budget
   over all shapes: a build that compiles each kernel at its first launch (AdaptiveCpp) can lose seconds per arm, and
