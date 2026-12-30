@@ -79,6 +79,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- Python: `import batchlas` before NumPy no longer crashes the first linear algebra call, NumPy's or
+  BatchLAS's own, in a conda environment. The system's BLAS was loaded on top of conda's OpenBLAS.
 - `bdsqr`, `sytrd_blocked` and `sytrd_sy2sb` honour the increment of their vector arguments. They read
   and wrote the entries as if they were adjacent, so a call with `inc > 1` got wrong numbers without an
   error, or `bdsqr` reported that it did not converge.
