@@ -2,8 +2,8 @@
 """PyTorch, JAX and CuPy arrays in and out of batchlas.linalg.
 
 The first half needs no GPU: a stand-in array hands NumPy memory over through DLPack, and every result
-must be bit-identical to the plain NumPy call, which test_linalg.py checks against NumPy itself. The
-second half runs where a library and an NVIDIA GPU are present.
+must be bit-identical to the plain NumPy call on the CPU device, which test_linalg.py checks against
+NumPy itself. The second half runs where a library and an NVIDIA GPU are present.
 """
 
 from __future__ import annotations
@@ -40,6 +40,10 @@ class StandIn:
 
 @pytest.fixture
 def stand_in(monkeypatch):
+    try:
+        L.triu(np.eye(2), device="cpu")
+    except (RuntimeError, bl.BatchLASException) as error:
+        pytest.skip(f"this build cannot run on this machine's CPU device: {error}")
     monkeypatch.setattr(L, "_GPU_TYPES", (1,))
     return StandIn
 
@@ -88,7 +92,7 @@ def test_layouts(stand_in, dtype, batch):
     for x in _layouts(a):
         for y in _layouts(b):
             got = L.matmul(stand_in(x), stand_in(y))
-            _same(got, L.matmul(a, b))
+            _same(got, L.matmul(a, b, device="cpu"))
             np.testing.assert_allclose(got.array, a @ b, rtol=0, atol=1e-4)
 
 
@@ -112,7 +116,7 @@ def test_functions(stand_in, dtype, batch):
         calls += [(L.transpose, (tall,), {}), (L.cond, (spd,), {})]
     for function, args, options in calls:
         given = [stand_in(x) if isinstance(x, np.ndarray) else x for x in args]
-        _same(function(*given, **options), function(*args, **options))
+        _same(function(*given, **options), function(*args, **options, device="cpu"))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.complex128])
@@ -120,19 +124,19 @@ def test_subset(stand_in, dtype):
     a = _spd((3, 8, 8), dtype)
     values = np.linalg.eigvalsh(a)
     for options in ({"subset_by_index": (1, 3)}, {"subset_by_value": (0.0, float(values[0, 4]) + 1e-3)}):
-        _same(L.eigh(stand_in(a), **options), L.eigh(a, **options))
-        _same(L.eigvalsh(stand_in(a), **options), L.eigvalsh(a, **options))
+        _same(L.eigh(stand_in(a), **options), L.eigh(a, **options, device="cpu"))
+        _same(L.eigvalsh(stand_in(a), **options), L.eigvalsh(a, **options, device="cpu"))
 
 
 def test_one_against_a_batch(stand_in):
     one, many = _spd((4, 4), np.float64), _rand((2, 3, 4, 4), np.float64)
     vector = _rand((4,), np.float64)
     for a, b in ((one, many), (many, one)):
-        _same(L.matmul(stand_in(a), stand_in(b)), L.matmul(a, b))
-        _same(L.solve(stand_in(a), stand_in(b)), L.solve(a, b))
-    _same(L.solve(stand_in(many), stand_in(vector)), L.solve(many, vector))
-    _same(L.matvec(stand_in(many), stand_in(vector)), L.matvec(many, vector))
-    _same(L.matvec(stand_in(one), stand_in(many[..., 0])), L.matvec(one, many[..., 0]))
+        _same(L.matmul(stand_in(a), stand_in(b)), L.matmul(a, b, device="cpu"))
+        _same(L.solve(stand_in(a), stand_in(b)), L.solve(a, b, device="cpu"))
+    _same(L.solve(stand_in(many), stand_in(vector)), L.solve(many, vector, device="cpu"))
+    _same(L.matvec(stand_in(many), stand_in(vector)), L.matvec(many, vector, device="cpu"))
+    _same(L.matvec(stand_in(one), stand_in(many[..., 0])), L.matvec(one, many[..., 0], device="cpu"))
 
 
 def test_result_outlives_its_source_and_input_is_unchanged(stand_in):
