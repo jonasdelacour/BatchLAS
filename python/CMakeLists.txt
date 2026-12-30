@@ -29,6 +29,7 @@ set(BATCHLAS_PY_EXTENSION_SOURCES
     batchlas/bindings/ops_misc.cc
     batchlas/bindings/ops_linalg.cc
     batchlas/bindings/runtime.cc
+    batchlas/bindings/gpu_arrays.cc
 )
 
 pybind11_add_module(_batchlas ${BATCHLAS_PY_EXTENSION_SOURCES})
@@ -40,7 +41,7 @@ target_include_directories(_batchlas PRIVATE
     "${PROJECT_SOURCE_DIR}/include"
     "${PROJECT_BINARY_DIR}/include"
 )
-target_link_libraries(_batchlas PRIVATE BatchLAS::batchlas)
+target_link_libraries(_batchlas PRIVATE BatchLAS::batchlas ${CMAKE_DL_LIBS})
 
 # Relative to the install prefix: an absolute Python_SITEARCH escapes `cmake --install --prefix`.
 set(BATCHLAS_PYTHON_INSTALL_DIR

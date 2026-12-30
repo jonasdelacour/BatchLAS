@@ -103,6 +103,14 @@ using triangular_mask_into = Event(Queue&,
                                    const MatrixView<Scalar, MatrixFormat::Dense>&,
                                    Uplo,
                                    int64_t);
+
+template <typename Scalar>
+using copy_strided_into = Event(Queue&,
+                                const Scalar*,
+                                int64_t,
+                                int64_t,
+                                int64_t,
+                                const MatrixView<Scalar, MatrixFormat::Dense>&);
 }  // namespace sig
 
 /// @brief Elementwise \f$C := A \circ B\f$ for \f$\circ\f$ = Op, per batch item.
@@ -157,6 +165,25 @@ BATCHLAS_API Event triangular_mask_into(Queue& ctx,
                                         const MatrixView<Scalar, MatrixFormat::Dense>& C,
                                         Uplo uplo,
                                         int64_t k = 0);
+
+/// @brief \f$C := A\f$ for an `A` of any memory layout, such as another library's row-major array.
+///
+/// Element \f$(i, j)\f$ of item `b` is `src[b * batch_stride + i * row_stride + j * col_stride]`.
+/// Strides count elements and may be negative; `batch_stride` 0 repeats one matrix over the batch.
+/// @param[in]  ctx           queue the kernel is enqueued on
+/// @param[in]  src           element (0, 0) of the first item, in memory the queue's device can read
+/// @param[in]  row_stride    distance from one row to the next
+/// @param[in]  col_stride    distance from one column to the next
+/// @param[in]  batch_stride  distance from one item to the next
+/// @param[out] C             result, whose shape and batch size are copied; must not alias `src`
+/// @return                   event of the enqueued kernel
+template <typename Scalar>
+BATCHLAS_API Event copy_strided_into(Queue& ctx,
+                                     const Scalar* src,
+                                     int64_t row_stride,
+                                     int64_t col_stride,
+                                     int64_t batch_stride,
+                                     const MatrixView<Scalar, MatrixFormat::Dense>& C);
 
 /// @brief \f$C := A + B\f$ elementwise; see elementwise_into().
 /// @param[in]  ctx  queue the kernel is enqueued on

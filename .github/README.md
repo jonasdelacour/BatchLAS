@@ -51,7 +51,7 @@ A vendor-free build (`-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF`) runs native kernels on
 | Tridiagonal and band reduction | `sytrd`, `steqr`, `stedc`, `stebz`, `stein`, `tridiagonal_solver` |
 | Sparse | `spmm` (CSR), `iluk` |
 | Utilities | `ortho`, `norm`, `cond`, `transpose`, `lascl`, matrix generators; the `linalg::` layer (`matmul`, `solve`, `eigh`, `svd`, elementwise ops) |
-| Python | optional pybind11 package with NumPy/SciPy interop (`-DBATCHLAS_BUILD_PYTHON=ON`) |
+| Python | optional pybind11 package with NumPy, SciPy, PyTorch, JAX and CuPy interop (`-DBATCHLAS_BUILD_PYTHON=ON`) |
 
 Which kernel runs for each op, and where the vendor still wins, is on the
 [performance pages](../docs/perf/README.md).
@@ -116,6 +116,15 @@ from batchlas import linalg
 x = np.random.rand(1000, 32, 32)                     # 1000 matrices, 32 x 32
 w, v, info = linalg.eigh(x + x.transpose(0, 2, 1))   # all their eigenvalues and eigenvectors
 assert (info == 0).all()                             # one status per matrix
+```
+
+A PyTorch, JAX or CuPy array that is on an NVIDIA GPU stays there, and so do the results:
+
+```python
+import torch
+
+x = torch.rand(1000, 32, 32, device="cuda")
+w, v, info = linalg.eigh(x + x.mT)                   # three tensors on the same GPU
 ```
 
 The in-kernel API (`batchlas::device`: BLAS and LAPACK called from your own kernels) needs no

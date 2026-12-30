@@ -27,6 +27,9 @@ struct AxpbyKernel {};
 template <typename Scalar, Uplo U>
 struct TriangularMaskKernel {};
 
+template <typename Scalar>
+struct CopyStridedKernel {};
+
 template <typename Scalar, BinaryOp Op>
 inline Scalar apply(const Scalar& a, const Scalar& b) {
     if constexpr (Op == BinaryOp::Add) return a + b;
@@ -137,6 +140,23 @@ Event scale(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Scalar
     return axpby_into<Scalar>(ctx, alpha, A, Scalar(0), A, A);
 }
 
+template <typename Scalar>
+Event copy_strided_into(Queue& ctx,
+                        const Scalar* src,
+                        int64_t row_stride,
+                        int64_t col_stride,
+                        int64_t batch_stride,
+                        const MatrixView<Scalar, MatrixFormat::Dense>& C) {
+    ::batchlas::detail::require_device_fp64<Scalar>(ctx, "linalg::copy_strided_into");
+    const int m = C.rows(), n = C.cols();
+    auto Cv = C.kernel_view();
+    return launch_2d<CopyStridedKernel<Scalar>>(ctx, m, n, C.batch_size(), nullptr, [=](const auto& ex, int b) {
+        const Scalar* a = src + b * batch_stride;
+        const auto c = device::item(Cv, b, m, n);
+        device::for_each_owned_2d(ex, m, n, [&](int i, int j) { c(i, j) = a[i * row_stride + j * col_stride]; });
+    });
+}
+
 #define ELEMENTWISE_INSTANTIATE(fp)                                                        \
     BATCHLAS_INSTANTIATE(sig::elementwise_into<BATCHLAS_UNPAREN fp BATCHLAS_COMMA           \
                                               BinaryOp::Add>,                              \
@@ -154,7 +174,9 @@ Event scale(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Scalar
                          BATCHLAS_UNPAREN fp)                                              \
     BATCHLAS_INSTANTIATE(sig::scale<BATCHLAS_UNPAREN fp>, scale, BATCHLAS_UNPAREN fp)         \
     BATCHLAS_INSTANTIATE(sig::triangular_mask_into<BATCHLAS_UNPAREN fp>,                      \
-                         triangular_mask_into, BATCHLAS_UNPAREN fp)
+                         triangular_mask_into, BATCHLAS_UNPAREN fp)                           \
+    BATCHLAS_INSTANTIATE(sig::copy_strided_into<BATCHLAS_UNPAREN fp>,                         \
+                         copy_strided_into, BATCHLAS_UNPAREN fp)
 
 BATCHLAS_FOR_EACH_SCALAR_TYPE(ELEMENTWISE_INSTANTIATE)
 
