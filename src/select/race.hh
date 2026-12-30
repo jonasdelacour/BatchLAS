@@ -41,7 +41,7 @@ BATCHLAS_API Mode mode(std::string_view op, bool gpu);
 struct Rule {
     std::string_view when;   ///< conditions that must all hold, e.g. "n<=16 jobz=V bytes>4 real"; "m*n<=64" takes a product
     std::string_view order;  ///< spellings, best first
-    bool alone = false;      ///< no later rule adds a kernel, nor does a neighbour: with one spelling, no race
+    bool alone = false;      ///< nothing else is raced: no later rule, no neighbour
 };
 
 struct RuleSet {
@@ -70,10 +70,7 @@ BATCHLAS_API std::shared_ptr<const std::vector<std::string>> shipped_order(const
 inline constexpr int kTimedRuns = 2;        ///< per arm, after one untimed run
 inline constexpr int kShortRuns = 5;        ///< the same where the leader takes under kShort seconds
 inline constexpr double kShort = 2e-4;
-/// On a CPU, calls of kSettlingFrom to kSettlingTo seconds start faster or slower than they go on, so an arm's
-/// first kSettlingRuns times only drop clear losers. Kernels there load a few times per process, not per
-/// shape: a first launch is not held against the race.
-inline constexpr int kSettlingRuns = 8;
+inline constexpr int kSettlingRuns = 8;  ///< on a CPU, for calls this long: earlier times only drop clear losers
 inline constexpr double kSettlingFrom = 1e-4, kSettlingTo = 1e-3;
 inline constexpr double kGrossLoser = 1.5;  ///< an arm this far behind the leader after two timed runs leaves
 inline constexpr double kHopeless = 8.0;    ///< the same after one: an idle GPU alone costs a run 4x
