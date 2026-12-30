@@ -364,107 +364,22 @@ Event trsm_vendor(Queue& ctx,
     auto A_view = descrA;
     auto B_view = descrB;
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.trsm", [=] {
-        const int m = B_view.rows();
-        const int n = B_view.cols();
-        constexpr bool is_complex = std::is_same_v<Scalar, std::complex<float>> || std::is_same_v<Scalar, std::complex<double>>;
-        const bool do_conj = (transA == Transpose::ConjTrans) && is_complex;
-        const bool do_trans = (transA != Transpose::NoTrans);
-        const bool op_is_lower = (uplo == Uplo::Lower) ? !do_trans : do_trans;
-        const bool unit_diag = (diag == Diag::Unit);
-
-        auto conj_if = [=](Scalar v) {
-            if constexpr (is_complex) {
-                if (!do_conj) return v;
-                using std::conj;
-                return conj(v);
-            } else {
-                return v;
-            }
-        };
-
         const int batch = A_view.batch_size();
         for (int b = 0; b < batch; ++b) {
             auto Ab = A_view.batch_item(b);
             auto Bb = B_view.batch_item(b);
-            const int rows = Bb.rows();
-            const int cols = Bb.cols();
-
+            if (Bb.rows() == 0 || Bb.cols() == 0) continue;
             // BLAS: alpha == 0 sets B := 0 without reading A or B.
             if (alpha == Scalar(0)) {
-                for (int j = 0; j < cols; ++j) {
-                    for (int i = 0; i < rows; ++i) {
-                        Bb.at(i, j, 0) = Scalar(0);
-                    }
-                }
+                for (int j = 0; j < Bb.cols(); ++j) std::fill_n(Bb.data_ptr() + std::ptrdiff_t(j) * Bb.ld(), Bb.rows(), Scalar(0));
                 continue;
             }
-
-            auto opA = [&](int r, int c) {
-                if (transA == Transpose::NoTrans) {
-                    return Ab.at(r, c, 0);
-                }
-                return conj_if(Ab.at(c, r, 0));
-            };
-
-            if (side == Side::Left) {
-                const int dim = rows;
-                for (int j = 0; j < cols; ++j) {
-                    if (op_is_lower) {
-                        for (int i = 0; i < dim; ++i) {
-                            Scalar sum = Scalar(0);
-                            for (int k = 0; k < i; ++k) {
-                                sum += opA(i, k) * Bb.at(k, j, 0);
-                            }
-                            Scalar x = alpha * Bb.at(i, j, 0) - sum;
-                            if (!unit_diag) {
-                                x /= opA(i, i);
-                            }
-                            Bb.at(i, j, 0) = x;
-                        }
-                    } else {
-                        for (int i = dim - 1; i >= 0; --i) {
-                            Scalar sum = Scalar(0);
-                            for (int k = i + 1; k < dim; ++k) {
-                                sum += opA(i, k) * Bb.at(k, j, 0);
-                            }
-                            Scalar x = alpha * Bb.at(i, j, 0) - sum;
-                            if (!unit_diag) {
-                                x /= opA(i, i);
-                            }
-                            Bb.at(i, j, 0) = x;
-                        }
-                    }
-                }
-            } else {
-                const int dim = cols;
-                for (int i = 0; i < rows; ++i) {
-                    if (op_is_lower) {
-                        for (int j = dim - 1; j >= 0; --j) {
-                            Scalar sum = Scalar(0);
-                            for (int k = j + 1; k < dim; ++k) {
-                                sum += Bb.at(i, k, 0) * opA(k, j);
-                            }
-                            Scalar x = alpha * Bb.at(i, j, 0) - sum;
-                            if (!unit_diag) {
-                                x /= opA(j, j);
-                            }
-                            Bb.at(i, j, 0) = x;
-                        }
-                    } else {
-                        for (int j = 0; j < dim; ++j) {
-                            Scalar sum = Scalar(0);
-                            for (int k = 0; k < j; ++k) {
-                                sum += Bb.at(i, k, 0) * opA(k, j);
-                            }
-                            Scalar x = alpha * Bb.at(i, j, 0) - sum;
-                            if (!unit_diag) {
-                                x /= opA(j, j);
-                            }
-                            Bb.at(i, j, 0) = x;
-                        }
-                    }
-                }
-            }
+            call_backend_nh<Scalar, BackendLibrary::CBLAS>(
+                cblas_strsm, cblas_dtrsm, cblas_ctrsm, cblas_ztrsm,
+                Layout::ColMajor, side, uplo, transA, diag,
+                Bb.rows(), Bb.cols(), alpha,
+                Ab.data_ptr(), Ab.ld(),
+                Bb.data_ptr(), Bb.ld());
         }
     });
 }
