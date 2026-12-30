@@ -262,8 +262,8 @@ python -c "import batchlas; print(batchlas.available_devices())"
 ```
 
 The same package runs on a CPU and on an NVIDIA GPU: kernels are compiled for the device at first
-launch and kept on disk. A GPU needs a driver for CUDA 13 (580 or newer). The first calls of a new shape
-are slow because each kernel that is tried has to be compiled; `BATCHLAS_SELECT=rules` tries only one.
+launch and kept on disk. A GPU needs a driver for CUDA 13 (580 or newer). The first call of a new shape
+is slow because its kernels have to be compiled.
 C++ projects use the compiler it brings: `-DCMAKE_CXX_COMPILER="$CONDA_PREFIX/bin/acpp"`.
 
 ## Install traps

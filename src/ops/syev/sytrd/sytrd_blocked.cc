@@ -140,8 +140,8 @@ Event sytrd_lower_local_small_legacy(Queue& q,
     Scalar* a_ptr = a.data_ptr();
     Scalar* e_ptr = e.data_ptr();
     Scalar* tau_ptr = tau.data_ptr();
-    const int stride_e = e.stride();
-    const int stride_tau = tau.stride();
+    const int stride_e = e.stride(), inc_e = e.inc();
+    const int stride_tau = tau.stride(), inc_tau = tau.inc();
     const int batch = a.batch_size();
 
     (void)q->submit([&](sycl::handler& h) {
@@ -238,8 +238,8 @@ Event sytrd_lower_local_small_legacy(Queue& q,
                             }
                         }
 
-                        Eb[k] = beta;
-                        Taub[k] = tau_k;
+                        Eb[k * inc_e] = beta;
+                        Taub[k * inc_tau] = tau_k;
                         Al(alpha_row, k) = Scalar(1);
                     }
 
@@ -325,8 +325,8 @@ Event restore_tridiag_lower(Queue& q,
     Scalar* a_ptr = a.data_ptr();
     Scalar* d_ptr = d.data_ptr();
     Scalar* e_ptr = e.data_ptr();
-    const int stride_d = d.stride();
-    const int stride_e = e.stride();
+    const int stride_d = d.stride(), inc_d = d.inc();
+    const int stride_e = e.stride(), inc_e = e.inc();
     const int batch = a.batch_size();
 
     (void)q->submit([&](sycl::handler& h) {
@@ -341,10 +341,10 @@ Event restore_tridiag_lower(Queue& q,
                 Scalar* Eb = e_ptr + b * stride_e;
 
                 if (i < n) {
-                    Db[i] = A[i + i * lda];
+                    Db[i * inc_d] = A[i + i * lda];
                 }
                 if (i < n - 1) {
-                    const Scalar ei = Eb[i];
+                    const Scalar ei = Eb[i * inc_e];
                     A[(i + 1) + i * lda] = ei;
                     A[i + (i + 1) * lda] = batchlas::device::conj(ei);
                 }

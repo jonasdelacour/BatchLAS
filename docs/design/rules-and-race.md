@@ -39,6 +39,11 @@ the cost is that some early calls run a slower kernel.
 - Each arm runs once untimed (JIT, module load), then twice timed, or five times where the fastest
   arm takes under 0.2 ms. An arm 1.5x behind the leader after two timed runs leaves, or 8x behind
   after one. The fastest wins; within 3% the earlier arm does.
+- **A race pays its way.** Once a shape's race has lost 0.2 s, it may lose no more than its calls would have taken
+  with the leader. Until then the leader runs and is not timed. The first runs of new arms share one such budget
+  over all shapes: a build that compiles each kernel at its first launch (AdaptiveCpp) can lose seconds per arm, and
+  one syev holds dozens of nested shapes. So a short program there compiles the first arms only, and a long
+  run still ends on the fastest.
 - **One timed run is not enough** to drop an arm at 1.5x: on the M5 Max a call after 50 ms of idle
   takes 4x as long as one right after another call, and an arm with races inside is first timed many
   calls after the others.
