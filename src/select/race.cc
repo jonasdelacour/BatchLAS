@@ -219,11 +219,19 @@ EntryPtr find_or_open(State& s, const RuleSet& set, std::string_view device, std
 
 }  // namespace
 
-Mode mode(bool gpu) {
+const RuleSet* race_rules(std::string_view op, bool gpu) {
+    const RuleSet* own = rules_of(op, gpu);
+    return own ? own : rules_of(op);
+}
+
+Mode mode(std::string_view op, bool gpu) {
     const EnvValue& env = settings().selection.select_mode;
     if (settings().selection.tuned_dir.is_set())
         ::batchlas::detail::warn_once("tuned_dir", "BATCHLAS_TUNED_DIR is ignored: there are no tuned tables any more");
-    if (!env.is_set() || env.value().empty()) return gpu ? Mode::race : Mode::rules;
+    if (!env.is_set() || env.value().empty()) {
+        const RuleSet* own = gpu ? nullptr : rules_of(op, false);
+        return gpu || (own && own->arms > 1) ? Mode::race : Mode::rules;
+    }
     if (env.value() == "rules") return Mode::rules;
     if (env.value() == "race") return Mode::race;
     throw ::batchlas::invalid_argument("select: BATCHLAS_SELECT=\"" + env.value() + "\" is not rules or race");

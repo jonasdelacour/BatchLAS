@@ -1,13 +1,13 @@
 # Rules and race: how a kernel is chosen {#design_rules_and_race}
 
-> **Status:** current · GPU queues race, CPU queues take the rules. Every op is timed on an RTX 4090 and an M5 Max; on Blackwell (sm_120) there is only a replay of older timings.
+> **Status:** current · GPU queues race; CPU queues take the rules, except that gemv races. Every op is timed on an RTX 4090 and an M5 Max; on Blackwell (sm_120) there is only a replay of older timings.
 
 A short rule list per op is compiled into the library. On a GPU the caller's own calls settle the close
 cases while the program runs, so a new device needs no tuning run. Up to 2.0 per-device tuned tables did
 this job. They held only on the device that produced them and were removed on 2026-12-28 with their tuner.
 
 `BATCHLAS_SELECT` picks the mode: `rules` or `race`. Unset, a GPU queue takes `race` and a CPU queue
-`rules`. A pinned route and `can_run` behave the same in both.
+`rules`, except for gemv, which races there too. A pinned route and `can_run` behave the same in both.
 
 ## Rules and race: the rules {#rules-and-race-the-rules}
 
@@ -15,7 +15,8 @@ this job. They held only on the device that produced them and were removed on 20
 list of kernels; the first rule that matches leads, and later matches fill in behind it. The first
 kernel that `can_run` accepts is the choice in `rules` mode. The
 rules were fitted on GPUs. On a CPU queue only gemv and spmm have rules, and every other op takes its last-resort
-order. The gemv ones were fitted to float and cfloat timings on an M5 Max and a Xeon, and hold for both.
+order. The gemv ones were fitted to float and cfloat timings on an M5 Max and a Xeon, and pick the first kernel to run: the two machines want
+opposite kernels for some shapes, so gemv also races on a CPU queue.
 
 The gemm, trsm and syev lists were fitted to the timed rows of the old sm_120 and apple_m5_max tables,
 each device with equal weight. The other ops add the sm_89 rows where those are timed. her2k and

@@ -367,7 +367,7 @@ inline bool pinned(std::string_view op) {
 
 /// Does this call race? Not under a test's own order.
 inline bool races(std::string_view op, bool gpu) {
-    return race::mode(gpu) == race::Mode::race && !order_replaced(op);
+    return race::mode(op, gpu) == race::Mode::race && !order_replaced(op);
 }
 
 /// The default `fits` of run(): the op takes no caller workspace.
@@ -521,7 +521,7 @@ namespace detail {
 template <typename Scalar, typename Choice, std::size_t N, typename CanRun, typename Fits>
 race::Ticket enter_race(const OpSpec& op, const Queue& q, const Device& d, const Key& key,
                         const std::array<Choice, N>& candidates, CanRun& can_run, Fits& fits) {
-    const race::RuleSet* rules = race::Quiet::on() ? nullptr : race::rules_of(op.name());
+    const race::RuleSet* rules = race::Quiet::on() ? nullptr : race::race_rules(op.name(), d.is_gpu);
     if (!rules) return {};
     auto ok = [&](const Choice& c) { return can_run(c, d) && fits(c); };
     race::Ticket t = race::enter(*rules, race_device(q, d), dtype_name<Scalar>(), key,
@@ -583,7 +583,7 @@ std::size_t workspace_of(const OpSpec& op, const Queue& q, const Key& key, const
     const bool racing = detail::races(op.name(), d.is_gpu);
     const race::Quiet quiet(racing && detail::pinned(op.name()));  // as in run(): the ops inside take their rules
     if (racing && !race::Quiet::on())
-        if (const race::RuleSet* rules = race::rules_of(op.name())) {
+        if (const race::RuleSet* rules = race::race_rules(op.name(), d.is_gpu)) {
             auto ok = [&](const Choice& c) { return can_run(c, d); };
             const auto budget = static_cast<std::size_t>(std::max<std::int64_t>(0, d.scratch_budget));
             // Settled: only the winner runs, and sizes only shrink over time, so an older one still fits.

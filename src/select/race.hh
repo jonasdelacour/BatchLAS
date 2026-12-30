@@ -34,9 +34,9 @@ namespace batchlas::select::race {
 
 enum class Mode { rules, race };
 
-/// `BATCHLAS_SELECT`; unset: race on a GPU queue, rules on a CPU queue. @throws batchlas::invalid_argument
-/// for any other word
-BATCHLAS_API Mode mode(bool gpu);
+/// `BATCHLAS_SELECT`; unset: race on a GPU queue, and on a CPU queue race for gemv and rules for the rest.
+/// @throws batchlas::invalid_argument for any other word
+BATCHLAS_API Mode mode(std::string_view op, bool gpu);
 
 struct Rule {
     std::string_view when;   ///< conditions that must all hold, e.g. "n<=16 jobz=V bytes>4 real"; "m*n<=64" takes a product
@@ -50,8 +50,10 @@ struct RuleSet {
     std::span<const Rule> rules;  ///< first match first
 };
 
-/// nullptr for an op without rules: iluk, and on a CPU queue every op but gemv and spmm. Races use the GPU rules.
+/// nullptr for an op without rules: iluk, and on a CPU queue every op but gemv and spmm.
 BATCHLAS_API const RuleSet* rules_of(std::string_view op, bool gpu = true);
+/// The set a race uses: rules_of(), or the GPU's where a CPU queue has none.
+BATCHLAS_API const RuleSet* race_rules(std::string_view op, bool gpu);
 
 /// Does @p when hold? @throws batchlas::internal_error if it does not parse or names no field.
 BATCHLAS_API bool holds(std::string_view when, std::string_view dtype, const Key& key);

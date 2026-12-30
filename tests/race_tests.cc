@@ -450,24 +450,28 @@ TEST_F(RaceTest, AThrowingArmReleasesTheClock) {
     std::thread([&] { EXPECT_TRUE(race::enter(set, "gpu", "float", syev_key(100, 64), any).timed()); }).join();
 }
 
-TEST(RaceMode, UnsetRacesOnGpusOnly) {
+TEST(RaceMode, UnsetRacesOnGpusAndGemvOnCpus) {
     ScopedEnvVar unset("BATCHLAS_SELECT", nullptr);
-    EXPECT_EQ(race::mode(true), race::Mode::race);
-    EXPECT_EQ(race::mode(false), race::Mode::rules);
+    EXPECT_EQ(race::mode("syev", true), race::Mode::race);
+    EXPECT_EQ(race::mode("syev", false), race::Mode::rules);
+    EXPECT_EQ(race::mode("gemv", false), race::Mode::race) << "a CPU queue races the ops with more than one arm";
+    EXPECT_EQ(race::mode("spmm", false), race::Mode::rules) << "one arm";
+    EXPECT_EQ(race::race_rules("gemv", false), race::rules_of("gemv", false));
+    EXPECT_EQ(race::race_rules("syev", false), race::rules_of("syev"));
     for (const auto& [word, want] : {std::pair{"race", race::Mode::race}, std::pair{"rules", race::Mode::rules}}) {
         ScopedEnvVar asked("BATCHLAS_SELECT", word);
-        for (bool gpu : {true, false}) EXPECT_EQ(race::mode(gpu), want) << word;
+        for (bool gpu : {true, false}) EXPECT_EQ(race::mode("syev", gpu), want) << word;
     }
     ScopedEnvVar gone("BATCHLAS_SELECT", "tables");
-    EXPECT_THROW(race::mode(true), batchlas::invalid_argument);
+    EXPECT_THROW(race::mode("syev", true), batchlas::invalid_argument);
 }
 
 TEST(RaceMode, ATunedDirIsIgnoredWithOneWarning) {
     ScopedEnvVar unset("BATCHLAS_SELECT", nullptr), dir("BATCHLAS_TUNED_DIR", "/nonexistent");
     sel::testing::reset_warnings();
     ::testing::internal::CaptureStderr();
-    EXPECT_EQ(race::mode(true), race::Mode::race);
-    EXPECT_EQ(race::mode(true), race::Mode::race);
+    EXPECT_EQ(race::mode("syev", true), race::Mode::race);
+    EXPECT_EQ(race::mode("syev", true), race::Mode::race);
     EXPECT_EQ(::testing::internal::GetCapturedStderr(),
               "batchlas: BATCHLAS_TUNED_DIR is ignored: there are no tuned tables any more\n");
 }
@@ -494,7 +498,7 @@ TEST_F(RaceTest, LaterPartsKeepTheWinnerOfTheFirst) {
 
 TEST(RaceMode, AnUnknownWordThrows) {
     ScopedEnvVar bad("BATCHLAS_SELECT", "fast");
-    EXPECT_THROW((void)race::mode(true), batchlas::invalid_argument);
+    EXPECT_THROW((void)race::mode("syev", true), batchlas::invalid_argument);
 }
 
 // select::run and workspace_of on a real queue, with syev's vocabulary and launches that only spin.

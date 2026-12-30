@@ -171,6 +171,7 @@ constexpr std::array potrs{
 
 // On a CPU queue, fitted to an M5 Max and a Xeon: starting `direct` costs up to 0.11 ms, but the vendor call takes
 // one matrix at a time, and a threaded BLAS can stall for 3 ms on each complex matrix of 4096 elements or more.
+// Machines differ, so these only lead: a CPU queue races gemv too.
 constexpr std::array gemv_cpu{
     Rule{"batch<=1", "vendor direct"},
     Rule{"real batch<=256 out*red*batch<=200000", "vendor direct"},
