@@ -204,9 +204,10 @@ TEST(RaceRules, CpuQueuesHaveRulesForGemvAndSpmmOnly) {
     EXPECT_EQ(gemv_first(100, 20, 101, "float"), "direct");
     EXPECT_EQ(gemv_first(2, 2, 256, "cfloat"), "vendor");
     EXPECT_EQ(gemv_first(2, 2, 257, "cfloat"), "direct");
-    EXPECT_EQ(gemv_first(65, 63, 1, "cfloat"), "vendor");  // 4095 elements
-    EXPECT_EQ(gemv_first(64, 64, 1, "cfloat"), "direct");
-    EXPECT_EQ(gemv_first(64, 64, 1, "double"), "vendor");
+    EXPECT_EQ(gemv_first(65, 63, 2, "cfloat"), "vendor");  // 4095 elements per matrix
+    EXPECT_EQ(gemv_first(64, 64, 2, "cfloat"), "direct");
+    EXPECT_EQ(gemv_first(64, 64, 2, "double"), "vendor");
+    EXPECT_EQ(gemv_first(2000, 2000, 1, "cfloat"), "vendor");
 
     const race::RuleSet* set = race::rules_of("spmm", false);
     ASSERT_NE(set, nullptr);
