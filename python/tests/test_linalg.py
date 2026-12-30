@@ -305,6 +305,38 @@ def test_eigh_subset_rejects_upper_and_both_ranges():
         L.eigh(a, subset_by_index=(0, 1), subset_by_value=(0, 1))
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("lower", [True, False])
+def test_eigh_generalized(dtype, lower):
+    rng = np.random.default_rng(25)
+    x = _rand(rng, (BATCH, 6, 6), dtype)
+    a = ((x + _h(x)) / 2).astype(dtype)
+    b = _hpd(rng, 6, dtype)
+    a_stored, b_stored = _strided(_poison(a, lower)), _strided(_poison(b, lower))
+    half = np.linalg.inv(np.linalg.cholesky(b.astype(np.complex128)))
+    want = np.linalg.eigvalsh(half @ a @ _h(half))
+    r = L.eigh(a_stored, b_stored, lower=lower)
+    v = r.eigenvectors
+    assert list(r.info) == [0, 0, 0]
+    _close(r.eigenvalues, want, dtype, scale=10)
+    _close(a @ v, b @ v * r.eigenvalues[:, None, :], dtype, scale=100)
+    _close(_h(v) @ b @ v, np.broadcast_to(np.eye(6), b.shape), dtype, scale=10)
+    _close(L.eigvalsh(a_stored, b_stored, lower=lower), want, dtype, scale=10)
+    _close(L.eigvalsh(a, b[0]), L.eigvalsh(a, np.stack([b[0]] * BATCH)), dtype)
+
+
+def test_eigh_generalized_info_and_refusals():
+    rng = np.random.default_rng(26)
+    a, b = _hpd(rng, 5, np.float64), _hpd(rng, 5, np.float64)
+    b[1] = -b[1]
+    info = L.eigh(a, b).info
+    assert info[1] > 5 and info[0] == info[2] == 0
+    with pytest.raises(ValueError):
+        L.eigh(a, b, subset_by_index=(0, 1))
+    with pytest.raises(ValueError):
+        L.eigh(a, b[:, :4, :4])
+
+
 # --- SVD ------------------------------------------------------------------------------
 
 
@@ -418,6 +450,34 @@ def test_batch_shape_follows_the_input():
     one = L.inv(a[:1, 0])
     assert one.inverse.shape == (1, 4, 4) and one.info.shape == (1,)
     assert L.norm(a).shape == (2, 3) and np.ndim(L.norm(a[0, 0])) == 0
+
+
+@pytest.mark.parametrize("dtype", ALL)
+def test_one_operand_is_shared_by_the_batch(dtype):
+    rng = np.random.default_rng(27)
+    a, spd = _rand(rng, (2, 3, 4, 4), dtype), _hpd(rng, 4, dtype)
+    one, rhs, vec = _rand(rng, (4, 4), dtype), _rand(rng, (4, 2), dtype), _rand(rng, (4,), dtype)
+    many = _rand(rng, (BATCH, 4, 2), dtype)
+    _close(L.matmul(a, _strided(one)), a @ one, dtype, scale=10)
+    _close(L.matmul(one, many), one @ many, dtype, scale=10)
+    _close(L.matvec(a, vec), a @ vec, dtype, scale=10)
+    _close(L.matvec(one, many[..., 0]), many[..., 0] @ one.T, dtype, scale=10)
+    _close(spd[0] @ L.solve(spd[0], many).x, many, dtype, scale=100)
+    _close(spd @ L.solve_spd(spd, vec).x[..., None], np.stack([vec[:, None]] * BATCH), dtype, scale=100)
+    tri = np.tril(spd)
+    _close(tri[0] @ L.solve_triangular(spd[0], many), many, dtype, scale=100)
+    _close(tri @ L.solve_triangular(spd, rhs[:, :1][None].repeat(BATCH, 0)), np.stack([rhs[:, :1]] * BATCH), dtype,
+           scale=100)
+
+
+def test_different_batches_are_still_refused():
+    a = np.eye(4)
+    with pytest.raises(ValueError, match="batch shapes differ"):
+        L.matmul(np.stack([a] * 3), np.stack([a] * 2))
+    with pytest.raises(ValueError, match="batch shapes differ"):
+        L.matmul(np.stack([a] * 3), a[None])
+    with pytest.raises(ValueError, match="at least 2 dimensions"):
+        L.matmul(np.stack([a] * 3), a[0])
 
 
 def test_dtype_promotion():

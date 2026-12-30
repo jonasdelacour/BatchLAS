@@ -13,7 +13,7 @@ every measurement behind a routing decision).
 
 ## Status
 
-- **Release 2.0.0**: what changed since 1.0.0, breaking changes included, is in the
+- **Releases**: what changed in each one, breaking changes included, is in the
   [changelog](../docs/changelog.md), and what 2.x keeps stable in
   [versioning and compatibility](../docs/cpp-api.md#versioning-and-compatibility). Tests with known
   failures per toolchain are tracked in `tests/known-failures*.txt` ([CI](../docs/ci.md)).
@@ -105,6 +105,18 @@ ctx.wait();                                          // nothing is readable befo
 ```
 
 Matrices are column-major in device-accessible (USM) memory.
+
+From Python, with NumPy arrays in and out (install with `-DBATCHLAS_BUILD_PYTHON=ON` in `CMAKE_ARGS`,
+or as a [conda package](../docs/guide/build.md#conda-package-guide_build_conda) you build yourself):
+
+```python
+import numpy as np
+from batchlas import linalg
+
+x = np.random.rand(1000, 32, 32)                     # 1000 matrices, 32 x 32
+w, v, info = linalg.eigh(x + x.transpose(0, 2, 1))   # all their eigenvalues and eigenvectors
+assert (info == 0).all()                             # one status per matrix
+```
 
 The in-kernel API (`batchlas::device`: BLAS and LAPACK called from your own kernels) needs no
 build at all: `-I BatchLAS/include` plus your SYCL flags
