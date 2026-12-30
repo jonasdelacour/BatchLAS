@@ -150,7 +150,6 @@ auto import_array(const py::capsule& capsule, const std::string& device, int cor
     const Axis col = core == 2 ? axes.back() : Axis{1, 0};
 
     Queue& queue = acquire_queue(device, Backend::Auto);
-    if (tensor.device.type != kCpu) cuda_wait(cuda_context(queue));  // the producer's kernels
     return visit_dtype(dtype_of(tensor.dtype), [&](auto tag) {
         using T = typename decltype(tag)::type;
         const T* src = reinterpret_cast<const T*>(static_cast<const char*>(tensor.data) + tensor.byte_offset);

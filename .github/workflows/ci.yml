@@ -708,6 +708,10 @@ jobs:
           cmake --install "$BATCHLAS_GATE_DIR" --prefix "$RUNNER_TEMP/inst"
           .github/ci/run_local_checks.sh "$RUNNER_TEMP/inst"
 
+      - name: TEMPORARY, show the Python test output
+        if: always() && steps.gate.outcome != 'skipped'
+        run: grep -aE 'SKIPPED|FAILED|ERROR| passed|^E  ' "$BATCHLAS_GATE_DIR/Testing/Temporary/LastTest.log" | cut -c1-220 | tail -n 60
+
       - name: Turn Python off again in the shared tree
         if: always() && steps.gate.outcome != 'skipped'
         # A branch from before BATCHLAS_GATE_PYTHON would keep the cached ON and run python/tests
