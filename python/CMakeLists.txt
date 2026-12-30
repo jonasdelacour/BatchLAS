@@ -68,6 +68,7 @@ set(BATCHLAS_PY_PACKAGE_FILES
     batchlas/__init__.py
     batchlas/_api.py
     batchlas/_options.py
+    batchlas/_quiet.py
     batchlas/linalg.py
 )
 

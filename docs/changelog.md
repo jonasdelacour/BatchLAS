@@ -51,6 +51,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   or inverse of every Hermitian matrix in a batch, as C++ `linalg::matrix_function` does.
 - Python: a thirteenth example notebook solves a whole problem, the energy gaps of thousands of molecules of
   different sizes in one call, and checks it against SciPy.
+- Python: on Linux without an NVIDIA card, `import batchlas` no longer prints AdaptiveCpp's two warnings
+  about missing GPU drivers. With a card in the computer they still appear.
 - Python: `linalg.eigh(a, b)` and `linalg.eigvalsh(a, b)` solve the generalized eigenproblem, as in SciPy.
 - Python: `linalg.matmul`, `matvec`, `solve`, `solve_spd` and `solve_triangular` use an operand without batch
   axes for every item of the other one.
