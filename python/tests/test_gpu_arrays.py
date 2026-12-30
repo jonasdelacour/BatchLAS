@@ -239,12 +239,17 @@ def test_library(library, dtype):
     np.testing.assert_allclose(get(single), np.linalg.norm(a[0, 0]), rtol=tol)
 
 
-def test_library_orders_kernels(library):
+@pytest.fixture(scope="module")
+def orthogonal():
+    """A matrix whose powers keep their size, so a stale or lost result is far off; and its 256th power."""
+    q = np.linalg.qr(_rand((1500, 1500), np.float64))[0]
+    return q, np.linalg.matrix_power(q, 256)
+
+
+def test_library_orders_kernels(library, orthogonal):
     """Results are right when the input is still being computed and is used right after the call."""
     put, get, _ = library
-    # Powers of an orthogonal matrix keep their size, so a stale or lost result is far off.
-    q = np.linalg.qr(_rand((1500, 1500), np.float64))[0]
-    want = np.linalg.matrix_power(q, 256)
+    q, want = orthogonal
     a = np.stack([q, q.T, -q, -q.T]).astype(np.float32)
     start = put(a)
 
