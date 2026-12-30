@@ -33,7 +33,7 @@ and set-but-empty stay distinct.
 | Variable | Values (default) | Note |
 | --- | --- | --- |
 | `BATCHLAS_<OP>_ROUTE` | `auto`, `native`, `vendor`, or a choice spelling (`auto`) | [Route pins](#environment-route-pins-are-raw-strings). |
-| `BATCHLAS_SELECT` | `rules`, `race` (GPU queues: `race`; CPU queues: `rules`) | How every op without a pin picks its kernel (@ref design_rules_and_race); another word throws. `BATCHLAS_TUNED_DIR`, read until 2.0, is ignored with a warning. |
+| `BATCHLAS_SELECT` | `rules`, `race` (GPU queues: `race`; CPU queues: `rules`, gemv `race`) | How every op without a pin picks its kernel (@ref design_rules_and_race); another word throws. `BATCHLAS_TUNED_DIR`, read until 2.0, is ignored with a warning. |
 | `BATCHLAS_RACE_CACHE` | file, or `off` (`~/.cache/batchlas/race-<version>.tsv`) | [The cache file](rules-and-race.md#rules-and-race-the-cache-file). |
 | `BATCHLAS_GEMV_SEGT` | `off`, `auto`, `2`, `4`, `8` (unset) | Re-read. |
 | `BATCHLAS_GESVD_BIDIAG` | `bdsdc`, `normal`, `bdsqr` (`bdsdc`) | Changes numerics; [overrides](#environment-knobs-that-override-an-explicit-argument). |

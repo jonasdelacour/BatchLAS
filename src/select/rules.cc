@@ -169,6 +169,17 @@ constexpr std::array potrs{
     Rule{"", "fused trsm"},
 };
 
+// On a CPU queue, fitted to an M5 Max and a Xeon: starting `direct` costs up to 0.11 ms, but the vendor call takes
+// one matrix at a time, and a threaded BLAS can stall for 3 ms on each complex matrix of 4096 elements or more.
+// Machines differ, so these only lead: a CPU queue races gemv too.
+constexpr std::array gemv_cpu{
+    Rule{"batch<=1", "vendor", true},  // the BLAS has threads of its own here
+    Rule{"batch<=32 out*red*batch<=20000", "vendor", true},  // mostly tens of us at most: little to win
+    Rule{"real batch<=256 out*red*batch<=200000", "vendor direct"},
+    Rule{"complex batch<=256 out*red*batch<=200000 out*red<=4095", "vendor direct"},
+    Rule{"", "direct vendor"},
+};
+
 // Not raced: each kernel moves the CSR arrays between host and GPU, so a run changes the other's next time.
 constexpr std::array spmm{
     Rule{"m<=1 batch>4", "direct vendor"},
@@ -292,9 +303,9 @@ constexpr std::array sets{
 }  // namespace
 
 const RuleSet* rules_of(std::string_view op, bool gpu) {
-    static constexpr RuleSet cpu{"spmm", "m:1 nrhs:1 batch:1", 1, spmm_cpu};
-    if (!gpu) return op == cpu.op ? &cpu : nullptr;
-    for (const RuleSet& s : sets)
+    static constexpr std::array cpu{RuleSet{"gemv", "out:1 red:1 batch:1", 4, gemv_cpu, true},
+                                    RuleSet{"spmm", "m:1 nrhs:1 batch:1", 1, spmm_cpu}};
+    for (const RuleSet& s : gpu ? std::span<const RuleSet>(sets) : cpu)
         if (s.op == op) return &s;
     return nullptr;
 }

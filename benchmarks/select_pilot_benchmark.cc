@@ -428,7 +428,7 @@ struct Score {
 };
 
 #if defined(BATCHLAS_PILOT_CPU)
-constexpr bool kRaces = false;  // a CPU queue takes its rules
+constexpr bool kRaces = false;  // a CPU queue takes its rules, except for gemv
 const std::vector<std::string> kModes{"rules"};
 #else
 constexpr bool kRaces = true;

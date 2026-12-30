@@ -99,7 +99,7 @@ endfunction()
 foreach(test ${BENCHMARK_TARGETS})
     batchlas_add_benchmark_target(${test})
 endforeach()
-# The same program on a CPU queue, whose default choice is the rules: nothing races.
+# The same program on a CPU queue, timing the rules: only gemv races there.
 batchlas_add_benchmark_target(select_pilot_cpu_benchmark select_pilot_benchmark.cc)
 target_compile_definitions(select_pilot_cpu_benchmark PRIVATE BATCHLAS_PILOT_CPU=1)
 

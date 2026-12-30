@@ -34,13 +34,14 @@ namespace batchlas::select::race {
 
 enum class Mode { rules, race };
 
-/// `BATCHLAS_SELECT`; unset: race on a GPU queue, rules on a CPU queue. @throws batchlas::invalid_argument
-/// for any other word
-BATCHLAS_API Mode mode(bool gpu);
+/// `BATCHLAS_SELECT`; unset: race on a GPU queue, and on a CPU queue race for gemv and rules for the rest.
+/// @throws batchlas::invalid_argument for any other word
+BATCHLAS_API Mode mode(std::string_view op, bool gpu);
 
 struct Rule {
-    std::string_view when;   ///< conditions that must all hold, e.g. "n<=16 jobz=V bytes>4 real"
+    std::string_view when;   ///< conditions that must all hold, e.g. "n<=16 jobz=V bytes>4 real"; "m*n<=64" takes a product
     std::string_view order;  ///< spellings, best first
+    bool alone = false;      ///< nothing else is raced: no later rule, no neighbour
 };
 
 struct RuleSet {
@@ -48,10 +49,13 @@ struct RuleSet {
     std::string_view weights;     ///< the log keys as "<field>:<weight>"
     std::size_t arms;             ///< kernels per race; 1: the op takes its rules
     std::span<const Rule> rules;  ///< first match first
+    bool cpu = false;             ///< raced on a CPU queue: see kSettlingRuns
 };
 
-/// nullptr for an op without rules: iluk, and on a CPU queue every op but spmm. Races use the GPU rules.
+/// nullptr for an op without rules: iluk, and on a CPU queue every op but gemv and spmm.
 BATCHLAS_API const RuleSet* rules_of(std::string_view op, bool gpu = true);
+/// The set a race uses: rules_of(), or the GPU's where a CPU queue has none.
+BATCHLAS_API const RuleSet* race_rules(std::string_view op, bool gpu);
 
 /// Does @p when hold? @throws batchlas::internal_error if it does not parse or names no field.
 BATCHLAS_API bool holds(std::string_view when, std::string_view dtype, const Key& key);
@@ -66,6 +70,8 @@ BATCHLAS_API std::shared_ptr<const std::vector<std::string>> shipped_order(const
 inline constexpr int kTimedRuns = 2;        ///< per arm, after one untimed run
 inline constexpr int kShortRuns = 5;        ///< the same where the leader takes under kShort seconds
 inline constexpr double kShort = 2e-4;
+inline constexpr int kSettlingRuns = 8;  ///< on a CPU, for calls this long: earlier times only drop clear losers
+inline constexpr double kSettlingFrom = 1e-4, kSettlingTo = 1e-3;
 inline constexpr double kGrossLoser = 1.5;  ///< an arm this far behind the leader after two timed runs leaves
 inline constexpr double kHopeless = 8.0;    ///< the same after one: an idle GPU alone costs a run 4x
 inline constexpr double kTie = 1.03;        ///< ties keep the arms' order

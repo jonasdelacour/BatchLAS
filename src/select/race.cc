@@ -39,6 +39,7 @@ struct Entry {
     std::string winner;  // empty until settled
     double spent_s = 0.0;  // on this key's calls so far, first launches included
     double calls = 0.0;
+    bool cpu = false;
 };
 using EntryPtr = std::shared_ptr<Entry>;
 
@@ -82,10 +83,20 @@ const std::string* field(const Key& key, std::string_view name) {
 
 double number(const std::string& s) { return std::strtod(s.c_str(), nullptr); }
 
+// The value of a field, or of a product of fields such as "out*red"; empty if one is missing.
+std::string value_of(const Key& key, std::string_view name) {
+    const auto star = name.find('*');
+    const std::string* first = field(key, name.substr(0, star));
+    if (!first || star == std::string_view::npos) return first ? *first : "";
+    const std::string rest = value_of(key, name.substr(star + 1));
+    return rest.empty() ? "" : std::to_string(number(*first) * number(rest));
+}
+
 int scalar_bytes(std::string_view dtype) { return dtype == "float" ? 4 : dtype == "cdouble" ? 16 : 8; }
 
 EntryPtr make_entry(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key) {
     auto e = std::make_shared<Entry>();
+    e->cpu = set.cpu;
     std::map<std::string, double, std::less<>> weight;
     for (const std::string& w : words(set.weights)) {
         const auto colon = w.find(':');
@@ -150,8 +161,13 @@ void save(const Entry& e) {
     if (!out) ::batchlas::detail::warn_once("race_cache", "cannot write the race cache " + path.string());
 }
 
+bool settling(const Entry& e, double best) { return e.cpu && best >= kSettlingFrom && best <= kSettlingTo; }
+
 // An arm has had enough timed runs once `runs` exceeds this.
-int wanted_runs(double best) { return best > 0.0 && best < kShort ? kShortRuns : kTimedRuns; }
+int wanted_runs(const Entry& e, double best) {
+    if (settling(e, best)) return kSettlingRuns + kTimedRuns - 1;
+    return best > 0.0 && best < kShort ? kShortRuns : kTimedRuns;
+}
 
 void settle(State& s, const EntryPtr& e) {
     double best = 0.0;
@@ -189,9 +205,10 @@ EntryPtr open(State& s, const RuleSet& set, std::string_view device, std::string
         if (!have && e->arms.size() < set.arms && runnable(c)) e->arms.push_back({c});
     };
     // Two neighbours at most: the rest of the arms stay with the rules, so a race can correct a bad streak.
+    const std::vector<std::string> order = ranked(set, dtype, key);
     for (const auto& [d, c] : near)
-        if (e->arms.size() < 2) add(c);
-    for (const std::string& c : ranked(set, dtype, key)) add(c);
+        if (e->arms.size() < 2 && order.size() > 1) add(c);
+    for (const std::string& c : order) add(c);
     if (e->arms.empty()) return nullptr;
     s.entries.emplace(e->key, e);
     if (e->arms.size() == 1) settle(s, e);  // nothing to time, nothing to save
@@ -210,11 +227,19 @@ EntryPtr find_or_open(State& s, const RuleSet& set, std::string_view device, std
 
 }  // namespace
 
-Mode mode(bool gpu) {
+const RuleSet* race_rules(std::string_view op, bool gpu) {
+    const RuleSet* own = rules_of(op, gpu);
+    return own ? own : rules_of(op);
+}
+
+Mode mode(std::string_view op, bool gpu) {
     const EnvValue& env = settings().selection.select_mode;
     if (settings().selection.tuned_dir.is_set())
         ::batchlas::detail::warn_once("tuned_dir", "BATCHLAS_TUNED_DIR is ignored: there are no tuned tables any more");
-    if (!env.is_set() || env.value().empty()) return gpu ? Mode::race : Mode::rules;
+    if (!env.is_set() || env.value().empty()) {
+        const RuleSet* own = gpu ? nullptr : rules_of(op, false);
+        return gpu || (own && own->arms > 1) ? Mode::race : Mode::rules;
+    }
     if (env.value() == "rules") return Mode::rules;
     if (env.value() == "race") return Mode::race;
     throw ::batchlas::invalid_argument("select: BATCHLAS_SELECT=\"" + env.value() + "\" is not rules or race");
@@ -230,10 +255,10 @@ bool holds(std::string_view when, std::string_view dtype, const Key& key) {
         const std::string name = c.substr(0, at), rest = at == std::string::npos ? "" : c.substr(at);
         const bool two = rest.starts_with("<=") || rest.starts_with("!=");
         const std::size_t len = two ? 2 : 1;
-        const std::string* found = field(key, name);
-        if ((!found && name != "bytes") || rest.size() <= len || (!two && (rest[0] == '<' || rest[0] == '!')))
+        const std::string found = value_of(key, name);
+        if ((found.empty() && name != "bytes") || rest.size() <= len || (!two && (rest[0] == '<' || rest[0] == '!')))
             throw ::batchlas::internal_error("select: bad rule condition \"" + c + "\"");
-        const std::string value = found ? *found : std::to_string(scalar_bytes(dtype)), want = rest.substr(len);
+        const std::string value = !found.empty() ? found : std::to_string(scalar_bytes(dtype)), want = rest.substr(len);
         const bool ok = rest[0] == '<'   ? number(value) <= number(want)
                         : rest[0] == '>' ? number(value) > number(want)
                         : rest[0] == '=' ? value == want
@@ -245,10 +270,12 @@ bool holds(std::string_view when, std::string_view dtype, const Key& key) {
 
 std::vector<std::string> ranked(const RuleSet& set, std::string_view dtype, const Key& key) {
     std::vector<std::string> out;
-    for (const Rule& r : set.rules)
-        if (holds(r.when, dtype, key))
-            for (std::string& w : words(r.order))
-                if (std::find(out.begin(), out.end(), w) == out.end()) out.push_back(std::move(w));
+    for (const Rule& r : set.rules) {
+        if (!holds(r.when, dtype, key)) continue;
+        for (std::string& w : words(r.order))
+            if (std::find(out.begin(), out.end(), w) == out.end()) out.push_back(std::move(w));
+        if (r.alone) break;
+    }
     return out;
 }
 
@@ -308,9 +335,9 @@ Ticket enter(const RuleSet& set, std::string_view device, std::string_view dtype
     // First runs are paid for by all keys together: one syev holds dozens of keys, each with kernels to compile.
     const double best = lead->runs > 1 ? lead->best_s : 0.0;
     if (e->spent_s > 2.0 * e->calls * best + kFreeLoss ||
-        (pick->runs == 0 && s.first_loss > s.useful + kFreeLoss)) {
+        (!e->cpu && pick->runs == 0 && s.first_loss > s.useful + kFreeLoss)) {
         pick = lead;
-        timed = timed && lead->runs <= wanted_runs(best);
+        timed = timed && lead->runs <= wanted_runs(*e, best);
     }
     if (!timed) {
         pick = lead;
@@ -390,28 +417,29 @@ void Ticket::stop() {
     const bool spoiled = t_spoiled[depth_ - 1] != 0;
     const auto e = std::static_pointer_cast<Entry>(entry_);
     if (!e->winner.empty()) return;
-    ++e->calls;
-    e->spent_s += seconds;
     Arm& a = e->arms[arm_];
+    if (!e->cpu || a.runs > 0) ++e->calls, e->spent_s += seconds;
     double lead_s = 0.0;
     for (const Arm& o : e->arms)
         if (o.runs > 1 && (lead_s == 0.0 || o.best_s < lead_s)) lead_s = o.best_s;
     const bool outermost = s.depth == 1;
-    if ((a.runs == 0 && (!spoiled || outermost)) || (outermost && s.nested_loss > 0.0)) {
+    if (!e->cpu && ((a.runs == 0 && (!spoiled || outermost)) || (outermost && s.nested_loss > 0.0))) {
         const double loss = std::max(0.0, seconds - lead_s - (outermost ? s.nested_loss : 0.0));
         s.first_loss += loss;
         s.nested_loss += loss;
     }
     if (outermost) s.useful += lead_s;
     if (a.runs > 0 && spoiled) return;
-    if (a.runs++ > 0) a.best_s = a.runs == 2 ? seconds : std::min(a.best_s, seconds);
+    const int settled_run = settling(*e, lead_s) ? kSettlingRuns + 1 : 2;  // the first time that decides
+    if (a.runs++ > 0) a.best_s = a.runs == 2 || a.runs == settled_run ? seconds : std::min(a.best_s, seconds);
     double best = 0.0;
     for (const Arm& o : e->arms)
         if (o.runs > 1 && (best == 0.0 || o.best_s < best)) best = o.best_s;
-    const int runs = wanted_runs(best);
+    const int runs = wanted_runs(*e, best);
     bool done = true;
     for (Arm& o : e->arms) {
-        if (o.runs > 1 && o.best_s > (o.runs > 2 ? kGrossLoser : kHopeless) * best) o.dropped = true;
+        const bool once = o.runs == 2 || o.runs == settled_run;  // one time alone may be an outlier
+        if (o.runs > 1 && o.best_s > (once ? kHopeless : kGrossLoser) * best) o.dropped = true;
         done = done && (o.dropped || o.runs > runs);
     }
     if (!done) return;
