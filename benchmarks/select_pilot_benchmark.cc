@@ -61,7 +61,7 @@ using namespace batchlas;
 
 namespace {
 
-#if defined(BATCHLAS_PILOT_CPU)  // select_pilot_cpu_benchmark.cc
+#if defined(BATCHLAS_PILOT_CPU)  // select_pilot_cpu_benchmark (CMakeLists.txt)
 constexpr Backend kBackend = Backend::NETLIB;
 #elif BATCHLAS_HAS_CUDA_BACKEND
 constexpr Backend kBackend = Backend::CUDA;

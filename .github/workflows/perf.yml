@@ -28,7 +28,7 @@ on:
       - .github/workflows/perf.yml
       - .github/ci/perf_check.sh
       - scripts/perf_watch.py
-      - benchmarks/select_pilot_cpu_benchmark.cc
+      - benchmarks/select_pilot_benchmark.cc
 
 permissions:
   contents: read

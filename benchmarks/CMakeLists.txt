@@ -70,7 +70,6 @@ set(BENCHMARK_TARGETS
     sytrs_benchmark
     band_benchmark
     select_pilot_benchmark
-    select_pilot_cpu_benchmark
     gtsv_benchmark
 )
 
@@ -85,7 +84,11 @@ function(batchlas_register_benchmark target_name)
 endfunction()
 
 function(batchlas_add_benchmark_target target_name)
-    add_executable(${target_name} ${target_name}.cc)
+    set(_source ${target_name}.cc)
+    if(ARGC GREATER 1)
+        set(_source ${ARGV1})
+    endif()
+    add_executable(${target_name} ${_source})
     batchlas_configure_binary_target(${target_name})
     # batchlas::verify carries LAPACKE for the accuracy benchmarks' references (libbatchlas_backends
     # links Netlib PRIVATE, so a direct caller must ask for it) and the include path.
@@ -96,6 +99,9 @@ endfunction()
 foreach(test ${BENCHMARK_TARGETS})
     batchlas_add_benchmark_target(${test})
 endforeach()
+# The same program on a CPU queue, whose default choice is the rules: nothing races.
+batchlas_add_benchmark_target(select_pilot_cpu_benchmark select_pilot_benchmark.cc)
+target_compile_definitions(select_pilot_cpu_benchmark PRIVATE BATCHLAS_PILOT_CPU=1)
 
 # Collected via a global property rather than ${BENCHMARK_TARGETS}: every
 # batchlas_register_benchmark() target is reachable, whatever list created it.
