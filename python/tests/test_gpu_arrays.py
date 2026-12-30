@@ -242,16 +242,25 @@ def test_library(library, dtype):
 def test_library_orders_kernels(library):
     """Results are right when the input is still being computed and is used right after the call."""
     put, get, _ = library
-    a = _rand((4, 1500, 1500), np.float32) / 40
-    x = put(a)
-    want = a
+    # Powers of an orthogonal matrix keep their size, so a stale or lost result is far off.
+    q = np.linalg.qr(_rand((1500, 1500), np.float64))[0]
+    want = np.linalg.matrix_power(q, 256)
+    a = np.stack([q, q.T, -q, -q.T]).astype(np.float32)
+    start = put(a)
+
+    def busy():  # keeps the library's stream at work for longer than our call needs to start
+        x = start
+        for _ in range(100):
+            x = x @ start
+        return x
+
+    kept, x = [busy()], start
     for _ in range(6):  # queued on the library's stream, not awaited
-        x = x @ x * 0.5
-        want = want @ want * 0.5
+        x = x @ x
     y = L.matmul(x, x)
+    kept.append(busy())
     z = y @ y  # queued, and then y's memory is given back
     del y
     for seed in range(3):
-        L.matmul(put(_rand((4, 1500, 1500), np.float32, seed)), x)
-    square = want @ want
-    np.testing.assert_allclose(get(z), square @ square, rtol=0, atol=1e-2 * max(1e-3, float(np.abs(square @ square).max())))
+        L.matmul(put(_rand(a.shape, np.float32, seed)), start)
+    np.testing.assert_allclose(get(z), np.stack([want, want.T, want, want.T]), rtol=0, atol=1e-3)
