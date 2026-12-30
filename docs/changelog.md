@@ -55,6 +55,10 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Python: `batchlas.linalg` takes PyTorch, JAX and CuPy arrays that are on an NVIDIA GPU and returns
   arrays of the same library on that GPU, without a trip through main memory. PyTorch and CuPy arrays
   on a GPU were refused before; a JAX one was copied to the CPU and came back as a NumPy array.
+- Python: `device="gpus"` in `batchlas.linalg` cuts a batch of NumPy arrays into equal parts and runs one on
+  every GPU of the same model.
+- Python: `batchlas.linalg` calls from several threads run at the same time. A call from a second thread
+  used to fail with `ApiMisuseError` once another thread had used the same device.
 - `linalg::copy_strided_into` copies a batch of matrices of any memory layout, such as a row-major array.
 
 ### Changed {#changelog-unreleased-changed}

@@ -24,6 +24,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -704,13 +706,26 @@ inline Device resolve_device(const std::optional<std::string>& device_name) {
     if (value == "cpu" || value == "gpu" || value == "accelerator") {
         return Device(value);
     }
-    // "gpu:N", from the array a call was given (gpu_arrays.cc); not a documented spelling.
-    if (value.size() == 5 && value.starts_with("gpu:") && std::isdigit(static_cast<unsigned char>(value[4]))) {
-        const std::vector<Device> gpus = Device::get_devices(DeviceType::GPU);
-        const std::size_t index = static_cast<std::size_t>(value[4] - '0');
-        if (index < gpus.size()) return gpus[index];
+    // "gpu:N", from the array a call was given (gpu_arrays.cc) or from equal_gpus(); not a documented spelling.
+    const std::vector<Device> gpus = Device::get_devices(DeviceType::GPU);
+    for (std::size_t index = 0; index < gpus.size(); ++index) {
+        if (value == "gpu:" + std::to_string(index)) return gpus[index];
     }
     throw py::value_error("device must be one of: default, cpu, gpu, accelerator");
+}
+
+// The `device=` spellings of the first GPU and of every GPU like it. The compute capability tells a
+// CUDA device from the same card listed again by another backend.
+inline std::vector<std::string> equal_gpus() {
+    std::vector<std::string> names;
+    const std::vector<Device> gpus = Device::get_devices(DeviceType::GPU);
+    for (std::size_t index = 0; index < gpus.size(); ++index) {
+        if (gpus[index].get_name() == gpus[0].get_name() &&
+            gpus[index].cuda_compute_capability() == gpus[0].cuda_compute_capability()) {
+            names.push_back("gpu:" + std::to_string(index));
+        }
+    }
+    return names;
 }
 
 inline std::string device_cache_key(const std::optional<std::string>& device_name) {
@@ -721,7 +736,7 @@ inline std::string device_cache_key(const std::optional<std::string>& device_nam
     return value.empty() ? "default" : value;
 }
 
-// One Queue per (device, backend), created on first use and reused thereafter.
+// One Queue per (device, backend, thread), created on first use and reused thereafter.
 //
 // This is a cache rather than a fresh Queue per call for three reasons:
 //
@@ -740,10 +755,9 @@ inline std::string device_cache_key(const std::optional<std::string>& device_nam
 // for no benefit -- the process is ending regardless. The map is heap-allocated
 // and leaked so neither it nor the Queues it owns are destroyed.
 //
-// Thread safety: these bindings never release the GIL, so calls into BatchLAS
-// are serialised and the shared arena only ever has one user at a time. Adding
-// a py::gil_scoped_release around any call below would break that assumption and
-// require per-thread queues.
+// Thread safety: a Queue belongs to the thread that made it, so each thread has its own, and the
+// batchlas.linalg calls release the GIL while they compute. The cache itself is only touched with
+// the GIL held. A new thread often gets a finished one's id, and with it that thread's queues.
 inline Queue& acquire_queue(const std::optional<std::string>& device_name, Backend backend) {
     const Device device = resolve_device(device_name);  // validates the name
 
@@ -753,10 +767,10 @@ inline Queue& acquire_queue(const std::optional<std::string>& device_name, Backe
         throw_not_implemented("requested backend is not available in this build");
     }
 
-    using Key = std::pair<std::string, Backend>;
+    using Key = std::tuple<std::string, Backend, std::thread::id>;
     static auto& cache = *new std::map<Key, std::unique_ptr<Queue>>();
 
-    const Key key{device_cache_key(device_name), backend};
+    const Key key{device_cache_key(device_name), backend, std::this_thread::get_id()};
     auto it = cache.find(key);
     if (it == cache.end()) {
         // Backend::Auto is passed through rather than resolved here: the Queue
