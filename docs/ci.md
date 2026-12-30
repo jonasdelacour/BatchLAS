@@ -163,6 +163,28 @@ lock a campaign can share the box with a CI gate: the gate avoids busy GPUs, not
 `scripts/gate.sh` does, so never run it inside. `cat /tmp/batchlas-build.lock.info` names the last
 holder that recorded itself.
 
+## The performance check {#the-performance-check}
+
+`.github/workflows/perf.yml` runs `.github/ci/perf_check.sh` on the workstation every Saturday (06:43
+UTC), or by hand from the Actions tab on any branch, with a choice of ops. It holds the build lock,
+times every kernel of every op on random shapes with `select_pilot_benchmark`, first on the RTX 4090 and
+then on the CPU (`select_pilot_cpu_benchmark`, operands up to 64 MiB instead of 512), and puts a report on the run
+page (`scripts/perf_watch.py`).
+The same script times Metal and the CPU on a Mac (`acpp-metal`, macOS has no runner). The project's Mac Studio runs it from
+launchd on Saturdays and keeps its reports in `~/.cache/batchlas-ci/perf`. No machine covers Blackwell, AMD
+or Intel GPUs. The report lists:
+
+- shapes over 1.15x the time of the previous weekly run, and the average per op;
+- shapes where the default choice trails the fastest kernel, and what racing cost;
+- headroom: shapes that run at a lower Gflop/s than a smaller problem of the same op, which points at a
+  weak or missing kernel. Cache effects show up here too, so profile before believing a row.
+
+The seeds are fixed, so every run times the same shapes. Weekly runs are kept on the workstation in
+`~/.cache/batchlas-ci/perf`; a run by hand is compared with the newest of them and kept only if
+you tick `keep`. A slow result
+never fails the run, and nothing in it feeds back into which kernel the library picks. One run is not
+proof of a regression: repeat it before acting. A pull request that changes these files gets a short run.
+
 ## The environment trap
 
 The service gets `/etc/environment` only: no `/opt/dpcpp-cuda`, no CUDA, no `LD_LIBRARY_PATH`. Under

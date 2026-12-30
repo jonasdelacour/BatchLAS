@@ -16,7 +16,7 @@
 #   * DPC++ on a hosted runner. See the block at the end of this file.
 #   * A skipped case. GTEST_SKIP exits 0, so the test jobs read the per-case gtest XML through
 #     compare_failures.py and set neither BATCHLAS_TEST_BACKEND nor BATCHLAS_TEST_FLOAT_TYPE.
-#   * Performance. A change that is correct and 10x slower passes.
+#   * Performance. A change that is correct and 10x slower passes; perf.yml times main weekly.
 #
 # The static jobs need no hardware and run on hosted runners in seconds. They
 # stay because they catch a class of defect that a build cannot:
@@ -158,6 +158,8 @@ jobs:
         # junit missing a registered test fails, the same junit under -LE slow
         # passes; --min-tests fails under its floor. Needs only ctest, no build.
         run: python3 .github/ci/compare_failures.py --self-test
+      - name: The performance report still ranks a known set of timings
+        run: python3 scripts/perf_watch.py --self-test
       - name: The test selection still finds every kind of dependency
         # docs/ci.md#which-tests-run, on a small project it generates, builds and changes.
         run: python3 scripts/reachable_tests.py --self-test
