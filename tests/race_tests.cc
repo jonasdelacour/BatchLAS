@@ -193,8 +193,21 @@ TEST(RaceRules, EveryOpHasRulesThatParseAndNameCandidates) {
     EXPECT_EQ(race::rules_of("iluk"), nullptr);
 }
 
-// A CPU queue has rules for spmm only; every other op takes its last resort there.
-TEST(RaceRules, CpuQueuesHaveRulesForSpmmOnly) {
+// A CPU queue has rules for gemv and spmm; every other op takes its last resort there.
+TEST(RaceRules, CpuQueuesHaveRulesForGemvAndSpmmOnly) {
+    const race::RuleSet* gemv = race::rules_of("gemv", false);
+    ASSERT_NE(gemv, nullptr);
+    const auto gemv_first = [&](int out, int red, int batch, const char* dtype) {
+        return race::ranked(*gemv, dtype, {{"trans", "N"}, {"out", out}, {"red", red}, {"batch", batch}})[0];
+    };
+    EXPECT_EQ(gemv_first(100, 20, 100, "float"), "vendor");  // 200000 elements
+    EXPECT_EQ(gemv_first(100, 20, 101, "float"), "direct");
+    EXPECT_EQ(gemv_first(2, 2, 256, "cfloat"), "vendor");
+    EXPECT_EQ(gemv_first(2, 2, 257, "cfloat"), "direct");
+    EXPECT_EQ(gemv_first(65, 63, 1, "cfloat"), "vendor");  // 4095 elements
+    EXPECT_EQ(gemv_first(64, 64, 1, "cfloat"), "direct");
+    EXPECT_EQ(gemv_first(64, 64, 1, "double"), "vendor");
+
     const race::RuleSet* set = race::rules_of("spmm", false);
     ASSERT_NE(set, nullptr);
     const auto first = [&](const char* ta, const char* tb, const char* dtype) {
@@ -217,12 +230,15 @@ TEST(RaceRules, ConditionsAreBoundedOnTheRightSide) {
     EXPECT_TRUE(race::holds("n<=32 batch>127 jobz=V jobz!=N bytes<=4 real", "float", key));
     EXPECT_FALSE(race::holds("n<=31", "float", key));
     EXPECT_FALSE(race::holds("n>32", "float", key));
+    EXPECT_TRUE(race::holds("n*batch<=4096", "float", key));
+    EXPECT_FALSE(race::holds("n*batch<=4095", "float", key));
+    EXPECT_TRUE(race::holds("n*batch*n>131071", "float", key));
     EXPECT_FALSE(race::holds("jobz=N", "float", key));
     EXPECT_FALSE(race::holds("jobz!=V", "float", key));
     EXPECT_FALSE(race::holds("bytes<=8", "cdouble", key));
     EXPECT_FALSE(race::holds("real", "cfloat", key));
     EXPECT_TRUE(race::holds("complex", "cdouble", key));
-    for (const char* bad : {"m<=3", "n<3", "n!3", "n<=", "n"})
+    for (const char* bad : {"m<=3", "n<3", "n!3", "n<=", "n", "n*m<=3"})
         EXPECT_THROW((void)race::holds(bad, "float", key), batchlas::internal_error) << bad;
 }
 

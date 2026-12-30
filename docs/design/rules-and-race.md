@@ -14,8 +14,8 @@ this job. They held only on the device that produced them and were removed on 20
 `src/select/rules.cc` holds the lists. A rule is a set of conditions on the op's key and a ranked
 list of kernels; the first rule that matches leads, and later matches fill in behind it. The first
 kernel that `can_run` accepts is the choice in `rules` mode. The
-rules were fitted on GPUs. On a CPU queue only spmm has rules, and every other op takes its last-resort
-order.
+rules were fitted on GPUs. On a CPU queue only gemv and spmm have rules, and every other op takes its last-resort
+order. The gemv ones were fitted to float and cfloat timings on an M5 Max and a Xeon, and hold for both.
 
 The gemm, trsm and syev lists were fitted to the timed rows of the old sm_120 and apple_m5_max tables,
 each device with equal weight. The other ops add the sm_89 rows where those are timed. her2k and

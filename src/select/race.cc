@@ -82,6 +82,15 @@ const std::string* field(const Key& key, std::string_view name) {
 
 double number(const std::string& s) { return std::strtod(s.c_str(), nullptr); }
 
+// The value of a field, or of a product of fields such as "out*red"; empty if one is missing.
+std::string value_of(const Key& key, std::string_view name) {
+    const auto star = name.find('*');
+    const std::string* first = field(key, name.substr(0, star));
+    if (!first || star == std::string_view::npos) return first ? *first : "";
+    const std::string rest = value_of(key, name.substr(star + 1));
+    return rest.empty() ? "" : std::to_string(number(*first) * number(rest));
+}
+
 int scalar_bytes(std::string_view dtype) { return dtype == "float" ? 4 : dtype == "cdouble" ? 16 : 8; }
 
 EntryPtr make_entry(const RuleSet& set, std::string_view device, std::string_view dtype, const Key& key) {
@@ -230,10 +239,10 @@ bool holds(std::string_view when, std::string_view dtype, const Key& key) {
         const std::string name = c.substr(0, at), rest = at == std::string::npos ? "" : c.substr(at);
         const bool two = rest.starts_with("<=") || rest.starts_with("!=");
         const std::size_t len = two ? 2 : 1;
-        const std::string* found = field(key, name);
-        if ((!found && name != "bytes") || rest.size() <= len || (!two && (rest[0] == '<' || rest[0] == '!')))
+        const std::string found = value_of(key, name);
+        if ((found.empty() && name != "bytes") || rest.size() <= len || (!two && (rest[0] == '<' || rest[0] == '!')))
             throw ::batchlas::internal_error("select: bad rule condition \"" + c + "\"");
-        const std::string value = found ? *found : std::to_string(scalar_bytes(dtype)), want = rest.substr(len);
+        const std::string value = !found.empty() ? found : std::to_string(scalar_bytes(dtype)), want = rest.substr(len);
         const bool ok = rest[0] == '<'   ? number(value) <= number(want)
                         : rest[0] == '>' ? number(value) > number(want)
                         : rest[0] == '=' ? value == want

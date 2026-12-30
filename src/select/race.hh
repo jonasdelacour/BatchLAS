@@ -39,7 +39,7 @@ enum class Mode { rules, race };
 BATCHLAS_API Mode mode(bool gpu);
 
 struct Rule {
-    std::string_view when;   ///< conditions that must all hold, e.g. "n<=16 jobz=V bytes>4 real"
+    std::string_view when;   ///< conditions that must all hold, e.g. "n<=16 jobz=V bytes>4 real"; "m*n<=64" takes a product
     std::string_view order;  ///< spellings, best first
 };
 
@@ -50,7 +50,7 @@ struct RuleSet {
     std::span<const Rule> rules;  ///< first match first
 };
 
-/// nullptr for an op without rules: iluk, and on a CPU queue every op but spmm. Races use the GPU rules.
+/// nullptr for an op without rules: iluk, and on a CPU queue every op but gemv and spmm. Races use the GPU rules.
 BATCHLAS_API const RuleSet* rules_of(std::string_view op, bool gpu = true);
 
 /// Does @p when hold? @throws batchlas::internal_error if it does not parse or names no field.
