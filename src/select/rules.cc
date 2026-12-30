@@ -174,7 +174,7 @@ constexpr std::array potrs{
 // Machines differ, so these only lead: a CPU queue races gemv too.
 constexpr std::array gemv_cpu{
     Rule{"batch<=1", "vendor", true},  // the BLAS has threads of its own here
-    Rule{"batch<=32 out*red*batch<=20000", "vendor", true},  // both take about 10 us: nothing to win
+    Rule{"batch<=32 out*red*batch<=20000", "vendor", true},  // mostly tens of us at most: little to win
     Rule{"real batch<=256 out*red*batch<=200000", "vendor direct"},
     Rule{"complex batch<=256 out*red*batch<=200000 out*red<=4095", "vendor direct"},
     Rule{"", "direct vendor"},
