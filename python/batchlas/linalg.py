@@ -8,6 +8,7 @@ returns NumPy arrays. Conventions:
   (``(m, n)``, ``(batch, m, n)`` or ``(b1, b2, m, n)``). Outputs keep the input's
   leading axes, and per-item scalars (``info``, ``count``, ``norm``, ``cond``) have
   exactly the batch shape, so a 2-D input gives a NumPy scalar.
+  With two operands, one without batch axes is used for every item of the other.
 - **dtypes.** float32, float64, complex64, complex128. Integer and bool input is
   promoted to float64; two operands are promoted to their common dtype.
 - **info is always returned.** The C++ layer always fills a per-item status, so
@@ -160,8 +161,17 @@ class _Batched:
         return reshaped[()] if core_ndim == 0 else reshaped
 
 
+def _share(a: np.ndarray, b: np.ndarray, b_core: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """Repeat an operand without batch axes for every item of the other one."""
+    if a.ndim == 2 and b.ndim > b_core:
+        a = np.broadcast_to(a, b.shape[:-b_core] + a.shape)
+    elif b.ndim == b_core and a.ndim > 2:
+        b = np.broadcast_to(b, a.shape[:-2] + b.shape)
+    return a, b
+
+
 def _pair(a: Any, b: Any) -> tuple[_Batched, _Batched]:
-    a_array, b_array = np.asarray(a), np.asarray(b)
+    a_array, b_array = _share(np.asarray(a), np.asarray(b))
     dtype = _dtype(a_array, b_array)
     left, right = _Batched(a_array, dtype, "a"), _Batched(b_array, dtype, "b")
     if left.batch_shape != right.batch_shape:
@@ -170,9 +180,9 @@ def _pair(a: Any, b: Any) -> tuple[_Batched, _Batched]:
 
 
 def _rhs(a: Any, b: Any) -> tuple[_Batched, _Batched, bool]:
-    """``b`` as a matrix; a vector right-hand side (``b.ndim == a.ndim - 1``) becomes one column."""
+    """``b`` as a matrix; a vector right-hand side (1-D, or ``b.ndim == a.ndim - 1``) becomes one column."""
     a_array, b_array = np.asarray(a), np.asarray(b)
-    vector = b_array.ndim == a_array.ndim - 1
+    vector = b_array.ndim in (1, a_array.ndim - 1)
     if vector:
         b_array = b_array[..., None]
     left, right = _pair(a_array, b_array)
@@ -216,8 +226,8 @@ def matmul(
 
 
 def matvec(a: Any, x: Any, *, trans: str = "n", backend: str = "auto", device: str | None = None) -> np.ndarray:
-    """``op(a) @ x`` per item; ``x`` has the batch shape of ``a`` plus one axis."""
-    a_array, x_array = np.asarray(a), np.asarray(x)
+    """``op(a) @ x`` per item; ``x`` has the batch shape of ``a`` plus one axis, or either has none."""
+    a_array, x_array = _share(np.asarray(a), np.asarray(x), b_core=1)
     dtype = _dtype(a_array, x_array)
     left = _Batched(a_array, dtype)
     if x_array.shape[:-1] != left.batch_shape:
@@ -294,8 +304,19 @@ def _subset_call(left: _Batched, subset: dict[str, Any], vectors: bool, backend:
     return left.out(values, 1), left.out(vecs, 2), left.out(count, 0), left.out(info, 0)
 
 
+def _eigh_generalized(a: Any, b: Any, vectors: bool, lower: bool, subset: dict[str, Any] | None,
+                      backend: str, device: str | None):
+    if subset is not None:
+        raise ValueError("a subset is not available for the generalized problem; leave out b or the subset")
+    left, right = _pair(a, b)
+    values, vecs, info = _ext._linalg_eigh_generalized(left.handle, right.handle, vectors, _uplo(lower),
+                                                       *_queue_args(backend, device))
+    return left.out(values, 1), left.out(vecs, 2), left.out(info, 0)
+
+
 def eigh(
     a: Any,
+    b: Any = None,
     *,
     lower: bool = True,
     subset_by_index: tuple[int, int] | None = None,
@@ -309,9 +330,15 @@ def eigh(
     (half-open ``(vl, vu]``) runs syevx and returns ``EighSubsetResult``: ``k`` value slots per
     item (``iu - il + 1``, or ``n`` for a value range), of which the first ``count`` are
     found; the rest are NaN and their vector columns zero.
+
+    With ``b`` (Hermitian positive definite) it solves ``a x = lambda b x``, as SciPy's ``eigh(a, b)``:
+    the vectors satisfy ``x^H b x = I``, and ``info[i] > n`` marks an item whose ``b`` is not
+    positive definite. It takes no subset.
     """
-    left = _Batched(a)
     subset = _subset(subset_by_index, subset_by_value, lower)
+    if b is not None:
+        return EighResult(*_eigh_generalized(a, b, True, lower, subset, backend, device))
+    left = _Batched(a)
     if subset is not None:
         return EighSubsetResult(*_subset_call(left, subset, True, backend, device))
     values, vectors, info = _ext._linalg_eigh(left.handle, _uplo(lower), *_queue_args(backend, device))
@@ -320,6 +347,7 @@ def eigh(
 
 def eigvalsh(
     a: Any,
+    b: Any = None,
     *,
     lower: bool = True,
     subset_by_index: tuple[int, int] | None = None,
@@ -328,9 +356,12 @@ def eigvalsh(
     device: str | None = None,
 ) -> np.ndarray | EigvalshSubsetResult:
     """Eigenvalues of Hermitian ``a``, ascending. The full form returns an array (C++
-    ``linalg::eigvalsh`` reports no status); a subset returns ``EigvalshSubsetResult``."""
-    left = _Batched(a)
+    ``linalg::eigvalsh`` reports no status); a subset returns ``EigvalshSubsetResult``. ``b`` as
+    eigh(); values are unspecified where ``b`` is not positive definite."""
     subset = _subset(subset_by_index, subset_by_value, lower)
+    if b is not None:
+        return _eigh_generalized(a, b, False, lower, subset, backend, device)[0]
+    left = _Batched(a)
     if subset is not None:
         values, _, count, info = _subset_call(left, subset, False, backend, device)
         return EigvalshSubsetResult(values, count, info)
