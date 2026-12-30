@@ -1,0 +1,73 @@
+# Times every op on the self-hosted CUDA workstation, GPU and CPU, once a week and reports what got slower and
+# where a kernel is weak. It judges nothing: a slow result does not fail the run.
+# docs/ci.md, "The performance check".
+name: Performance
+
+on:
+  schedule:
+    # Saturday 06:43 UTC: after the nightly gate (03:17, about two hours), which holds the same lock.
+    - cron: "43 6 * * 6"
+  workflow_dispatch:
+    inputs:
+      shapes:
+        description: "Random shapes per op, dtype and seed"
+        default: "20"
+      seeds:
+        description: "Seeds, separated by spaces"
+        default: "3 4"
+      ops:
+        description: "Ops, separated by commas, or all"
+        default: "all"
+      keep:
+        description: "Keep this run as the reference for the next one"
+        type: boolean
+        default: false
+  pull_request:
+    # A short run, to show that a change to the check itself still works.
+    paths:
+      - .github/workflows/perf.yml
+      - .github/ci/perf_check.sh
+      - scripts/perf_watch.py
+      - benchmarks/select_pilot_benchmark.cc
+
+permissions:
+  contents: read
+
+jobs:
+  perf:
+    name: Time every op on GPU and CPU (self-hosted, sm_89)
+    runs-on: [self-hosted, linux, x64, cuda]
+    # As for gpu-gate in ci.yml: the protection against forks is the runner's hook, not this line.
+    if: >-
+      vars.GPU_RUNNER == 'true' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    concurrency:
+      group: perf-${{ github.ref }}
+      cancel-in-progress: false
+    timeout-minutes: 720
+    env:
+      # As in ci.yml, gpu-gate.
+      PATH: /opt/dpcpp-cuda/bin:/usr/local/cuda-13.3/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      LD_LIBRARY_PATH: /opt/dpcpp-cuda/lib:/usr/local/cuda-13.3/lib64:/opt/intel/oneapi-tbb-2022.3.0/lib/intel64/gcc4.8:/usr/lib/x86_64-linux-gnu
+      CUDA_PATH: /usr/local/cuda-13.3
+      SHAPES: ${{ inputs.shapes || (github.event_name == 'pull_request' && '1') || '20' }}
+      SEEDS: ${{ inputs.seeds || (github.event_name == 'pull_request' && '3') || '3 4' }}
+      OPS: ${{ inputs.ops || 'all' }}
+      # The next run is compared with the newest kept one, so keep only full runs of main.
+      BATCHLAS_PERF_KEEP: ${{ (github.event_name == 'schedule' || inputs.keep) && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The GPUs are usable
+        run: scripts/agent/gpu_health.sh
+      - name: Build and time
+        run: .github/ci/perf_check.sh "$RUNNER_TEMP/perf" "$SHAPES" "$SEEDS" "$OPS"
+      - name: Show the report on the run page
+        run: cat "$RUNNER_TEMP/perf/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf
+          if-no-files-found: warn
+          retention-days: 90
+          path: ${{ runner.temp }}/perf

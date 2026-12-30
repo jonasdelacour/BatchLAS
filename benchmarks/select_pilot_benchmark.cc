@@ -61,7 +61,9 @@ using namespace batchlas;
 
 namespace {
 
-#if BATCHLAS_HAS_CUDA_BACKEND
+#if defined(BATCHLAS_PILOT_CPU)  // select_pilot_cpu_benchmark (CMakeLists.txt)
+constexpr Backend kBackend = Backend::NETLIB;
+#elif BATCHLAS_HAS_CUDA_BACKEND
 constexpr Backend kBackend = Backend::CUDA;
 #elif BATCHLAS_HAS_ROCM_BACKEND
 constexpr Backend kBackend = Backend::ROCM;
@@ -425,7 +427,13 @@ struct Score {
     }
 };
 
+#if defined(BATCHLAS_PILOT_CPU)
+constexpr bool kRaces = false;  // a CPU queue takes its rules
+const std::vector<std::string> kModes{"rules"};
+#else
+constexpr bool kRaces = true;
 const std::vector<std::string> kModes{"rules", "race"};
+#endif
 
 // Seconds per mode over the best arm's, appended to `scores` and printed.
 void measure(const Problem& p, std::string_view dtype, std::vector<Score>& scores) {
@@ -451,7 +459,7 @@ void measure(const Problem& p, std::string_view dtype, std::vector<Score>& score
     // ops inside this one count too: an op with one kernel settles at once, before its children do.
     double race_s = 0.0;
     int race_calls = 0;
-    {
+    if (kRaces) {
         ScopedEnvVar mode("BATCHLAS_SELECT", "race");
         // Not open_races(): a race inside an arm that lost stays open, and no later call runs it.
         std::size_t before = 0;
@@ -497,7 +505,8 @@ void measure(const Problem& p, std::string_view dtype, std::vector<Score>& score
         std::printf(",%.3f", ratio);
     }
     // Lost time in calls of the best kernel: what the race cost over always knowing the answer.
-    std::printf(",%d,%.1f\n", race_calls, race_s / b - race_calls);
+    if (kRaces) std::printf(",%d,%.1f", race_calls, race_s / b - race_calls);
+    std::printf("\n");
     std::fflush(stdout);
 }
 
@@ -544,9 +553,9 @@ int main(int argc, char** argv) {
     if (argc > 5) g_max_bytes = std::stod(argv[5]) * 1024 * 1024;
     ScopedEnvVar cache("BATCHLAS_RACE_CACHE", "off");
     ScopedEnvVar reference("BATCHLAS_SELECT", "rules");  // inside the pinned runs; each mode sets its own
-    Queue q(Device(argc > 4 ? argv[4] : "gpu"), kBackend);
-    std::printf("# device %s seed %u\nop,dtype,shape,best_arm,best_ms,rules,race,race_calls,race_lost_calls\n",
-                q.device().get_name().c_str(), seed);
+    Queue q(Device(argc > 4 ? argv[4] : kRaces ? "gpu" : "cpu"), kBackend);
+    std::printf("# device %s seed %u\nop,dtype,shape,best_arm,best_ms,rules%s\n",
+                q.device().get_name().c_str(), seed, kRaces ? ",race,race_calls,race_lost_calls" : "");
     run<float>(q, ops, shapes, seed);
     run<std::complex<float>>(q, ops, shapes, seed);
     return 0;
