@@ -243,8 +243,9 @@ PYTHONPATH="$PWD/build/python" python3 -c "import batchlas; print(batchlas.avail
 PYTHONPATH="$PWD/build/python" python3 -m pytest python/tests
 ```
 
-The package covers NumPy arrays, SciPy sparse wrappers, the `batchlas.linalg` submodule, the C++
-exception hierarchy and route pins (`set_route`, `route`, `route_pin`). `cmake --install` puts it in
+The package covers NumPy arrays, SciPy sparse wrappers, the `batchlas.linalg` submodule (which also
+takes PyTorch, JAX and CuPy arrays on an NVIDIA GPU), the C++ exception hierarchy and route pins
+(`set_route`, `route`, `route_pin`). `cmake --install` puts it in
 `<prefix>/<BATCHLAS_PYTHON_INSTALL_DIR>/batchlas`. Twelve self-checking notebooks are in
 `python/examples/` (`python3 run_all.py` runs them all).
 

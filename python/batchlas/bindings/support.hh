@@ -168,6 +168,7 @@ struct wrapped_scalar<ILUKPreconditioner<Scalar>> {
 
 struct DenseMatrix {
     DenseMatrixVariant storage;
+    bool from_dlpack = false;  // batchlas.linalg then returns DLPack arrays instead of NumPy ones
 
     DTypeCode dtype() const {
         return std::visit([](const auto& matrix) {
@@ -702,6 +703,12 @@ inline Device resolve_device(const std::optional<std::string>& device_name) {
     }
     if (value == "cpu" || value == "gpu" || value == "accelerator") {
         return Device(value);
+    }
+    // "gpu:N", from the array a call was given (gpu_arrays.cc); not a documented spelling.
+    if (value.size() == 5 && value.starts_with("gpu:") && std::isdigit(static_cast<unsigned char>(value[4]))) {
+        const std::vector<Device> gpus = Device::get_devices(DeviceType::GPU);
+        const std::size_t index = static_cast<std::size_t>(value[4] - '0');
+        if (index < gpus.size()) return gpus[index];
     }
     throw py::value_error("device must be one of: default, cpu, gpu, accelerator");
 }

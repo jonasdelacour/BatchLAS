@@ -50,6 +50,10 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Python: `linalg.eigh(a, b)` and `linalg.eigvalsh(a, b)` solve the generalized eigenproblem, as in SciPy.
 - Python: `linalg.matmul`, `matvec`, `solve`, `solve_spd` and `solve_triangular` use an operand without batch
   axes for every item of the other one.
+- Python: `batchlas.linalg` takes PyTorch, JAX and CuPy arrays that are on an NVIDIA GPU and returns
+  arrays of the same library on that GPU, without a trip through main memory. PyTorch and CuPy arrays
+  on a GPU were refused before; a JAX one was copied to the CPU and came back as a NumPy array.
+- `linalg::copy_strided_into` copies a batch of matrices of any memory layout, such as a row-major array.
 
 ### Changed {#changelog-unreleased-changed}
 
