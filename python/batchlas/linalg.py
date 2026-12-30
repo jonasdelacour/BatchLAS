@@ -58,6 +58,7 @@ __all__ = [
     "EigvalshSubsetResult",
     "InvResult",
     "LUResult",
+    "MatrixFunctionResult",
     "SVDResult",
     "SolveResult",
     "add",
@@ -71,6 +72,7 @@ __all__ = [
     "inv",
     "lu",
     "matmul",
+    "matrix_function",
     "matvec",
     "multiply",
     "norm",
@@ -117,6 +119,11 @@ class SolveResult(NamedTuple):
 
 class InvResult(NamedTuple):
     inverse: np.ndarray
+    info: Any
+
+
+class MatrixFunctionResult(NamedTuple):
+    value: np.ndarray
     info: Any
 
 
@@ -460,6 +467,20 @@ def inv(a: Any, *, backend: str = "auto", device: str | None = None) -> InvResul
     left = _Batched(a)
     inverse, info = _ext._linalg_inv(left.handle, *left.queue_args(backend, device))
     return InvResult(left.out(inverse, 2), left.out(info, 0))
+
+
+def matrix_function(a: Any, function: str, *, lower: bool = True, backend: str = "auto",
+                    device: str | None = None) -> MatrixFunctionResult:
+    """``f(a)`` for Hermitian ``a``: ``"sqrt"``, ``"inv_sqrt"``, ``"exp"`` or ``"inverse"`` as a matrix
+    function, not element by element.
+
+    ``info[b] = i`` with ``1 <= i <= n``: ``i`` eigenvalues lie outside the function's domain (negative
+    for ``"sqrt"``, not positive for ``"inv_sqrt"``, zero for ``"inverse"``) and are left out of the
+    result. ``i > n``: the eigensolver did not converge.
+    """
+    left = _Batched(a)
+    value, info = _ext._linalg_matrix_function(left.handle, function, _uplo(lower), *left.queue_args(backend, device))
+    return MatrixFunctionResult(left.out(value, 2), left.out(info, 0))
 
 
 def svd(

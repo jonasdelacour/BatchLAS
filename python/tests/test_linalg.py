@@ -219,6 +219,34 @@ def test_inv_and_singular_item_info(dtype):
         _close(r.inverse[b] @ a[b], np.eye(5), dtype, scale=100)
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("lower", [True, False])
+@pytest.mark.parametrize("function, scalar", [
+    ("sqrt", np.sqrt), ("inv_sqrt", lambda w: 1 / np.sqrt(w)), ("exp", np.exp), ("inverse", lambda w: 1 / w)])
+def test_matrix_function(dtype, lower, function, scalar):
+    rng = np.random.default_rng(12)
+    a = _hermitian_with_spectrum(rng, np.linspace([0.1, 0.5, 1], [3, 4, 5], 6, axis=1), dtype)
+    w, v = np.linalg.eigh(a)
+    want = (v * scalar(w)[:, None, :]) @ _h(v)
+    # Only the named triangle may be read.
+    other = np.triu_indices(6, 1) if lower else np.tril_indices(6, -1)
+    a[:, other[0], other[1]] = np.nan
+    r = L.matrix_function(_strided(a), function, lower=lower)
+    assert r.value.dtype == dtype and list(r.info) == [0] * BATCH
+    _close(r.value, want, dtype, scale=100)
+
+
+def test_matrix_function_info_and_refusal():
+    a = np.stack([np.diag([4.0, 9.0, 16.0]), np.diag([4.0, -9.0, -16.0])])
+    r = L.matrix_function(a, "sqrt")
+    assert list(r.info) == [0, 2]
+    _close(r.value, np.stack([np.diag([2.0, 3.0, 4.0]), np.diag([2.0, 0.0, 0.0])]), np.float64, scale=10)
+    single = L.matrix_function(a[0], "inverse")
+    assert single.value.shape == (3, 3) and single.info == 0
+    with pytest.raises(ValueError, match="inv_sqrt"):
+        L.matrix_function(a, "log")
+
+
 def _permutation_from_pivots(pivots):
     n = pivots.shape[-1]
     perm = np.arange(n)

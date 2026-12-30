@@ -342,6 +342,22 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
+    module.def("_linalg_matrix_function", [](const DenseMatrix& a, const std::string& function, const std::string& uplo,
+                                             const std::string& backend, const py::object& device) {
+        const SyfnKind kind = function == "sqrt"       ? SyfnKind::Sqrt
+                              : function == "inv_sqrt" ? SyfnKind::InvSqrt
+                              : function == "exp"      ? SyfnKind::Exp
+                              : function == "inverse"
+                                  ? SyfnKind::Inverse
+                                  : throw py::value_error("function must be \"sqrt\", \"inv_sqrt\", \"exp\" or \"inverse\"");
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            auto r = linalg::matrix_function(queue, typed<T>(a).view(), {.kind = kind}, parse_uplo(uplo));
+            queue.wait();
+            return py::make_tuple(out.matrix(std::move(r.value)), out.scalars(std::move(r.info)));
+        });
+    });
+
     module.def("_linalg_svd", [](const DenseMatrix& a, const std::string& jobu, const std::string& jobvh,
                                  const py::object& hermitian_uplo, const std::string& backend,
                                  const py::object& device) {
