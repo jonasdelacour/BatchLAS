@@ -3790,3 +3790,46 @@ TYPED_TEST(LuTest, BlockedChunksAtSaturatingBatchAreBitIdentical) {
     EXPECT_EQ(wrong, 0) << "items differing from item 0; first at " << first;
     EXPECT_VERIFY(T, Check::factorization, n, factor_residual<T>(*this->ctx, p.a0.data(), f0, ip0, n, n, p.ld));
 }
+
+// A caller's workspace may start anywhere: 230 pivot pairs leave 80 spare bytes when rounded to 128, less
+// than the 112 lost by a base 16 bytes past an aligned address, so a size without room for that throws.
+#if BATCHLAS_HAS_HOST_BACKEND
+TEST(NetlibLu, WorkspaceSizesCoverAnUnalignedBase) {
+    if constexpr (!batchlas::select::factorization_vendor_available<Backend::NETLIB>) {
+        GTEST_SKIP() << "no LAPACKE in this build";
+    } else {
+        using T = std::complex<float>;
+        constexpr Backend B = Backend::NETLIB;
+        constexpr std::size_t kOff = 16, kPage = 4096;
+        Queue q(Device("cpu"), B);
+        const int n = 2, nrhs = 3, batch = 230;
+        auto p = make_dominant_permuted<T>(n, batch, 31u);
+        poison(p);
+        auto rhs = make_rhs<T>(n, nrhs, batch, 32u);
+        Lu<T> c;
+        alloc(c, n, batch, 3, 5);
+        auto A = view_of(p), X = view_of(rhs), C = view_of(c);
+        UnifiedVector<std::byte> buf(4 * kPage);
+        const std::size_t to_page = (kPage - reinterpret_cast<std::uintptr_t>(buf.data()) % kPage) % kPage;
+        auto ws = [&](std::size_t bytes) {
+            EXPECT_LE(to_page + kOff + bytes, buf.size());
+            return Span<std::byte>(buf.data() + to_page + kOff, bytes);
+        };
+        ASSERT_NO_THROW(((void)backend::getrf_vendor<B, T>(
+            q, A, p.piv.to_span(), ws(backend::getrf_vendor_buffer_size<B, T>(q, A)), p.info.to_span())));
+        q.wait();
+        ASSERT_NO_THROW(((void)backend::getrs_vendor<B, T>(
+            q, A, X, Transpose::NoTrans, p.piv.to_span(),
+            ws(backend::getrs_vendor_buffer_size<B, T>(q, A, X, Transpose::NoTrans)))));
+        ASSERT_NO_THROW(((void)backend::getri_vendor<B, T>(
+            q, A, C, p.piv.to_span(), ws(backend::getri_vendor_buffer_size<B, T>(q, A)), c.info.to_span())));
+        q.wait();
+        for (int b : {0, batch / 2, batch - 1}) {
+            const T* a0 = p.a0.data() + size_t(b) * p.stride;
+            EXPECT_VERIFY(T, Check::solve, n, solve_residual<T>(q, a0, rhs.buf.data() + size_t(b) * rhs.stride,
+                          rhs.b0.data() + size_t(b) * rhs.stride, n, nrhs, p.ld, rhs.ld, Transpose::NoTrans)) << b;
+            EXPECT_VERIFY(T, Check::solve, n, inverse_residual<T>(q, a0, c.buf.data() + size_t(b) * c.stride, n, p.ld, c.ld)) << b;
+        }
+    }
+}
+#endif
