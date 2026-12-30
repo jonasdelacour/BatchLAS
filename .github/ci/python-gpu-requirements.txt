@@ -1,0 +1,9 @@
+# The Python of the CUDA job (gpu_python_env.sh): what python/tests needs, and the three GPU array
+# libraries. Changing a line rebuilds the environment on the runner, about 7 GB.
+numpy==2.6.0
+scipy==1.18.1
+pytest==9.2.0
+pybind11==3.1.0
+torch==2.16.0
+jax[cuda13]==0.12.2
+cupy-cuda13x==14.3.0

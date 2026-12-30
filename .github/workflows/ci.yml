@@ -5,9 +5,9 @@
 #   * acpp-compile (hosted): AdaptiveCpp compiles every target with CUDA off, and the tests, C++
 #     and Python, run on the runner's CPU, against tests/known-failures-acpp-cpu.txt.
 #   * gpu-gate (self-hosted, 2x RTX 4090, sm_89): scripts/gate.sh with the DPC++ the project ships
-#     on, CUDA 13.3; the tests against tests/known-failures.txt; the installed package. It
-#     runs only when the repository variable GPU_RUNNER is true; the gpu-coverage job names itself
-#     "CUDA NOT TESTED" when it did not.
+#     on, CUDA 13.3; the tests against tests/known-failures.txt, python/tests with PyTorch, JAX and
+#     CuPy arrays among them; the installed package. It runs only when the repository variable
+#     GPU_RUNNER is true; the gpu-coverage job names itself "CUDA NOT TESTED" when it did not.
 #   * acpp-cuda-consumer (hosted): compiles the library (vendor-free) for acpp's multipass
 #     cuda:sm_89 on CUDA 12.8 and builds examples/consumer as C++23 against the install. Runs nothing.
 #
@@ -658,6 +658,13 @@ jobs:
             busy) echo "::warning title=Nightly skipped::The machine was in use for the whole wait, so tonight's full CUDA run did not happen." ;;
           esac
 
+      - name: Python with PyTorch, JAX and CuPy
+        if: steps.quiet.outputs.state != 'unchanged' && steps.quiet.outputs.state != 'busy'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/batchlas-ci"
+          .github/ci/gpu_python_env.sh "$HOME/.cache/batchlas-ci/python"
+
       - name: Gate
         # The same script as the pre-push and release gates: it holds the box's build lock, picks
         # an idle GPU, selects opencl:cpu over native_cpu, requires CUDA at configure, and judges
@@ -679,6 +686,7 @@ jobs:
             echo "BATCHLAS_GATE_VF_DIR=$trees/build-gate-vf"
           } >> "$GITHUB_ENV"
           export BATCHLAS_GATE_DIR="$trees/build-gate" BATCHLAS_GATE_VF_DIR="$trees/build-gate-vf"
+          export BATCHLAS_GATE_PYTHON="$trees/python/bin/python"
           args=()
           [ "$BOTH_TREES" = true ] || args+=(--only full)
           [ "$(.github/ci/full_run.sh)" = all ] || args+=(--reachable)
@@ -699,6 +707,12 @@ jobs:
           set -euo pipefail
           cmake --install "$BATCHLAS_GATE_DIR" --prefix "$RUNNER_TEMP/inst"
           .github/ci/run_local_checks.sh "$RUNNER_TEMP/inst"
+
+      - name: Turn Python off again in the shared tree
+        if: always() && steps.gate.outcome != 'skipped'
+        # A branch from before BATCHLAS_GATE_PYTHON would keep the cached ON and run python/tests
+        # without the settings they need.
+        run: sed -i 's/^\(BATCHLAS_BUILD_PYTHON:BOOL\)=ON/\1=OFF/' "$BATCHLAS_GATE_DIR/CMakeCache.txt"
 
       - name: Show the verdict on the run page
         if: always() && steps.gate.outcome != 'skipped'

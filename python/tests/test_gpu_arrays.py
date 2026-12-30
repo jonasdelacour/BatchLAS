@@ -8,6 +8,7 @@ NumPy itself. The second half runs where a library and an NVIDIA GPU are present
 
 from __future__ import annotations
 
+import os
 import types
 
 import numpy as np
@@ -205,10 +206,15 @@ def _cupy(index):
 @pytest.fixture(params=[(_torch, 0), (_torch, 1), (_jax, 0), (_jax, 1), (_cupy, 0), (_cupy, 1)],
                 ids=["torch-0", "torch-1", "jax-0", "jax-1", "cupy-0", "cupy-1"])
 def library(request):
-    if not bl.compiled_features()["has_cuda_backend"]:
-        pytest.skip("this build has no CUDA backend")
     make, index = request.param
-    return make(index)
+    try:
+        if not bl.compiled_features()["has_cuda_backend"]:
+            pytest.skip("this build has no CUDA backend")
+        return make(index)
+    except pytest.skip.Exception as reason:
+        if index == 0 and os.environ.get("BATCHLAS_GATE_PYTHON"):  # the CUDA job has a GPU and all three
+            pytest.fail(str(reason))
+        raise
 
 
 @pytest.mark.parametrize("dtype", ALL)

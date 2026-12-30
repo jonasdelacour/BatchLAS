@@ -22,13 +22,13 @@ Triggers: push to `main`, pull requests, `workflow_dispatch` (input `run_nightly
 | `docs-deploy` | `ubuntu-latest` | push to `main` | Publishes the Pages artifact; fails until an admin sets Settings → Pages → Source to "GitHub Actions" |
 | `acpp-compile` | `ubuntu-24.04` | always | AdaptiveCpp 25.10 generic target, CUDA off: compiles every target and the Python package, then runs the [selected](#which-tests-run) tests of `ctest -LE slow` on the CPU against `tests/known-failures-acpp-cpu.txt`. 120 min |
 | `acpp-cuda-consumer` | `ubuntu-24.04` | always | Vendor-free BatchLAS for `cuda:sm_89` via acpp, installed, consumed as C++23. Nothing runs. 120 min |
-| `gpu-gate` | `[self-hosted, linux, x64, cuda]` | push, pull requests from this repository's branches, cron | `scripts/gate.sh --only full --reachable` ([locally](#running-all-of-it-locally)): CUDA required at configure, the [selected](#which-tests-run) tests, the ledger; asserts `nvidia_gpu_sm_89`; `cmake --install` + `run_local_checks.sh <prefix>`. Cron and `run_nightly` run every test and add the vendor-free tree (build gated, tests reported). The gate summary is on the run page |
+| `gpu-gate` | `[self-hosted, linux, x64, cuda]` | push, pull requests from this repository's branches, cron | `scripts/gate.sh --only full --reachable` ([locally](#running-all-of-it-locally)): CUDA required at configure, the [selected](#which-tests-run) tests, the ledger; the Python package with [PyTorch, JAX and CuPy](#python-on-the-gpu); asserts `nvidia_gpu_sm_89`; `cmake --install` + `run_local_checks.sh <prefix>`. Cron and `run_nightly` run every test and add the vendor-free tree (build gated, tests reported). The gate summary is on the run page |
 | `gpu-coverage` | `ubuntu-latest` | always | Named "CUDA NOT TESTED (no GPU runner)", with a warning, when `gpu-gate` cannot run |
 
 Doxygen version bumps: [Building the site](developer/documentation.md#building-the-site).
 
 **Not covered:** AMD/ROCm; Apple GPUs; CPU-only DPC++/`icpx` builds (reasoning at the foot of
-`ci.yml`); macOS, Windows; Python bindings on a GPU or under DPC++; benchmarks under DPC++; performance; other NVIDIA
+`ci.yml`); macOS, Windows; Python on Metal; benchmarks under DPC++; performance; other NVIDIA
 architectures and CUDA versions; multi-GPU; flakiness; anything a skipped test would cover.
 
 ### Which tests run {#which-tests-run}
@@ -58,6 +58,15 @@ luck: the nightly is what catches a flaky one.
 The record is `passed-tests.json` in the gate's persistent tree, and an Actions cache entry for
 `acpp-compile`; deleting it runs everything once. AdaptiveCpp puts a random id in each object, so there
 a recompiled object always counts as changed, and only a ccache hit as unchanged.
+
+### Python on the GPU
+
+`gpu-gate` builds the Python package and runs `python/tests` in `~/.cache/batchlas-ci/python`, a virtual
+environment of about 7 GB that `.github/ci/gpu_python_env.sh` creates from
+`.github/ci/python-gpu-requirements.txt` and rebuilds when that file changes. The tests hand real arrays
+of PyTorch, JAX and CuPy to `batchlas.linalg` and back; there, a missing library fails instead of being
+skipped. The gate shows one GPU to the tests, so the cases for a second one are skipped. For the same run
+by hand, set `BATCHLAS_GATE_PYTHON` to such an interpreter before `scripts/gate.sh`.
 
 ### The nightly
 
