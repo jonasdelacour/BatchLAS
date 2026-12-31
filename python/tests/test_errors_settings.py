@@ -78,6 +78,8 @@ def test_route_rejects_an_op_without_a_route_variable():
 
 def test_valid_route_pin_changes_the_chosen_route(capfd):
     a = np.ones((4, 16, 16), dtype=np.float32)
+    on_gpu = any(d["type"] == "gpu" for d in bl.available_devices())
+    pins = ("direct", "small") if on_gpu else ("vendor",)  # the CPU has one gemm
     with bl.route("gemm", None):
         os.environ["BATCHLAS_SELECT_TRACE"] = "1"
         bl.reload_settings()
@@ -85,19 +87,18 @@ def test_valid_route_pin_changes_the_chosen_route(capfd):
             capfd.readouterr()
             bl.gemm(a, a)
             auto_trace = capfd.readouterr().err
-            with bl.route("gemm", "direct"):
-                pinned = bl.gemm(a, a)
-            direct_trace = capfd.readouterr().err
-            with bl.route("gemm", "small"):
-                bl.gemm(a, a)
-            small_trace = capfd.readouterr().err
+            results, traces = [], []
+            for pin in pins:
+                with bl.route("gemm", pin):
+                    results.append(bl.gemm(a, a))
+                traces.append(capfd.readouterr().err)
         finally:
             del os.environ["BATCHLAS_SELECT_TRACE"]
             bl.reload_settings()
     assert "gemm float" in auto_trace and "[pinned]" not in auto_trace
-    assert "-> direct  [pinned]" in direct_trace
-    assert "-> small  [pinned]" in small_trace
-    np.testing.assert_allclose(pinned, a @ a)
+    for pin, result, trace in zip(pins, results, traces):
+        assert f"-> {pin}  [pinned]" in trace
+        np.testing.assert_allclose(result, a @ a)
 
 
 def test_nested_route_restores_the_outer_pin():

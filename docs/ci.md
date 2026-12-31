@@ -20,15 +20,15 @@ Triggers: push to `main`, pull requests, `workflow_dispatch` (input `run_nightly
 | `lfs-pointers` | `ubuntu-latest` | always | `check_lfs_pointers.py`: no raw content under an LFS path |
 | `docs` | `ubuntu-latest` | always | `gen_db_pages.py --self-test`, pinned Doxygen 1.18.0, `BATCHLAS_DOCS_STRICT=1 sh scripts/build_docs.sh build/docs` (fails on any warning or dead cited anchor); uploads `docs-html` |
 | `docs-deploy` | `ubuntu-latest` | push to `main` | Publishes the Pages artifact; fails until an admin sets Settings → Pages → Source to "GitHub Actions" |
-| `acpp-compile` | `ubuntu-24.04` | always | AdaptiveCpp 25.10 generic target, CUDA off: compiles every target, then runs the [selected](#which-tests-run) tests of `ctest -LE slow` on the CPU against `tests/known-failures-acpp-cpu.txt`. 120 min |
+| `acpp-compile` | `ubuntu-24.04` | always | AdaptiveCpp 25.10 generic target, CUDA off: compiles every target and the Python package, then runs the [selected](#which-tests-run) tests of `ctest -LE slow` on the CPU against `tests/known-failures-acpp-cpu.txt`. 120 min |
 | `acpp-cuda-consumer` | `ubuntu-24.04` | always | Vendor-free BatchLAS for `cuda:sm_89` via acpp, installed, consumed as C++23. Nothing runs. 120 min |
-| `gpu-gate` | `[self-hosted, linux, x64, cuda]` | push, pull requests from this repository's branches, cron | `scripts/gate.sh --only full --reachable` ([locally](#running-all-of-it-locally)): CUDA required at configure, the [selected](#which-tests-run) tests, the ledger; asserts `nvidia_gpu_sm_89`; `cmake --install` + `run_local_checks.sh <prefix>`. Cron and `run_nightly` run every test and add the vendor-free tree (build gated, tests reported). The gate summary is on the run page |
+| `gpu-gate` | `[self-hosted, linux, x64, cuda]` | push, pull requests from this repository's branches, cron | `scripts/gate.sh --only full --reachable` ([locally](#running-all-of-it-locally)): CUDA required at configure, the [selected](#which-tests-run) tests, the ledger; the Python package with [PyTorch, JAX and CuPy](#python-on-the-gpu); asserts `nvidia_gpu_sm_89`; `cmake --install` + `run_local_checks.sh <prefix>`. Cron and `run_nightly` run every test and add the vendor-free tree (build gated, tests reported). The gate summary is on the run page |
 | `gpu-coverage` | `ubuntu-latest` | always | Named "CUDA NOT TESTED (no GPU runner)", with a warning, when `gpu-gate` cannot run |
 
 Doxygen version bumps: [Building the site](developer/documentation.md#building-the-site).
 
 **Not covered:** AMD/ROCm; Apple GPUs; CPU-only DPC++/`icpx` builds (reasoning at the foot of
-`ci.yml`); macOS, Windows; Python bindings and benchmarks under DPC++; performance; other NVIDIA
+`ci.yml`); macOS, Windows; Python on Metal; benchmarks under DPC++; performance; other NVIDIA
 architectures and CUDA versions; multi-GPU; flakiness; anything a skipped test would cover.
 
 ### Which tests run {#which-tests-run}
@@ -50,13 +50,23 @@ every test that reaches the choice: a change to `gemm` still runs more than half
 **Every test runs** on the nightly, with `run_nightly` ticked, when `include/batchlas/version.hh`
 changes (a release), and when the build tree or the record cannot be read. These always run: tests
 that failed last time, and entries that run no binary of the tree (scripts, `consumer_package_tests`),
-unless the ctest property `REQUIRED_FILES` lists what they read (`device_header_only_tests`).
+unless the ctest property `REQUIRED_FILES` lists what they read (`device_header_only_tests`). The
+Python tests list the extension module there too, which then counts as their binary.
 The run page says how many were selected. A skipped test passed with this same code, but maybe by
 luck: the nightly is what catches a flaky one.
 
 The record is `passed-tests.json` in the gate's persistent tree, and an Actions cache entry for
 `acpp-compile`; deleting it runs everything once. AdaptiveCpp puts a random id in each object, so there
 a recompiled object always counts as changed, and only a ccache hit as unchanged.
+
+### Python on the GPU
+
+`gpu-gate` builds the Python package and runs `python/tests` in `~/.cache/batchlas-ci/python`, a virtual
+environment of about 7 GB that `.github/ci/gpu_python_env.sh` creates from
+`.github/ci/python-gpu-requirements.txt` and rebuilds when that file changes. The tests hand real arrays
+of PyTorch, JAX and CuPy to `batchlas.linalg` and back; there, a missing library fails instead of being
+skipped. The gate shows one GPU to the tests, so the cases for a second one are skipped. For the same run
+by hand, set `BATCHLAS_GATE_PYTHON` to such an interpreter before `scripts/gate.sh`.
 
 ### The nightly
 
@@ -72,9 +82,9 @@ or CUDA toolkit and has no device link; it catches DPC++-only spellings.
 
 | Step | What |
 | --- | --- |
-| Toolchain | Ubuntu 24.04 `clang-20 llvm-20-dev libclang-20-dev libomp-20-dev`, netlib `liblapacke-dev liblapack-dev libblas-dev`, `ccache` |
+| Toolchain | Ubuntu 24.04 `clang-20 llvm-20-dev libclang-20-dev libomp-20-dev`, netlib `liblapacke-dev liblapack-dev libblas-dev`, `ccache`; for Python `python3-dev python3-pybind11 python3-numpy python3-scipy python3-pytest` |
 | AdaptiveCpp | `.github/ci/build_adaptivecpp.sh`: tag `v25.10.0` (must resolve to `9f842c70`), OpenMP + generic only; cached on tag, commit, `llvm-20-dev` version, script hash |
-| BatchLAS | `.github/ci/acpp_compile.sh`: preset `acpp-tests`, `Release`, `-Werror=unknown-attributes`, `BATCHLAS_ENABLE_CUDA=OFF`, benchmarks on; asserts `Using AdaptiveCpp targets: generic`, `Using AdaptiveCpp for SYCL:`, `Found LAPACKE:`; builds `all` |
+| BatchLAS | `.github/ci/acpp_compile.sh`: preset `acpp-tests`, `Release`, `-Werror=unknown-attributes`, `BATCHLAS_ENABLE_CUDA=OFF`, benchmarks and Python on; asserts `Using AdaptiveCpp targets: generic`, `Using AdaptiveCpp for SYCL:`, `Found LAPACKE:`, `Python tests: registered`; builds `all` |
 | Completeness | `.github/ci/check_built_tests.py`: every registered ctest executable exists |
 | Tests | `.github/ci/acpp_test.sh`: `ctest -LE slow`, one test per core, each on one thread; `compare_failures.py` against `tests/known-failures-acpp-cpu.txt`. With a third argument, the record of passed tests, only the [selected](#which-tests-run) ones |
 

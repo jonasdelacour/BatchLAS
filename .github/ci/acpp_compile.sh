@@ -26,6 +26,8 @@ log="$build/acpp-configure.log"
 # The acpp-tests preset with the compiler moved to this install. Release: a compile gate needs
 # no debug info, and -g doubles the SSCP objects. acpp only warns on a raw DPC++ attribute
 # ([[intel::max_work_group_size]], [[sycl::reqd_sub_group_size]]) outside kernel_attrs.hh.
+# INTERPROCEDURAL_OPTIMIZATION=OFF: by default pybind11 compiles the Python module with -flto, and
+# scripts/reachable_tests.py cannot read such objects.
 cd "$src"
 cmake --preset acpp-tests -B "$build" \
     -DCMAKE_CXX_COMPILER="$prefix/bin/acpp" \
@@ -34,6 +36,8 @@ cmake --preset acpp-tests -B "$build" \
     -DBATCHLAS_SYCL_IMPL=ACPP \
     -DBATCHLAS_ENABLE_CUDA=OFF \
     -DBATCHLAS_BUILD_BENCHMARKS=ON \
+    -DBATCHLAS_BUILD_PYTHON=ON \
+    -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
     "$@" > "$log" 2>&1 || { cat "$log"; exit 1; }
 cat "$log"
 
@@ -46,6 +50,7 @@ need() {
 need 'Using AdaptiveCpp targets: generic' "not the acpp generic flow"
 need 'Using AdaptiveCpp for SYCL:' "the DPC++ module ran instead"
 need 'Found LAPACKE:' "no host backend, so the NETLIB TUs would not compile"
+need 'Python tests: registered' "no pytest for the Python CMake found, so python/tests would not run"
 grep -q '^BATCHLAS_SYCL_IMPL_RESOLVED:INTERNAL=ACPP$' "$build/CMakeCache.txt" \
     || { echo "::error::BATCHLAS_SYCL_IMPL_RESOLVED is not ACPP"; fail=1; }
 [ "$fail" -eq 0 ] || exit 1

@@ -32,7 +32,9 @@
 # Environment: BATCHLAS_GATE_CUDA (default ON), BATCHLAS_GATE_PRESET (default dev-tests),
 # BATCHLAS_GATE_DIR / BATCHLAS_GATE_VF_DIR (default build-gate / build-gate-vf),
 # BATCHLAS_GATE_CXX (compiler for a new tree; default /opt/dpcpp-cuda/bin/clang++ when present),
-# BATCHLAS_GATE_CPU_CUS (DPCPP_CPU_NUM_CUS per tree when the ctests overlap; default cores/2).
+# BATCHLAS_GATE_CPU_CUS (DPCPP_CPU_NUM_CUS per tree when the ctests overlap; default cores/2),
+# BATCHLAS_GATE_PYTHON (an interpreter with .github/ci/python-gpu-requirements.txt installed: the
+# full tree also builds the Python package and runs python/tests; default: no Python).
 # ctest runs with ONEAPI_DEVICE_SELECTOR='cuda:*;opencl:cpu' when it is unset and sycl-ls lists
 # both a native_cpu and an opencl:cpu device: else CPU queues land on native_cpu, which has no
 # image in a spir64_x86_64 build ("No kernel named").
@@ -153,6 +155,12 @@ build_tree() {
     local kind=$1 dir=$2 vendor want have rc t0
     local -a extra=()
     if [ "$kind" = vf ]; then vendor=OFF; extra=(-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF); else vendor=ON; fi
+    if [ "$kind" = full ] && [ -n "${BATCHLAS_GATE_PYTHON:-}" ]; then
+        # INTERPROCEDURAL_OPTIMIZATION: see .github/ci/acpp_compile.sh.
+        extra+=(-DBATCHLAS_BUILD_PYTHON=ON -DPython_EXECUTABLE="$BATCHLAS_GATE_PYTHON" -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF)
+    else
+        extra+=(-DBATCHLAS_BUILD_PYTHON=OFF)
+    fi
 
     if [ ! -f "$dir/CMakeCache.txt" ] && [ -n "$seed_from" ]; then
         have=$(sed -n 's/^BATCHLAS_ENABLE_VENDOR_BLAS:[A-Z]*=//p' "$seed_from/CMakeCache.txt" | head -n 1)
@@ -173,6 +181,10 @@ build_tree() {
     if ! cmake --preset "$preset" -B "$dir" -DBATCHLAS_ENABLE_CUDA="$cuda" "${shape[@]}" \
             -DBATCHLAS_LINK_DEPENDS_NO_SHARED=OFF "${extra[@]}" > "$dir/gate/configure.log" 2>&1; then
         note "$kind: CONFIGURE FAILED ($dir/gate/configure.log)"; return 1
+    fi
+    if [ "$kind" = full ] && [ -n "${BATCHLAS_GATE_PYTHON:-}" ] \
+            && ! grep -q 'Python tests: registered' "$dir/gate/configure.log"; then
+        note "$kind: $BATCHLAS_GATE_PYTHON has no pytest, so python/tests would not run"; return 1
     fi
     note "$kind: configured $dir ($(grep -o 'Using SYCL targets:.*' "$dir/gate/configure.log" | head -n 1))"
     if [ -f "$dir/gate-seed-cache.txt" ]; then

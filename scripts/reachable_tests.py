@@ -15,8 +15,9 @@ of an entry that runs a binary of the tree covers
   - the repository files its objects name by path, and the scripts on its command line;
   - the shared libraries outside the tree, the SYCL toolchain, the GPU driver and the OpenCL drivers.
 An entry that runs no binary of the tree (a script) is always selected, unless its REQUIRED_FILES
-property lists the files and directories it reads: their contents are its fingerprint then. Every
-entry is selected when the tree cannot be read. Kernels chosen at run time are covered: the code that chooses must
+property lists the files and directories it reads: their contents are its fingerprint then. A Python
+extension module of the tree listed there counts as the binary the entry runs. Every entry is selected
+when the tree cannot be read. Kernels chosen at run time are covered: the code that chooses must
 reference what it can choose. Not covered: a test that passes by luck. The nightly run therefore
 uses --all, which selects everything and still records. Design: docs/ci.md#which-tests-run.
 Linux (ELF) only.
@@ -39,8 +40,11 @@ ENV = re.compile(r"(BATCHLAS|SYCL|ONEAPI|UR|ACPP|OMP|OPENBLAS|DPCPP|CUDA_LAUNCH)
 ENV_IGNORED = re.compile(r"BATCHLAS_(GATE|BUILD|GPU_BUSY|FULL_BUILD)|ACPP_APPDB_DIR$|DPCPP_CPU_NUM_CUS$")
 
 
-def run(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, errors="replace").stdout
+def run(*cmd, check=False):
+    p = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if check and p.returncode:
+        raise RuntimeError("%s: %s" % (" ".join(cmd), p.stderr.strip()))
+    return p.stdout
 
 
 def sha(data):
@@ -66,7 +70,7 @@ def tree_sha(path):
         return file_sha(path)
     rows = []
     for d, dirs, files in os.walk(path):
-        dirs.sort()
+        dirs[:] = sorted(n for n in dirs if n != "__pycache__" and n[0] != ".")
         rows += ["%s %s" % (os.path.join(d, f), file_sha(os.path.join(d, f))) for f in sorted(files)
                  if os.path.isfile(os.path.join(d, f))]
     return sha("\n".join(rows))
@@ -99,7 +103,7 @@ def link_lines(build):
 def symbols(obj):
     """(defined, undefined, symbols a static initialiser refers to) of one object file."""
     defined, undefined = set(), set()
-    for line in run("nm", obj).splitlines():
+    for line in run("nm", obj, check=True).splitlines():  # fails on LTO objects, which hide their calls
         f = line.split()
         if len(f) >= 2 and len(f[-2]) == 1:
             (undefined if f[-2] in "Uvw" and len(f) == 2 else defined).add(f[-1])
@@ -120,7 +124,7 @@ class Tree:
         for out, objs, command in link_lines(build):
             for o in objs:
                 self.links.setdefault(o, set()).add(sha(" ".join(command.split())))
-            if re.search(r"\.(so[.\d]*|a)$", out):
+            if re.search(r"/lib[^/]*\.(so[.\d]*|a)$", out):
                 self.lib.update(objs)
             else:
                 self.exes[out] = objs
@@ -220,10 +224,10 @@ def fingerprints(build, entries):
         return {name: None for _, name, _, _ in entries}, None
     per_exe, files, out = {}, {}, {}
     for _, name, command, props in entries:
-        exe = next((os.path.realpath(a) for a in command if os.path.realpath(a) in tree.exes), None)
+        inputs = props.get("REQUIRED_FILES") or []
+        exe = next((os.path.realpath(a) for a in command + inputs if os.path.realpath(a) in tree.exes), None)
+        read = ["%s %s" % (p, tree_sha(p)) for p in inputs if os.path.exists(p) and os.path.realpath(p) != exe]
         if exe is None:
-            inputs = props.get("REQUIRED_FILES")
-            read = ["%s %s" % (p, tree_sha(p)) for p in inputs or [] if os.path.exists(p)]
             out[name] = sha(json.dumps([base, read, command, props, own_scripts(command)], sort_keys=True)) if inputs else None
             continue
         if exe not in per_exe:
@@ -240,8 +244,8 @@ def fingerprints(build, entries):
             except (OSError, RuntimeError) as e:
                 print("reachable_tests: %s always runs: %s" % (name, e), file=sys.stderr)
                 per_exe[exe] = None
-        out[name] = per_exe[exe] and sha(json.dumps([base, per_exe[exe], command, props, own_scripts(command, exe)],
-                                                    sort_keys=True))
+        out[name] = per_exe[exe] and sha(json.dumps([base, per_exe[exe], command, props, own_scripts(command, exe)]
+                                                    + ([read] if read else []), sort_keys=True))
     return out, tree
 
 
@@ -305,6 +309,9 @@ foreach(t a b data)
   target_link_libraries(t_${t} lib)
 endforeach()
 target_compile_definitions(t_data PRIVATE DATA="${CMAKE_SOURCE_DIR}/data.txt")
+add_library(module MODULE module.cc)
+set_target_properties(module PROPERTIES PREFIX "")
+target_link_libraries(module lib)
 add_test(NAME a COMMAND t_a)
 add_test(NAME a_again COMMAND t_a ${A_ARG})
 add_test(NAME b COMMAND sh ${CMAKE_SOURCE_DIR}/wrap.sh $<TARGET_FILE:t_b>)
@@ -312,6 +319,8 @@ add_test(NAME data COMMAND t_data)
 add_test(NAME script COMMAND sh -c true)
 add_test(NAME declared COMMAND sh -c true)
 set_property(TEST declared PROPERTY REQUIRED_FILES ${CMAKE_SOURCE_DIR}/read)
+add_test(NAME module COMMAND sh -c true)
+set_property(TEST module PROPERTY REQUIRED_FILES $<TARGET_FILE:module> ${CMAKE_SOURCE_DIR}/py)
 """,
     "a.cc": "int shared(); int a() { return shared() - 1; }\n",
     "b.cc": "int shared() { return 1; } int unused() { return 5; }\n"
@@ -321,6 +330,9 @@ set_property(TEST declared PROPERTY REQUIRED_FILES ${CMAKE_SOURCE_DIR}/read)
     "t_b.cc": "namespace testing { int init(); }\n"
               "int two(); int main() { return testing::init() + two() - 2; }\n",
     "t_data.cc": "#include <cstdio>\nint main() { std::FILE* f = std::fopen(DATA, \"r\"); return !f; }\n",
+    "module.cc": "int two(); int shared(); int early = two(); int run() { return early; }\n",
+    "py/x.py": "1\n",
+    "py/__pycache__/x.pyc": "1\n",
     "data.txt": "1\n",
     "read/x.txt": "1\n",
     "wrap.sh": 'exec "$1"\n',
@@ -333,9 +345,10 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         REPO = src = os.path.realpath(tmp)
         build, store, plan, junit = (os.path.join(src, n) for n in ("build", "store.json", "plan.json", "junit.xml"))
-        always, binaries = {"script"}, {"a", "a_again", "b", "data"}
+        always, binaries = {"script"}, {"a", "a_again", "b", "data", "module"}
         every = binaries | {"script", "declared"}
         os.mkdir(os.path.join(src, "read"))
+        os.makedirs(os.path.join(src, "py", "__pycache__"))
 
         def write(name, text):
             with open(os.path.join(src, name), "w", encoding="utf-8") as f:
@@ -365,11 +378,14 @@ def self_test():
         for name, old, new, want in (
                 ("a.cc", "- 1", "- 1 + 0 * shared()", {"a", "a_again"}),
                 ("b.cc", "return 5", "return 6", {"a", "a_again", "b"}),
-                ("start.cc", "return 2", "int x = 2; return x", {"b"}),
+                ("start.cc", "return 2", "int x = 2; return x", {"b", "module"}),
                 ("start.cc", "int two();", "int shared(); int early = shared(); int two();", binaries),
                 ("t_data.cc", "!f", "f == nullptr ? 2 : 0", {"data"}),
                 ("data.txt", "1", "2", {"data"}),
                 ("read/x.txt", "1", "2", {"declared"}),
+                ("py/x.py", "1", "2", {"module"}),
+                ("py/__pycache__/x.pyc", "1", "2", set()),
+                ("module.cc", "return early", "return early + shared()", {"module"}),
                 ("wrap.sh", "exec", "exec env", {"b"}),
                 ("CMakeLists.txt", "t_a ${A_ARG}", "t_a x", {"a_again"}),
                 ("CMakeLists.txt", "COMMAND t_data)", "COMMAND t_data)\nset_tests_properties(data PROPERTIES TIMEOUT 9)",
@@ -379,7 +395,7 @@ def self_test():
             cases.append(("%s: %s" % (name, new), (set(got["selected"]), got["gtest"]), (always | want, "b" in want)))
             write(name, SELF_TEST[name])
             cases.append(("%s restored" % name, set(picked()["selected"]), always))
-        cases.append(("link flags", set(picked("-DLIB_FLAGS=-Wl,-z,now")["selected"]), {"a", "a_again", "b"} | always))
+        cases.append(("link flags", set(picked("-DLIB_FLAGS=-Wl,-z,now")["selected"]), {"a", "a_again", "b", "module"} | always))
         picked("-DLIB_FLAGS=")
         os.environ["BATCHLAS_SELF_TEST"] = "1"
         cases.append(("environment", set(picked()["selected"]), every))
