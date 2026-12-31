@@ -121,6 +121,7 @@ or `bl.linalg`). Unlike the top-level functions:
 | `matrix_function(a, "sqrt", lower=)` | `MatrixFunctionResult(value, info)`; also `"inv_sqrt"`, `"exp"`, `"inverse"`; Hermitian `a` |
 | `inv(a)` | `InvResult(inverse, info)` |
 | `lu(a)` | `LUResult(lu, pivots, info)`; 1-based LAPACK pivots, as `getrf` |
+| `slogdet(a)` | `SlogdetResult(sign, logabsdet)`; a singular item gives 0 and `-inf` |
 | `qr(a)` | `QRResult(Q, R)`, reduced; `a` with at least as many rows as columns |
 | `eigh(a, lower=)` | `EighResult(eigenvalues, eigenvectors, info)` |
 | `eigvalsh(a, lower=)` | array |

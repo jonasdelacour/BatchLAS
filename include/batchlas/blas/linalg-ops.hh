@@ -50,7 +50,7 @@
  * Every function here **enqueues and returns without waiting**, including the
  * value-returning ones: a returned matrix is readable only after `ctx.wait()`.
  * The exceptions are norm(), cond(), svd(), solve(), solve_spd(), solve_symmetric(),
- * inv(), qr(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
+ * inv(), qr(), slogdet(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
  * wait because they free local scratch on return. A
  * wrapper with more than one launch orders them itself, so an out-of-order Queue
  * is safe. Factorisations and solves return a per-item `info`. Inputs are never
@@ -1175,6 +1175,23 @@ inline Lu<Scalar> lu(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& 
     });
     return Lu<Scalar>{std::move(LU), std::move(pivots), std::move(info)};
 }
+
+/// @brief Result of slogdet(), one entry per item: \f$\det A = \mathrm{sign} \cdot e^{\mathrm{logabsdet}}\f$.
+template <typename Scalar>
+struct Slogdet {
+    UnifiedVector<Scalar> sign;  ///< \f$\pm 1\f$, a complex number of modulus 1, or 0 for a singular item
+    UnifiedVector<typename base_type<Scalar>::type> logabsdet;  ///< \f$\log|\det A|\f$; \f$-\infty\f$ if singular
+};
+
+/// @brief Sign and logarithm of the determinant, which itself overflows easily; A is not modified.
+///
+/// Uses lu(). **Blocks** before returning (the factors must outlive the kernels).
+/// @param[in] ctx  queue; supplies the backend
+/// @param[in] A    batch of \f$n \times n\f$ matrices; an empty matrix has determinant 1
+/// @return         sign and logarithm per item, ready on return
+/// @throws batchlas::invalid_argument if `A` is not square
+template <typename Scalar>
+BATCHLAS_API Slogdet<Scalar> slogdet(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A);
 
 /// @brief Result of qr().
 template <typename Scalar>

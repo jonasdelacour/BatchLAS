@@ -25,7 +25,7 @@ returns NumPy arrays. Conventions:
   every factorisation and solve returns a named tuple whose last field is ``info``
   (``0`` = success, ``i > 0`` as LAPACK) rather than raising: one bad item does not
   discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``. ``qr`` cannot fail
-  and has none.
+  and has none; ``slogdet`` gives sign 0 for a singular item.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
 - **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
@@ -73,6 +73,7 @@ __all__ = [
     "MatrixFunctionResult",
     "QRResult",
     "SVDResult",
+    "SlogdetResult",
     "SolveResult",
     "add",
     "axpby",
@@ -91,6 +92,7 @@ __all__ = [
     "norm",
     "qr",
     "scale",
+    "slogdet",
     "solve",
     "solve_spd",
     "solve_triangular",
@@ -144,6 +146,11 @@ class MatrixFunctionResult(NamedTuple):
 class QRResult(NamedTuple):
     Q: np.ndarray
     R: np.ndarray
+
+
+class SlogdetResult(NamedTuple):
+    sign: Any
+    logabsdet: Any
 
 
 class SVDResult(NamedTuple):
@@ -647,6 +654,15 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     left = _Batched(a, backend, device)
     factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue)
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
+
+
+@_splits()
+def slogdet(a: Any, *, backend: str = "auto", device: str | None = None) -> SlogdetResult:
+    """Sign and natural logarithm of ``|det(a)|`` per item, as ``numpy.linalg.slogdet``: the determinant is
+    ``sign * exp(logabsdet)``. A singular item gives 0 and ``-inf``; for complex ``a`` the sign has modulus 1."""
+    left = _Batched(a, backend, device)
+    sign, logabsdet = _ext._linalg_slogdet(left.handle, *left.queue)
+    return SlogdetResult(left.out(sign, 0), left.out(logabsdet, 0))
 
 
 @_splits()
