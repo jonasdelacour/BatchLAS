@@ -800,19 +800,38 @@ struct HostSide {
 
 template <typename Scalar>
 void copy_on_host(HostSide<const char> from, HostSide<char> to, int batch, int rows, int cols) {
-    constexpr int kBlock = 16;  // both sides stay in cache although one is read across its rows
-    for (std::ptrdiff_t b = 0; b < batch; ++b) {
-        for (int i0 = 0; i0 < rows; i0 += kBlock) {
-            for (int j0 = 0; j0 < cols; j0 += kBlock) {
-                for (std::ptrdiff_t i = i0; i < std::min(i0 + kBlock, rows); ++i) {
-                    const char* in = from.data + b * from.item + i * from.row;
-                    char* out = to.data + b * to.item + i * to.row;
-                    for (std::ptrdiff_t j = j0; j < std::min(j0 + kBlock, cols); ++j) {
-                        *reinterpret_cast<Scalar*>(out + j * to.col) = *reinterpret_cast<const Scalar*>(in + j * from.col);
-                    }
+    // The step along a row is a constant on the row-major side, which speeds the loop up.
+    const auto run = [&](std::ptrdiff_t b, int i0, int i1, int j0, int j1, auto from_col, auto to_col) {
+        for (std::ptrdiff_t i = i0; i < i1; ++i) {
+            const char* in = from.data + b * from.item + i * from.row;
+            char* out = to.data + b * to.item + i * to.row;
+            for (std::ptrdiff_t j = j0; j < j1; ++j) {
+                *reinterpret_cast<Scalar*>(out + j * to_col) = *reinterpret_cast<const Scalar*>(in + j * from_col);
+            }
+        }
+    };
+    const auto items = [&](auto from_col, auto to_col) {
+        constexpr int kBlock = 32;  // both sides of a large matrix stay in cache
+        const bool small = std::min(rows, cols) <= 2 * kBlock;
+        for (std::ptrdiff_t b = 0; b < batch; ++b) {
+            if (small) {
+                run(b, 0, rows, 0, cols, from_col, to_col);
+                continue;
+            }
+            for (int i = 0; i < rows; i += kBlock) {
+                for (int j = 0; j < cols; j += kBlock) {
+                    run(b, i, std::min(i + kBlock, rows), j, std::min(j + kBlock, cols), from_col, to_col);
                 }
             }
         }
+    };
+    constexpr std::integral_constant<std::ptrdiff_t, sizeof(Scalar)> packed;
+    if (from.col == packed) {
+        items(packed, to.col);
+    } else if (to.col == packed) {
+        items(from.col, packed);
+    } else {
+        items(from.col, to.col);
     }
 }
 
