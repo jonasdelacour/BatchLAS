@@ -271,6 +271,26 @@ def test_lu_reconstructs_and_pivots_match_getrf(dtype):
         _close((low @ up), a[b][_permutation_from_pivots(r.pivots[b])], dtype, scale=10)
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("shape", [(BATCH, 7, 4), (BATCH, 5, 5), (BATCH, 6, 1), (2, 3, 40, 33), (90, 70)])
+def test_qr(dtype, shape):
+    m, n = shape[-2:]
+    a = _strided(_rand(np.random.default_rng(21), shape, dtype))
+    before = a.copy()
+    q, r = L.qr(a)
+    assert q.shape == shape and r.shape == shape[:-2] + (n, n) and q.dtype == r.dtype == dtype
+    np.testing.assert_array_equal(r, np.triu(r))
+    _close(q @ r, a, dtype, scale=10)
+    _close(_h(q) @ q, np.broadcast_to(np.eye(n), r.shape), dtype, scale=10)
+    _close(np.abs(r), np.abs(np.linalg.qr(a).R), dtype, scale=50)
+    np.testing.assert_array_equal(a, before)
+
+
+def test_qr_refuses_wide_matrices():
+    with pytest.raises(ValueError, match="needs rows >= cols"):
+        L.qr(np.ones((BATCH, 3, 4)))
+
+
 # --- eigenvalues -------------------------------------------------------------------
 
 

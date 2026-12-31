@@ -47,6 +47,7 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   conda-forge's AdaptiveCpp ([building guide](guide/build.md#guide_build_conda)).
 - AdaptiveCpp: `-DBATCHLAS_ENABLE_CUDA=ON` builds the CUDA backend on a machine without an NVIDIA GPU
   when `acpp` has its CUDA runtime backend. It was a configure error.
+- Python: `linalg.qr(a)` returns `Q` and `R` of every matrix in a batch, for NumPy and for GPU arrays.
 - Python: `linalg.matrix_function(a, "sqrt")` computes the square root, inverse square root, exponential
   or inverse of every Hermitian matrix in a batch, as C++ `linalg::matrix_function` does.
 - Python: a thirteenth example notebook solves a whole problem, the energy gaps of thousands of molecules of

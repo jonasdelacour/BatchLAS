@@ -56,6 +56,7 @@ CALLS = {
     "inv": lambda d: la.inv(spd((2, 2, 2)), device=d),
     "singular values": lambda d: la.svd(matrices((7,)), compute_uv=False, device=d),
     "lu": lambda d: la.lu(matrices((7,)), device=d),
+    "qr": lambda d: la.qr(matrices((7,), 3), device=d),
     "tril": lambda d: la.tril(matrices((7,)), -1, device=d),
     "norm": lambda d: la.norm(matrices((2, 4)), 1, device=d),
     "one matrix": lambda d: la.norm(matrices(()), device=d),

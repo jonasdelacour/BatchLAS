@@ -24,7 +24,8 @@ returns NumPy arrays. Conventions:
 - **info is always returned.** The C++ layer always fills a per-item status, so
   every factorisation and solve returns a named tuple whose last field is ``info``
   (``0`` = success, ``i > 0`` as LAPACK) rather than raising: one bad item does not
-  discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``.
+  discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``. ``qr`` cannot fail
+  and has none.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
 - **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
@@ -70,6 +71,7 @@ __all__ = [
     "InvResult",
     "LUResult",
     "MatrixFunctionResult",
+    "QRResult",
     "SVDResult",
     "SolveResult",
     "add",
@@ -87,6 +89,7 @@ __all__ = [
     "matvec",
     "multiply",
     "norm",
+    "qr",
     "scale",
     "solve",
     "solve_spd",
@@ -136,6 +139,11 @@ class InvResult(NamedTuple):
 class MatrixFunctionResult(NamedTuple):
     value: np.ndarray
     info: Any
+
+
+class QRResult(NamedTuple):
+    Q: np.ndarray
+    R: np.ndarray
 
 
 class SVDResult(NamedTuple):
@@ -639,6 +647,15 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     left = _Batched(a, backend, device)
     factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue)
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
+
+
+@_splits()
+def qr(a: Any, *, backend: str = "auto", device: str | None = None) -> QRResult:
+    """``a = Q R`` with orthonormal columns in ``Q`` (m x n) and upper triangular ``R`` (n x n), as
+    ``numpy.linalg.qr``; the diagonal of ``R`` can be negative. ``a`` needs at least as many rows as columns."""
+    left = _Batched(a, backend, device)
+    q, r = _ext._linalg_qr(left.handle, *left.queue)
+    return QRResult(left.out(q, 2), left.out(r, 2))
 
 
 @_splits()
