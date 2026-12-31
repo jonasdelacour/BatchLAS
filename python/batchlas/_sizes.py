@@ -180,6 +180,27 @@ class Identity(Rule):
         return call(*operands, **options), cuts + [None] * self.status
 
 
+class Determinant(Identity):
+    def solve(self, call, a, b, options):
+        a.fill(1)
+        return call(a.array, **options), [None, None]
+
+
+class QR(Rule):
+    """The first columns of both factors depend on nothing to their right. The added columns only have
+    to be nonzero, in rows that exist for any mix of shapes."""
+
+    def check(self, a, b, options):
+        if a[0] < a[1]:
+            return "qr needs at least as many rows as columns"
+
+    def solve(self, call, a, b, options):
+        item, col = np.nonzero(np.arange(a.shape[1]) >= a.cols[:, None])
+        a.array[item, col, col] = 1
+        cols = _first(a.cols)
+        return call(a.array, **options), [(_first(a.rows), cols), (cols, cols)]
+
+
 class LU(Rule):
     """The identity goes in front: behind a tall matrix its rows would be taken as pivots."""
 

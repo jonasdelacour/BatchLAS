@@ -14,7 +14,7 @@ import pytest
 import batchlas as bl
 from batchlas import _batchlas as ext
 from batchlas import _sizes
-from test_linalg import ALL, REAL, _close, _h, _op, _poison, _rand
+from test_linalg import ALL, REAL, _close, _h, _op, _poison, _rand, _tol
 
 L = bl.linalg
 SIZES = [3, 9, 4, 1, 9, 5, 2, 6]
@@ -239,6 +239,26 @@ def test_lu(dtype):
         _close((np.tril(lu, -1) + np.eye(len(x))) @ np.triu(lu), x[rows], dtype, 10)
 
 
+@pytest.mark.parametrize("dtype", ALL)
+def test_qr_and_slogdet(dtype):
+    rng = np.random.default_rng(14)
+    a = [_rand(rng, shape, dtype) for shape in [(9, 3), (9, 9), (5, 5), (8, 6), (3, 2), (2, 2), (1, 1)]]
+    a[3][:, 1] = a[3][:, 0]  # rank deficient
+    r = L.qr(a)
+    for x, q, upper in zip(a, r.Q, r.R, strict=True):
+        assert q.shape == x.shape and upper.shape == (x.shape[1],) * 2
+        _close(q @ upper, x, dtype, 10)
+        _orthonormal(q, dtype)
+        assert not np.tril(upper, -1).any()
+    square = [_rand(rng, (n, n), dtype) for n in SIZES]
+    square[2][:, 0] = 0
+    got = L.slogdet(square)
+    for i, x in enumerate(square):
+        sign, log = np.linalg.slogdet(x)
+        _close(got.sign[i], sign, dtype, 100)
+        assert log == got.logabsdet[i] if i == 2 else abs(log - got.logabsdet[i]) < _tol(dtype) * 100
+
+
 @pytest.mark.parametrize("dtype", REAL)
 def test_shape_and_norm_functions(dtype):
     rng = np.random.default_rng(11)
@@ -290,6 +310,7 @@ def test_gpu_arrays_are_refused():
 
 @pytest.mark.parametrize("call, message", [
     (lambda a: L.eigh([a[0], np.ones((2, 4))]), "item 1: a is not square"),
+    (lambda a: L.qr([a[0], np.ones((2, 4))]), "item 1: qr needs at least as many rows as columns"),
     (lambda a: L.solve(a, [np.ones(3), np.ones(4)]), "item 1: b does not fit a"),
     (lambda a: L.solve(a, [np.ones(5), np.ones(3)]), "item 0: b does not fit a"),
     (lambda a: L.matmul(a, [np.ones((5, 2)), np.ones((3, 2))]), "item 0: the inner dimensions differ"),

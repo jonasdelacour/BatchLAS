@@ -63,7 +63,7 @@ from ._api import (
     scale,
     subtract,
 )
-from ._sizes import LU, SVD, Eigh, Exact, Function, Identity, Product, Zeros, takes_sizes
+from ._sizes import LU, QR, SVD, Determinant, Eigh, Exact, Function, Identity, Product, Zeros, takes_sizes
 
 __all__ = [
     "CholeskyResult",
@@ -679,7 +679,7 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
 
 
-@takes_sizes(Zeros(_same_shape))
+@takes_sizes(Determinant())
 @_splits()
 def slogdet(a: Any, *, backend: str = "auto", device: str | None = None) -> SlogdetResult:
     """Sign and natural logarithm of ``|det(a)|`` per item, as ``numpy.linalg.slogdet``: the determinant is
@@ -689,6 +689,7 @@ def slogdet(a: Any, *, backend: str = "auto", device: str | None = None) -> Slog
     return SlogdetResult(left.out(sign, 0), left.out(logabsdet, 0))
 
 
+@takes_sizes(QR())
 @_splits()
 def qr(a: Any, *, backend: str = "auto", device: str | None = None) -> QRResult:
     """``a = Q R`` with orthonormal columns in ``Q`` (m x n) and upper triangular ``R`` (n x n), as
@@ -698,6 +699,7 @@ def qr(a: Any, *, backend: str = "auto", device: str | None = None) -> QRResult:
     return QRResult(left.out(q, 2), left.out(r, 2))
 
 
+@takes_sizes(Zeros(_same_shape))
 @_splits()
 def triu(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     """Copy of ``a`` with everything below diagonal ``k`` zeroed (``numpy.triu``)."""
