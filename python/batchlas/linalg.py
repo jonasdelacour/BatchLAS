@@ -42,7 +42,9 @@ from __future__ import annotations
 
 import functools
 import inspect
+import itertools
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, NamedTuple
 
@@ -295,13 +297,42 @@ def _run_parts(jobs: list[Callable[[], Any]]) -> list[Any]:
     return [future.result() for future in futures]
 
 
-def _join(parts: list[Any], batch_shape: tuple[int, ...]) -> Any:
-    if parts[0] is None:
-        return None
-    ends = np.cumsum([len(part) for part in parts])
-    joined = np.empty((ends[-1],) + parts[0].shape[1:], parts[0].dtype)
-    _run_parts([functools.partial(np.copyto, joined[end - len(part):end], part) for part, end in zip(parts, ends)])
-    return joined.reshape(batch_shape + joined.shape[1:])
+class _SharedResults:
+    """The result arrays of a split call: every part gets its slice of the same ones, in the order it asks."""
+
+    def __init__(self, count: int):
+        self.count = count
+        self.arrays: list[np.ndarray] = []
+        self.lock = threading.Lock()
+
+    def run(self, function: Any, operands: list[np.ndarray], start: int, stop: int, options: dict[str, Any]) -> Any:
+        order = itertools.count()
+
+        def slice_of_next(size: int, dtype: np.dtype) -> np.ndarray:
+            per_item = size // (stop - start)
+            with self.lock:
+                index = next(order)
+                if index == len(self.arrays):
+                    self.arrays.append(np.empty(per_item * self.count, dtype))
+            return self.arrays[index][start * per_item:stop * per_item]
+
+        _ext._make_results_with(slice_of_next)
+        try:
+            return function(*(array[start:stop] for array in operands), **options)
+        finally:
+            _ext._make_results_with(None)
+
+    def join(self, parts: list[np.ndarray] | list[None], batch_shape: tuple[int, ...]) -> Any:
+        first = parts[0]
+        if first is None:
+            return None
+        whole = next((array for array in self.arrays if all(part.base is array for part in parts)), None)
+        if whole is None:
+            joined = np.concatenate(parts)
+        else:  # the first part starts the array, and the others follow it
+            offset = first.__array_interface__["data"][0] - whole.__array_interface__["data"][0]
+            joined = np.ndarray((self.count,) + first.shape[1:], first.dtype, whole, offset, first.strides)
+        return joined.reshape(batch_shape + joined.shape[1:])
 
 
 def _split_over(gpus: list[str], function: Any, operands: list[Any], cores: list[int], options: dict[str, Any]) -> Any:
@@ -316,16 +347,17 @@ def _split_over(gpus: list[str], function: Any, operands: list[Any], cores: list
     flat = []
     for array, core in zip(arrays, cores):
         core_shape = array.shape[array.ndim - core:]
-        shared = array.ndim == core
-        flat.append(np.broadcast_to(array, (count,) + core_shape) if shared else array.reshape((count,) + core_shape))
+        shape = (count,) + core_shape
+        flat.append(np.broadcast_to(array, shape) if array.ndim == core else array.reshape(shape))
     cuts = [count * part // parts for part in range(parts + 1)]
+    shared = _SharedResults(count)
     results = _run_parts([
-        functools.partial(function, *(array[start:stop] for array in flat), device=gpu, **options)
+        functools.partial(shared.run, function, flat, start, stop, {**options, "device": gpu})
         for gpu, start, stop in zip(gpus, cuts, cuts[1:])
     ])
     if isinstance(results[0], tuple):
-        return type(results[0])(*(_join(list(field), batch_shape) for field in zip(*results)))
-    return _join(results, batch_shape)
+        return type(results[0])(*(shared.join(list(field), batch_shape) for field in zip(*results)))
+    return shared.join(results, batch_shape)
 
 
 def _splits(second: str | None = None) -> Any:

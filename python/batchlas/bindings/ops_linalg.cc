@@ -150,6 +150,10 @@ py::object with_queue(const DenseMatrix& a, const std::string& backend_name, con
 
 void init_linalg_ops(py::module_& module) {
     module.def("_equal_gpus", &equal_gpus);
+    // The caller keeps `maker` alive until it sets None.
+    module.def("_make_results_with", [](const py::object& maker) {
+        result_maker() = maker.is_none() ? nullptr : maker.ptr();
+    });
 
     const auto bind_elementwise = [&module](const char* name, auto op_tag) {
         constexpr linalg::BinaryOp Op = decltype(op_tag)::value;

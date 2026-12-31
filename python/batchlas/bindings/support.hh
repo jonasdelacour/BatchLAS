@@ -21,8 +21,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -1200,13 +1202,29 @@ inline SparseMatrix sparse_matrix_batch_from_sequence(const py::sequence& items)
     });
 }
 
+// What makes this thread's result arrays, called as maker(element count, dtype), or null for new ones. A
+// call split over several GPUs (linalg.py) has each part write into its slice of one array this way.
+inline PyObject*& result_maker() {
+    static thread_local PyObject* maker = nullptr;
+    return maker;
+}
+
+// An unfilled, C-contiguous array of `core` shape for each item, without the batch axis when there is one item.
+template <typename Scalar>
+py::array_t<Scalar> new_result(int batch, std::vector<py::ssize_t> core) {
+    if (batch != 1) core.insert(core.begin(), batch);
+    if (PyObject* maker = result_maker()) {
+        const auto count = std::accumulate(core.begin(), core.end(), py::ssize_t{1}, std::multiplies<>());
+        return py::array_t<Scalar>(py::handle(maker)(count, py::dtype::of<Scalar>()).attr("reshape")(core));
+    }
+    return py::array_t<Scalar>(core);
+}
+
 // A finished matrix as (rows, cols), or (batch, rows, cols) when it holds more than one item.
 template <typename Scalar>
 py::array_t<Scalar> dense_matrix_to_numpy_t(const DenseMatrixT<Scalar>& matrix, Queue* queue = nullptr) {
     const int batch = matrix.batch_size(), rows = matrix.rows(), cols = matrix.cols();
-    std::vector<py::ssize_t> shape{rows, cols};
-    if (batch != 1) shape.insert(shape.begin(), batch);
-    py::array_t<Scalar> out(shape);
+    py::array_t<Scalar> out = new_result<Scalar>(batch, {rows, cols});
     if (out.size() == 0) return out;
     const std::size_t bytes = static_cast<std::size_t>(out.size()) * sizeof(Scalar);
     const GpuCopy gpu(queue, bytes);
@@ -1232,9 +1250,7 @@ py::array_t<Scalar> dense_matrix_to_numpy_t(const DenseMatrixT<Scalar>& matrix, 
 // Finished, packed values: `size` for each item, without the batch axis when there is one item.
 template <typename Scalar>
 py::array_t<Scalar> packed_to_numpy(const Scalar* values, int size, int batch, Queue* queue = nullptr) {
-    std::vector<py::ssize_t> shape{size};
-    if (batch != 1) shape.insert(shape.begin(), batch);
-    py::array_t<Scalar> out(shape);
+    py::array_t<Scalar> out = new_result<Scalar>(batch, {size});
     const auto count = static_cast<std::size_t>(out.size());
     if (const GpuCopy gpu(queue, count * sizeof(Scalar)); gpu.context) {
         cuda_copy_out(gpu.context, out.mutable_data(), values, count * sizeof(Scalar));
@@ -1280,9 +1296,7 @@ py::array_t<Scalar> dense_vector_to_numpy_t(const Vector<Scalar>& vector, Queue*
     if (vector.inc() == 1 && (batch == 1 || vector.stride() == size)) {
         return packed_to_numpy<Scalar>(data.data(), size, batch, queue);
     }
-    std::vector<py::ssize_t> shape{size};
-    if (batch != 1) shape.insert(shape.begin(), batch);
-    py::array_t<Scalar> out(shape);
+    py::array_t<Scalar> out = new_result<Scalar>(batch, {size});
     Scalar* to = out.mutable_data();
     for (int item = 0; item < batch; ++item) {
         for (int index = 0; index < size; ++index) {

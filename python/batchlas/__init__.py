@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: MIT
+# First, so that NumPy's own BLAS and LAPACK are loaded before the ones libbatchlas is linked with. The
+# files share names: the system's libblas.so.3 on top of conda's libopenblas.so.0 crashes in either's calls.
+import numpy.linalg as _numpy_linalg
+
 from ._batchlas import __version__  # BATCHLAS_VERSION_STRING of the library it was built with
 from ._api import (
     ApiMisuseError,
