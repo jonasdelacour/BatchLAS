@@ -275,7 +275,7 @@ def test_lu_reconstructs_and_pivots_match_getrf(dtype):
 @pytest.mark.parametrize("n, nrhs", [(5, 2), (40, 1), (40, 45), (1, 3)])
 def test_lu_solve(dtype, n, nrhs):
     rng = np.random.default_rng(28)
-    a, b = _rand(rng, (BATCH, n, n), dtype) + np.sqrt(n) * np.eye(n, dtype=dtype), _rand(rng, (BATCH, n, nrhs), dtype)
+    a, b = _rand(rng, (BATCH, n, n), dtype) + n**0.5 * np.eye(n, dtype=dtype), _rand(rng, (BATCH, n, nrhs), dtype)
     f = L.lu(a)
     assert n == 1 or np.any(f.pivots != np.arange(1, n + 1))  # rows are swapped
     given = L.LUResult(_strided(f.lu), _strided(f.pivots), f.info)
@@ -284,7 +284,8 @@ def test_lu_solve(dtype, n, nrhs):
         x = L.lu_solve(given, _strided(b), trans=trans)
         assert type(x) is np.ndarray and x.shape == b.shape and x.dtype == dtype
         _close(_op(a, trans) @ x, b, dtype, scale=1000)
-        np.testing.assert_array_equal(L.lu_solve(given[:2], b, trans=code), x)
+        # Not bit for bit: two calls on a GPU can run different kernels.
+        _close(_op(a, trans) @ L.lu_solve(given[:2], b, trans=code), b, dtype, scale=1000)
     for before, after in zip(kept, (*given, b), strict=True):
         np.testing.assert_array_equal(before, after)
 
@@ -299,7 +300,7 @@ def test_cho_solve(dtype, lower, n, nrhs):
     x = L.cho_solve(r, _strided(b), lower=lower)
     assert type(x) is np.ndarray and x.shape == b.shape and x.dtype == dtype
     _close(a @ x, b, dtype, scale=100)
-    np.testing.assert_array_equal(L.cho_solve(_strided(_poison(r.factor, lower)), b, lower=lower), x)
+    _close(a @ L.cho_solve(_strided(_poison(r.factor, lower)), b, lower=lower), b, dtype, scale=100)
 
 
 def test_solves_with_factors_of_one_matrix_or_one_vector():
