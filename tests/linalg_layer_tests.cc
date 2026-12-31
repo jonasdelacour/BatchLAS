@@ -1359,6 +1359,8 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
           [&](Bytes& o, const auto& r) { matrix(o, r.U); items(o, r.values); items(o, r.info); });
     check("lu", [&](auto f) { return linalg::lu(q, f(G)); },
           [&](Bytes& o, const auto& r) { matrix(o, r.factors); items(o, r.pivots); items(o, r.info); });
+    check("slogdet", [&](auto f) { return linalg::slogdet(q, f(G)); },
+          [&](Bytes& o, const auto& r) { items(o, r.sign); items(o, r.logabsdet); });
     check("qr", [&](auto f) { return linalg::qr(q, f(Tall)); },
           [&](Bytes& o, const auto& r) { matrix(o, r.q); matrix(o, r.r); });
 
