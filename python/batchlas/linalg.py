@@ -25,7 +25,8 @@ returns NumPy arrays. Conventions:
 - **info is always returned.** The C++ layer always fills a per-item status, so
   every factorisation and solve returns a named tuple whose last field is ``info``
   (``0`` = success, ``i > 0`` as LAPACK) rather than raising: one bad item does not
-  discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``.
+  discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``. ``qr`` cannot fail
+  and has none; ``slogdet`` gives sign 0 for a singular item.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
 - **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
@@ -72,7 +73,9 @@ __all__ = [
     "InvResult",
     "LUResult",
     "MatrixFunctionResult",
+    "QRResult",
     "SVDResult",
+    "SlogdetResult",
     "SolveResult",
     "add",
     "axpby",
@@ -89,7 +92,9 @@ __all__ = [
     "matvec",
     "multiply",
     "norm",
+    "qr",
     "scale",
+    "slogdet",
     "solve",
     "solve_spd",
     "solve_triangular",
@@ -138,6 +143,16 @@ class InvResult(NamedTuple):
 class MatrixFunctionResult(NamedTuple):
     value: np.ndarray
     info: Any
+
+
+class QRResult(NamedTuple):
+    Q: np.ndarray
+    R: np.ndarray
+
+
+class SlogdetResult(NamedTuple):
+    sign: Any
+    logabsdet: Any
 
 
 class SVDResult(NamedTuple):
@@ -665,6 +680,24 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
 
 
 @takes_sizes(Zeros(_same_shape))
+@_splits()
+def slogdet(a: Any, *, backend: str = "auto", device: str | None = None) -> SlogdetResult:
+    """Sign and natural logarithm of ``|det(a)|`` per item, as ``numpy.linalg.slogdet``: the determinant is
+    ``sign * exp(logabsdet)``. A singular item gives 0 and ``-inf``; for complex ``a`` the sign has modulus 1."""
+    left = _Batched(a, backend, device)
+    sign, logabsdet = _ext._linalg_slogdet(left.handle, *left.queue)
+    return SlogdetResult(left.out(sign, 0), left.out(logabsdet, 0))
+
+
+@_splits()
+def qr(a: Any, *, backend: str = "auto", device: str | None = None) -> QRResult:
+    """``a = Q R`` with orthonormal columns in ``Q`` (m x n) and upper triangular ``R`` (n x n), as
+    ``numpy.linalg.qr``; the diagonal of ``R`` can be negative. ``a`` needs at least as many rows as columns."""
+    left = _Batched(a, backend, device)
+    q, r = _ext._linalg_qr(left.handle, *left.queue)
+    return QRResult(left.out(q, 2), left.out(r, 2))
+
+
 @_splits()
 def triu(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     """Copy of ``a`` with everything below diagonal ``k`` zeroed (``numpy.triu``)."""

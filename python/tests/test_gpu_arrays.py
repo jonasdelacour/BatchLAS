@@ -108,7 +108,7 @@ def test_functions(stand_in, dtype, batch):
         (L.eigh, (spd,), {}), (L.eigh, (spd, _spd(batch + (6, 6), dtype, 3)), {}),
         (L.eigvalsh, (spd,), {}), (L.eigvalsh, (spd, _spd(batch + (6, 6), dtype, 3)), {}),
         (L.solve, (general, rhs), {}), (L.solve, (general, rhs[..., 0]), {}), (L.solve_spd, (spd, rhs), {}),
-        (L.solve_triangular, (spd, rhs), {}), (L.inv, (general,), {}), (L.lu, (general,), {}),
+        (L.solve_triangular, (spd, rhs), {}), (L.inv, (general,), {}), (L.lu, (general,), {}), (L.qr, (tall,), {}), (L.slogdet, (general,), {}),
         (L.svd, (tall,), {}), (L.svd, (tall,), {"full_matrices": False}), (L.svd, (tall,), {"compute_uv": False}),
         (L.svd, (spd,), {"compute_uv": False, "hermitian_uplo": "lower"}),
         (L.matvec, (tall, _rand(batch + (4,), dtype, 4)), {}),
@@ -235,6 +235,14 @@ def test_library(library, dtype):
     x = get(L.solve(put(general), put(b)).x)
     np.testing.assert_allclose(general @ x, b, rtol=0, atol=100 * tol)
     np.testing.assert_allclose(get(L.matmul(put(general), put(b[0, 0]))), general @ b[0, 0], rtol=0, atol=tol)
+    q, r = L.qr(put(general))
+    assert is_there(q) and is_there(r)
+    np.testing.assert_allclose(get(q) @ get(r), general, rtol=0, atol=tol)
+    sign, logabsdet = L.slogdet(put(general))
+    assert is_there(sign) and is_there(logabsdet) and sign.shape == (2, 64)
+    want = np.linalg.slogdet(general)
+    np.testing.assert_allclose(get(sign), want.sign, rtol=0, atol=100 * tol)
+    np.testing.assert_allclose(get(logabsdet), want.logabsdet, rtol=0, atol=100 * tol)
     single = L.norm(put(a[0, 0]))
     assert is_there(single) and single.shape == ()
     np.testing.assert_allclose(get(single), np.linalg.norm(a[0, 0]), rtol=tol)
