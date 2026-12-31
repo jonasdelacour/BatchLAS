@@ -12,6 +12,7 @@
 #include <batchlas/blas/functions.hh>
 
 #include <python/batchlas/bindings/cuda.hh>
+#include <src/util/internal-api.hh>
 
 #include <algorithm>
 #include <array>
@@ -802,6 +803,7 @@ inline Queue& acquire_queue(const std::optional<std::string>& device_name, Backe
         it = cache.emplace(key, std::make_unique<Queue>(device, backend)).first;
     }
     last_queue() = it->second.get();
+    batchlas::detail::allocate_shared_on(device);  // operands and results of the call
     return *it->second;
 }
 

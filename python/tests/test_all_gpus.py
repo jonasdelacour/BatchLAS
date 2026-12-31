@@ -130,8 +130,8 @@ VENDOR_CALLS = {
 @pytest.mark.parametrize("op", VENDOR_CALLS)
 def test_vendor_route_on_one_gpu_after_the_other(op):
     """A cuBLAS handle belongs to one GPU, so a process-wide one breaks on the second."""
-    a = matrices((256,), 64, rows=64)
-    a = a @ a.swapaxes(1, 2) / 64 + np.eye(64, dtype=np.float32)
+    a = matrices((256,), 128, rows=128)  # below n = 128 the old handles went unnoticed
+    a = a @ a.swapaxes(1, 2) / 128 + np.eye(128, dtype=np.float32)
     with bl.route(op, "vendor"):
         first, second, both = (VENDOR_CALLS[op](a, device) for device in ("gpu:0", "gpu:1", "gpus"))
     np.testing.assert_allclose(second, first, rtol=1e-3, atol=1e-3)

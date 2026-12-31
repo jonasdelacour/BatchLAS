@@ -22,7 +22,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -144,15 +143,14 @@ inline void grid_barrier(const sycl::nd_item<1>& it, GridBarrierWord* bar, int g
 
 // Process-lifetime device scratch for the grid path (barrier words + partial
 // reduction slots). Deliberately NOT taken from the caller's BumpAllocator so
-// that no *_buffer_size query anywhere in the codebase changes meaning.
+// that no *_buffer_size query anywhere in the codebase changes meaning. One per thread: two
+// kernels at work at once must not share barrier words.
 inline void* acquire_grid_scratch(Queue& q, size_t bytes) {
-    static std::mutex m;
-    static void* ptr = nullptr;
-    static size_t cap = 0;
-    static bool has_ctx = false;
-    static sycl::context cached_ctx{};
+    static thread_local void* ptr = nullptr;
+    static thread_local size_t cap = 0;
+    static thread_local bool has_ctx = false;
+    static thread_local sycl::context cached_ctx{};
 
-    std::lock_guard<std::mutex> lk(m);
     const sycl::context cur_ctx = q->get_context();
     const bool ctx_changed = has_ctx && (cached_ctx != cur_ctx);
     if (ptr && (bytes > cap || ctx_changed)) {
