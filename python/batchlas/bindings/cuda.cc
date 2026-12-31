@@ -192,6 +192,9 @@ void cuda_copy_in(void* context, void* gpu, const void* host, std::size_t bytes)
     copy(context, bytes, "copy to the GPU", [&](std::size_t begin, std::size_t size) {
         return cuda().copy_in(reinterpret_cast<DevicePointer>(gpu) + begin, static_cast<const char*>(host) + begin, size);
     });
+    // The driver may return while the last bytes are still in its own buffer; a kernel on another stream
+    // would not wait for them.
+    cuda_wait(context);
 }
 
 void cuda_copy_out(void* context, void* host, const void* gpu, std::size_t bytes) {
