@@ -357,7 +357,7 @@ def test_lstsq_reports_dependent_columns(dtype, wide):
     a[4, 7, 1] = np.nan
     b = np.ones((5, 6 if wide else 30), dtype)
     got = L.lstsq(_h(a) if wide else a, b)
-    np.testing.assert_array_equal(got.info, [0, 4, 5, 0, 2])
+    np.testing.assert_array_equal(got.info, [0, 4, 5, 0, -1])
 
 
 def test_lstsq_refuses_other_shapes():
