@@ -149,7 +149,8 @@ dimension 0 is rounded up by DPC++ (`__pf_kernel_wrapper`), here to 65536, past 
 pinned blocked gesvd (float, \f$n = 40\f$) aborts from batch 65505. Sites: `src/ops/gesvd/ormbr/ormbr.cc:171`,
 `src/kernels/common/larft_wy.hh:116`, `src/ops/orgqr/kernels/orgqr_blocked.cc:226,256`,
 `src/ops/syev/kernels/uplo_mirror.cc:28`, `src/ops/syev/sytrd/band_reduction.cc` (nine launches),
-`src/ops/syev/sytrd/sytrd_sy2sb.cc:125`. **Workaround:** the blocked geqrf, orgqr, ormqr, gesvd and
+`src/ops/syev/sytrd/sytrd_sy2sb.cc:125`. The zeroing launch of native getri was one more, over a
+`range<2>`; it now runs in parts (`GetriCandidates.BatchPastTheGridLimitIsBitIdentical`). **Workaround:** the blocked geqrf, orgqr, ormqr, gesvd and
 syev (cta, blocked) part loops keep every part at `max_groups_yz / 2`; test
 `Gesvd*.BlockedPastTheGridIsBitIdentical`. syev two_stage (band_reduction, sy2sb) has no part loop.
 **Fix needs:** `nd_range` with an explicit local size, or the batch out of dimension 0.

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -28,6 +29,7 @@ struct CudaDriver {
     int (*ctx_synchronize)() = nullptr;
     int (*mem_alloc)(DevicePointer*, std::size_t) = nullptr;
     int (*mem_free)(DevicePointer) = nullptr;
+    int (*mem_info)(std::size_t*, std::size_t*) = nullptr;
     int (*copy_in)(DevicePointer, const void*, std::size_t) = nullptr;
     int (*copy_out)(void*, DevicePointer, std::size_t) = nullptr;
     bool usable = false;
@@ -47,6 +49,7 @@ struct CudaDriver {
         load(ctx_synchronize, "cuCtxSynchronize");
         load(mem_alloc, "cuMemAlloc_v2");
         load(mem_free, "cuMemFree_v2");
+        load(mem_info, "cuMemGetInfo_v2");
         load(copy_in, "cuMemcpyHtoD_v2");
         load(copy_out, "cuMemcpyDtoH_v2");
     }
@@ -96,6 +99,13 @@ public:
     void clear() {
         const std::lock_guard lock(mutex_);
         free_down_to(0);
+    }
+
+    std::size_t held(void* context) {
+        const std::lock_guard lock(mutex_);
+        std::size_t bytes = 0;
+        for (const Block& block : blocks_) bytes += block.context == context ? block.bytes : 0;
+        return bytes;
     }
 
 private:
@@ -169,6 +179,14 @@ std::shared_ptr<void> cuda_memory(void* context, std::size_t bytes) {
     return {reinterpret_cast<void*>(data), [context, bytes](void* p) {
         kept_blocks().give(context, reinterpret_cast<DevicePointer>(p), bytes);
     }};
+}
+
+std::optional<std::size_t> cuda_free_memory(void* context, bool release) {
+    if (!context) return std::nullopt;
+    if (release) kept_blocks().clear();
+    std::size_t free = 0, total = 0;
+    if (cuda().in_context(context, [&] { return cuda().mem_info(&free, &total); }) != 0) return std::nullopt;
+    return free + kept_blocks().held(context);
 }
 
 void cuda_copy_in(void* context, void* gpu, const void* host, std::size_t bytes) {
