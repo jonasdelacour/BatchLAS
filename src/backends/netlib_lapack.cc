@@ -26,6 +26,7 @@
 #include <batchlas/blas/functions/sygvd.hh>
 
 #include <src/backends/gemm_heterogeneous.hh>
+#include <src/backends/host_batch.hh>
 #include <src/backends/host_blas_health.hh>
 #include <src/util/template-instantiations.hh>
 #include <src/util/batch_mask.hh>
@@ -146,7 +147,8 @@ Event spmm_vendor(Queue& ctx,
             // a skip of the alpha TERM only: C is still written below, so
             // alpha == 0 && beta == 0 zeroes C rather than leaving it alone.
             const bool alpha_zero = (alpha == Scalar(0));
-            for (int b = 0; b < batch; ++b) {
+            const auto work = ::batchlas::detail::HostWork{0, true};
+            ::batchlas::detail::for_each_host_item(batch, work, [&](int b) {
                 auto A_b = A_view[b];
                 auto B_b = B_view[b];
                 auto C_b = C_view[b];
@@ -183,7 +185,7 @@ Event spmm_vendor(Queue& ctx,
                         C_b.at(row, col) = sum;
                     }
                 }
-            }
+            });
         } else {
             throw batchlas::unsupported("Unsupported sparse format for NETLIB spmm");
         }
@@ -253,7 +255,9 @@ Event gemm_vendor(Queue& ctx,
                 beta,
                 C_view.data_ptr(), C_view.ld());
         } else {
-            for (int i = 0; i < A_view.batch_size(); ++i) {
+            const auto work = ::batchlas::detail::host_product<Scalar>(
+                C_view.rows(), C_view.cols(), get_effective_dims(A_view, transA).second);
+            ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
                 auto A_i = A_view[i];
                 auto B_i = B_view[i];
                 auto C_i = C_view[i];
@@ -261,7 +265,7 @@ Event gemm_vendor(Queue& ctx,
                 auto [kB, n] = get_effective_dims(B_i, transB);
                 static_cast<void>(kB);
                 if (m == 0 || n == 0) {
-                    continue;
+                    return;
                 }
                 if (k == 0) {
                     for (int col = 0; col < n; ++col) {
@@ -269,7 +273,7 @@ Event gemm_vendor(Queue& ctx,
                             C_i.at(row, col) = beta == Scalar(0) ? Scalar(0) : C_i.at(row, col) * beta;
                         }
                     }
-                    continue;
+                    return;
                 }
                 call_backend_nh<Scalar, BackendLibrary::CBLAS>(
                     cblas_sgemm, cblas_dgemm, cblas_cgemm, cblas_zgemm,
@@ -280,7 +284,7 @@ Event gemm_vendor(Queue& ctx,
                     B_i.data_ptr(), B_i.ld(),
                     beta,
                     C_i.data_ptr(), C_i.ld());
-            }
+            });
         }
     });
 }
@@ -305,7 +309,8 @@ Event gemv_vendor(Queue& ctx,
         const int m = A_view.rows();
         const int n = A_view.cols();
         if (A_view.batch_size() > 1) {
-            for (int i = 0; i < A_view.batch_size(); ++i) {
+            const auto work = ::batchlas::detail::host_product<Scalar>(m, n, 1);
+            ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
                 auto Xi = X_view.batch_item(i);
                 auto Yi = Y_view.batch_item(i);
                 call_backend_nh<Scalar, BackendLibrary::CBLAS>(
@@ -322,7 +327,7 @@ Event gemv_vendor(Queue& ctx,
                     beta,
                     Yi.data_ptr(),
                     Yi.inc());
-            }
+            });
         } else {
             call_backend_nh<Scalar, BackendLibrary::CBLAS>(
                 cblas_sgemv, cblas_dgemv, cblas_cgemv, cblas_zgemv,
@@ -365,14 +370,16 @@ Event trsm_vendor(Queue& ctx,
     auto B_view = descrB;
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.trsm", [=] {
         const int batch = A_view.batch_size();
-        for (int b = 0; b < batch; ++b) {
+        const auto work = ::batchlas::detail::host_product<Scalar>(
+            B_view.rows(), B_view.cols(), A_view.rows() / 2.0);
+        ::batchlas::detail::for_each_host_item(batch, work, [&](int b) {
             auto Ab = A_view.batch_item(b);
             auto Bb = B_view.batch_item(b);
-            if (Bb.rows() == 0 || Bb.cols() == 0) continue;
+            if (Bb.rows() == 0 || Bb.cols() == 0) return;
             // BLAS: alpha == 0 sets B := 0 without reading A or B.
             if (alpha == Scalar(0)) {
                 for (int j = 0; j < Bb.cols(); ++j) std::fill_n(Bb.data_ptr() + std::ptrdiff_t(j) * Bb.ld(), Bb.rows(), Scalar(0));
-                continue;
+                return;
             }
             call_backend_nh<Scalar, BackendLibrary::CBLAS>(
                 cblas_strsm, cblas_dtrsm, cblas_ctrsm, cblas_ztrsm,
@@ -380,7 +387,7 @@ Event trsm_vendor(Queue& ctx,
                 Bb.rows(), Bb.cols(), alpha,
                 Ab.data_ptr(), Ab.ld(),
                 Bb.data_ptr(), Bb.ld());
-        }
+        });
     });
 }
 
@@ -426,9 +433,10 @@ Event symm_vendor(Queue& ctx,
                 C_i.ld());
         };
 
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+        const auto work = ::batchlas::detail::host_product<T>(m, n, A_view.rows());
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int batch) {
             launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
+        });
     });
 }
 
@@ -475,9 +483,10 @@ Event hemm_vendor(Queue& ctx,
                 C_i.ld());
         };
 
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+        const auto work = ::batchlas::detail::host_product<T>(m, n, A_view.rows());
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int batch) {
             launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
+        });
     });
 }
 
@@ -519,9 +528,10 @@ Event herk_vendor(Queue& ctx,
                 C_i.ld());
         };
 
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+        const auto work = ::batchlas::detail::host_product<T>(n, n, k / 2.0);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int batch) {
             launch_single(A_view[batch], C_view[batch]);
-        }
+        });
     });
 }
 
@@ -565,9 +575,10 @@ Event her2k_vendor(Queue& ctx,
                 C_i.ld());
         };
 
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+        const auto work = ::batchlas::detail::host_product<T>(n, n, k);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int batch) {
             launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
+        });
     });
 }
 
@@ -607,9 +618,10 @@ Event syrk_vendor(Queue& ctx,
                 C_i.ld());
         };
 
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+        const auto work = ::batchlas::detail::host_product<T>(n, n, k / 2.0);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int batch) {
             launch_single(A_view[batch], C_view[batch]);
-        }
+        });
     });
 }
 
@@ -654,9 +666,10 @@ Event syr2k_vendor(Queue& ctx,
                 C_i.ld());
         };
 
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+        const auto work = ::batchlas::detail::host_product<T>(n, n, k);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int batch) {
             launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
+        });
     });
 }
 
@@ -711,9 +724,10 @@ Event trmm_vendor(Queue& ctx,
                 C_i.ld());
         };
 
-        for (int batch = 0; batch < A_view.batch_size(); ++batch) {
+        const auto work = ::batchlas::detail::host_product<Scalar>(m, n, A_view.rows() / 2.0);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int batch) {
             launch_single(A_view[batch], B_view[batch], C_view[batch]);
-        }
+        });
     });
 }
 
@@ -735,15 +749,16 @@ Event sytrf_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     const bool want_info = info.size() >= static_cast<size_t>(A.batch_size());
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.sytrf", [=] {
         const int n = A_view.rows();
-        std::vector<int> p32(static_cast<size_t>(n));
-        for (int i = 0; i < A_view.batch_size(); ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;
+        const auto work = ::batchlas::detail::host_factorization<Scalar>(n, n, n / 6.0);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
+            std::vector<int> p32(static_cast<size_t>(n));
             auto st = call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_ssytrf, LAPACKE_dsytrf, LAPACKE_csytrf, LAPACKE_zsytrf, Layout::ColMajor, uplo, n,
                 A_view[i].data_ptr(), A_view.ld(), p32.data());
             std::copy(p32.begin(), p32.end(), piv.data() + static_cast<size_t>(i) * n);
             if (want_info) info[i] = static_cast<int32_t>(st);
-        }
+        });
     });
 }
 
@@ -762,17 +777,18 @@ Event sytrs_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     auto piv = pivots;
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.sytrs", [=] {
         const int n = A_view.rows();
-        std::vector<int> p32(static_cast<size_t>(n));
-        for (int i = 0; i < A_view.batch_size(); ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;
-            if (skip_info != nullptr && skip_info[i] != 0) continue;
+        const auto work = ::batchlas::detail::host_product<Scalar>(n, n, B_view.cols());
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
+            if (skip_info != nullptr && skip_info[i] != 0) return;
             const int64_t* const pi = piv.data() + static_cast<size_t>(i) * n;
+            std::vector<int> p32(static_cast<size_t>(n));
             for (int k = 0; k < n; ++k) p32[static_cast<size_t>(k)] = static_cast<int>(pi[k]);
             (void)call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_ssytrs, LAPACKE_dsytrs, LAPACKE_csytrs, LAPACKE_zsytrs, Layout::ColMajor, uplo, n,
                 B_view.cols(), A_view[i].data_ptr(), A_view.ld(), p32.data(),
                 B_view[i].data_ptr(), B_view.ld());
-        }
+        });
     });
 }
 
@@ -794,12 +810,13 @@ Event sygst_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     auto a = A;
     auto b = Bm;
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.sygst", [=] {
-        for (int i = 0; i < a.batch_size(); ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;
+        const auto work = ::batchlas::detail::host_factorization<Scalar>(a.rows(), a.rows(), a.rows());
+        ::batchlas::detail::for_each_host_item(a.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
             (void)call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_ssygst, LAPACKE_dsygst, LAPACKE_chegst, LAPACKE_zhegst, Layout::ColMajor, itype, uplo,
                 a.rows(), a[i].data_ptr(), a.ld(), b[i].data_ptr(), b.ld());
-        }
+        });
     });
 }
 
@@ -816,14 +833,16 @@ Event sygvd_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     const bool want_info = info.size() >= static_cast<size_t>(A.batch_size());
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.sygvd", [=] {
         const int n = a.rows();
-        for (int i = 0; i < a.batch_size(); ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;  // I4
+        const auto work = ::batchlas::detail::host_factorization<Scalar>(
+            n, n, (jobz == JobType::EigenVectors ? 10.0 : 3.0) * n);
+        ::batchlas::detail::for_each_host_item(a.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;  // I4
             auto st = call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_ssygvd, LAPACKE_dsygvd, LAPACKE_chegvd, LAPACKE_zhegvd, Layout::ColMajor, itype, jobz,
                 uplo, n, a[i].data_ptr(), a.ld(), b[i].data_ptr(), b.ld(),
                 base_float_ptr_convert(eig.subspan(static_cast<size_t>(i) * n).data()));
             if (want_info) info[i] = static_cast<int32_t>(st);
-        }
+        });
     });
 }
 
@@ -870,13 +889,15 @@ Event potrf_vendor(Queue& ctx,
                 A_view.rows(), A_view.data_ptr(), A_view.ld());
             if (want_info) info[0] = static_cast<int32_t>(st);
         } else {
-            for (int i = 0; i < A_view.batch_size(); ++i) {
+            const auto work = ::batchlas::detail::host_factorization<Scalar>(
+                A_view.rows(), A_view.rows(), A_view.rows() / 6.0);
+            ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
                 auto st = call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                     LAPACKE_spotrf, LAPACKE_dpotrf, LAPACKE_cpotrf, LAPACKE_zpotrf,
                     Layout::ColMajor, uplo,
                     A_view[i].rows(), A_view[i].data_ptr(), A_view[i].ld());
                 if (want_info) info[i] = static_cast<int32_t>(st);
-            }
+            });
         }
     });
 }
@@ -917,8 +938,10 @@ Event syev_vendor(Queue& ctx,
                 base_float_ptr_convert(eig.data()));
             if (want_info) info[0] = static_cast<int32_t>(st);
         } else {
-            for (int i = 0; i < A_view.batch_size(); ++i) {
-                if (mask != nullptr && mask[i] == 0) continue;
+            const auto work = ::batchlas::detail::host_factorization<Scalar>(
+                A_view.rows(), A_view.rows(), (jobtype == JobType::EigenVectors ? 9.0 : 2.0) * A_view.rows());
+            ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
+                if (mask != nullptr && mask[i] == 0) return;
                 auto st = call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                     LAPACKE_ssyev, LAPACKE_dsyev, LAPACKE_cheev, LAPACKE_zheev,
                     Layout::ColMajor, jobtype, uplo,
@@ -927,7 +950,7 @@ Event syev_vendor(Queue& ctx,
                     A_view[i].ld(),
                     base_float_ptr_convert(eig.subspan(i * A_view.rows()).data()));
                 if (want_info) info[i] = static_cast<int32_t>(st);
-            }
+            });
         }
     });
 }
@@ -1010,10 +1033,11 @@ Event gesvd_vendor(Queue& ctx,
 
     ctx.wait();
 
-    std::vector<typename base_type<Scalar>::type> superb(static_cast<std::size_t>(std::max(0, k - 1)));
     auto& A_mut = const_cast<MatrixView<Scalar, MatrixFormat::Dense>&>(A);
-    for (int b = 0; b < batch; ++b) {
-        if (mask != nullptr && mask[b] == 0) continue;
+    const auto work = ::batchlas::detail::host_factorization<Scalar>(
+        m, n, (jobu == SvdVectors::None && jobvh == SvdVectors::None ? 3.0 : 9.0) * k);
+    ::batchlas::detail::for_each_host_item(batch, work, [&](int b) {
+        if (mask != nullptr && mask[b] == 0) return;
         auto Ab = A_mut.batch_item(b);
         // A None side may be an empty view with batch size 1: never index it.
         using DenseView = MatrixView<Scalar, MatrixFormat::Dense>;
@@ -1021,6 +1045,7 @@ Event gesvd_vendor(Queue& ctx,
         const DenseView Vhb = jobvh != SvdVectors::None ? Vh.batch_item(b) : DenseView();
         typename base_type<Scalar>::type* sb = singular_values.data() + static_cast<std::size_t>(b) * static_cast<std::size_t>(k);
 
+        std::vector<typename base_type<Scalar>::type> superb(static_cast<std::size_t>(std::max(0, k - 1)));
         lapack_int info = 0;
         if constexpr (std::is_same_v<Scalar, float>) {
             info = LAPACKE_sgesvd(LAPACK_COL_MAJOR, lapack_jobu, lapack_jobvt, m, n,
@@ -1068,7 +1093,7 @@ Event gesvd_vendor(Queue& ctx,
         } else if (info != 0) {
             throw batchlas::convergence_error("gesvd_vendor (NETLIB): LAPACKE gesvd failed");
         }
-    }
+    });
 
     return ctx.create_event_after_external_work();
 }
@@ -1108,8 +1133,9 @@ Event getrs_vendor(Queue& ctx,
     ::batchlas::detail::narrow_pivots(ctx, piv, piv_i32, n, batch, mask);
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.getrs", [=] {
         int nrhs = B_view.cols();
-        for (int i = 0; i < A_view.batch_size(); ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;
+        const auto work = ::batchlas::detail::host_product<Scalar>(n, n, nrhs);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
             call_backend_nh<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_sgetrs, LAPACKE_dgetrs, LAPACKE_cgetrs, LAPACKE_zgetrs,
                 Layout::ColMajor,
@@ -1121,7 +1147,7 @@ Event getrs_vendor(Queue& ctx,
                 piv_i32.data() + i * n,
                 B_view[i].data_ptr(),
                 B_view.ld());
-        }
+        });
     });
 }
 
@@ -1164,8 +1190,9 @@ Event getrf_vendor(Queue& ctx,
     const bool want_info = info.size() >= static_cast<size_t>(batch);
 
     (void)::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.getrf", [=] {
-        for (int i = 0; i < batch; ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;
+        const auto work = ::batchlas::detail::host_factorization<Scalar>(m, n, mn / 3.0);
+        ::batchlas::detail::for_each_host_item(batch, work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
             auto st = call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_sgetrf, LAPACKE_dgetrf, LAPACKE_cgetrf, LAPACKE_zgetrf,
                 Layout::ColMajor,
@@ -1175,7 +1202,7 @@ Event getrf_vendor(Queue& ctx,
                 A_view.ld(),
                 piv_i32.data() + i * mn);
             if (want_info) info[i] = static_cast<int32_t>(st);
-        }
+        });
     });
     return ::batchlas::detail::widen_pivots(ctx, piv_i32, piv, mn, batch, mask);
 }
@@ -1221,8 +1248,9 @@ Event getri_vendor(Queue& ctx,
     (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(ctx, C_view, A_view);
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.getri", [=] {
         auto piv_in = piv.as_span<int64_t>();
-        for (int b = 0; b < batch; ++b) {
-            if (mask != nullptr && mask[b] == 0) continue;
+        const auto work = ::batchlas::detail::host_factorization<Scalar>(n, n, n * 0.7);
+        ::batchlas::detail::for_each_host_item(batch, work, [&](int b) {
+            if (mask != nullptr && mask[b] == 0) return;
             auto Cb = C_view[b];
             for (int i = 0; i < n; ++i) {
                 piv_i32[b * n + i] = static_cast<int>(piv_in[b * n + i]);
@@ -1236,7 +1264,7 @@ Event getri_vendor(Queue& ctx,
                 Cb.ld(),
                 piv_i32.data() + b * n);
             if (want_info) info[b] = static_cast<int32_t>(st);
-        }
+        });
     });
 }
 
@@ -1268,8 +1296,9 @@ Event geqrf_vendor(Queue& ctx,
     return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.geqrf", [=] {
         int m = A_view.rows();
         int n = A_view.cols();
-        for (int i = 0; i < A_view.batch_size(); ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;
+        const auto work = ::batchlas::detail::host_factorization<Scalar>(m, n, std::min(m, n));
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
             call_backend_nh<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_sgeqrf, LAPACKE_dgeqrf, LAPACKE_cgeqrf, LAPACKE_zgeqrf,
                 Layout::ColMajor,
@@ -1278,7 +1307,7 @@ Event geqrf_vendor(Queue& ctx,
                 A_view[i].data_ptr(),
                 A_view.ld(),
                 tau_view.data() + i * std::min(m, n));
-        }
+        });
     });
 }
 
@@ -1314,8 +1343,9 @@ Event orgqr_vendor(Queue& ctx,
         int m = A_view.rows();
         int n = A_view.cols();
         int k = std::min(m, n);
-        for (int i = 0; i < A_view.batch_size(); ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;
+        const auto work = ::batchlas::detail::host_factorization<Scalar>(m, n, k);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
             call_backend_nh<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_sorgqr, LAPACKE_dorgqr, LAPACKE_cungqr, LAPACKE_zungqr,
                 Layout::ColMajor,
@@ -1325,7 +1355,7 @@ Event orgqr_vendor(Queue& ctx,
                 A_view[i].data_ptr(),
                 A_view.ld(),
                 tau_view.data() + i * k);
-        }
+        });
     });
 }
 
@@ -1365,8 +1395,9 @@ Event ormqr_vendor(Queue& ctx,
         int m = C_view.rows();
         int n = C_view.cols();
         int k = std::min(A_view.rows(), A_view.cols());
-        for (int i = 0; i < A_view.batch_size(); ++i) {
-            if (mask != nullptr && mask[i] == 0) continue;
+        const auto work = ::batchlas::detail::host_product<Scalar>(m, n, 2.0 * k);
+        ::batchlas::detail::for_each_host_item(A_view.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
             call_backend_nh<Scalar, BackendLibrary::LAPACKE>(
                 LAPACKE_sormqr, LAPACKE_dormqr, LAPACKE_cunmqr, LAPACKE_zunmqr,
                 Layout::ColMajor,
@@ -1380,7 +1411,7 @@ Event ormqr_vendor(Queue& ctx,
                 tau_view.data() + i * k,
                 C_view[i].data_ptr(),
                 C_view.ld());
-        }
+        });
     });
 }
 

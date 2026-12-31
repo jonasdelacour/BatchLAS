@@ -67,6 +67,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Changed {#changelog-unreleased-changed}
 
+- On the CPU, a batch is shared between the processor cores, where LAPACK and BLAS took one matrix after another.
+  As many threads run as your BLAS would use, so `OMP_NUM_THREADS=1` keeps it to one
+  ([how it decides](design/runtime-internals.md#runtime-internals-host-batches)).
 - Python: NumPy arrays from 32 KB on go to an NVIDIA GPU and back with a driver copy and a kernel instead
   of element by element on one processor core, and `batchlas.linalg` keeps its operands in the GPU's own
   memory. The module holds on to at most 256 MB of GPU memory between calls for this.

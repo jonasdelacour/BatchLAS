@@ -184,6 +184,27 @@ probes a strided sample at \f$n \in \{128, 200, 512\}\f$ (64 and 256 happen to b
 double use. It never calls `setenv()`: OpenBLAS reads the variable in a library constructor.
 `BATCHLAS_BLAS_HEALTH=off|warn|error` (default `warn`); `off` is refused by the unsafe gate.
 
+## Host batches on every core {#runtime-internals-host-batches}
+
+`for_each_host_item` (`src/backends/host_batch.hh`) runs the LAPACKE and CBLAS calls of the `NETLIB`
+backend, one per matrix. A plain loop used one core, or let the BLAS start threads for matrices far too
+small for them. Each thread now takes whole matrices with one BLAS thread each. What it decides, and from what:
+
+- **How many threads**: as many as the BLAS would use, so `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and
+  `openblas_set_num_threads` hold here too, and 1 brings the plain loop back. The controls are looked up at run
+  time through the library that holds `cblas_sgemm`, because Python loads it outside the global scope.
+- **Long items** (over \f$3 \cdot 10^6\f$ multiplications) are shared at once. Products need four rounds
+  of matrices for that, because a BLAS runs one large product on all cores about as well; factorizations
+  need more than half as many matrices as threads.
+- **Short items** start in a plain loop for 30 us, which shows what the rest will take. Under 300 us no
+  thread is started, and \f$k\f$ threads are chosen to keep \f$k\f$ starts plus \f$1/k\f$ of the work shortest.
+- **When sharing loses**: OpenBLAS takes one lock of the whole process in every `potrf` and `getrf`, so tiny ones can be
+  slower on four cores than on one. The threads stop once they finish fewer items than the loop would have,
+  and that kind of call is left alone for a while. Nothing is stored between runs.
+
+Threads are started for each call: a pool would not survive `fork()` in Python, and one that sleeps between calls saved
+little. A second caller at the same time gets the plain loop. Guard: `host_batch_tests`.
+
 ## Build-time structure of the library {#runtime-internals-build-time-structure}
 
 `src/CMakeLists.txt` cuts the library into OBJECT libraries: `batchlas_core_obj`,
