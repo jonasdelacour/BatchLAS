@@ -23,8 +23,11 @@ returns NumPy arrays. Conventions:
   promoted to float64; two operands are promoted to their common dtype.
 - **info is always returned.** The C++ layer always fills a per-item status, so
   every factorisation and solve returns a named tuple whose last field is ``info``
-  (``0`` = success, ``i > 0`` as LAPACK) rather than raising: one bad item does not
-  discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``.
+  (``0`` = success, ``i > 0`` as LAPACK, ``-1`` = a NaN or an infinity in the matrix) rather
+  than raising: one bad item does not discard the rest of the batch. Check it, e.g.
+  ``np.all(result.info == 0)``. An item that failed, for example because its matrix holds a NaN
+  or is singular, is NaN in every result. ``qr`` cannot fail and has no ``info``; ``slogdet``
+  gives sign 0 for a singular item.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
 - **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
@@ -69,8 +72,11 @@ __all__ = [
     "EigvalshSubsetResult",
     "InvResult",
     "LUResult",
+    "LstsqResult",
     "MatrixFunctionResult",
+    "QRResult",
     "SVDResult",
+    "SlogdetResult",
     "SolveResult",
     "add",
     "axpby",
@@ -81,13 +87,16 @@ __all__ = [
     "eigvalsh",
     "gram",
     "inv",
+    "lstsq",
     "lu",
     "matmul",
     "matrix_function",
     "matvec",
     "multiply",
     "norm",
+    "qr",
     "scale",
+    "slogdet",
     "solve",
     "solve_spd",
     "solve_triangular",
@@ -128,6 +137,12 @@ class SolveResult(NamedTuple):
     info: Any
 
 
+class LstsqResult(NamedTuple):
+    x: np.ndarray
+    residuals: np.ndarray
+    info: np.ndarray
+
+
 class InvResult(NamedTuple):
     inverse: np.ndarray
     info: Any
@@ -136,6 +151,16 @@ class InvResult(NamedTuple):
 class MatrixFunctionResult(NamedTuple):
     value: np.ndarray
     info: Any
+
+
+class QRResult(NamedTuple):
+    Q: np.ndarray
+    R: np.ndarray
+
+
+class SlogdetResult(NamedTuple):
+    sign: Any
+    logabsdet: Any
 
 
 class SVDResult(NamedTuple):
@@ -377,7 +402,7 @@ def _splits(second: str | None = None) -> Any:
             if any(map(_on_gpu, operands)):
                 raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
             cores = [2] * len(operands)
-            if second == "x" or (function.__name__.startswith("solve")
+            if second == "x" or (function.__name__.startswith(("solve", "lstsq"))
                                  and np.ndim(operands[1]) in (1, np.ndim(operands[0]) - 1)):
                 cores[1] = 1
             return _split_over(_ext._equal_gpus(), function, operands, cores, options)
@@ -554,8 +579,8 @@ def eigvalsh(
     device: str | None = None,
 ) -> np.ndarray | EigvalshSubsetResult:
     """Eigenvalues of Hermitian ``a``, ascending. The full form returns an array (C++
-    ``linalg::eigvalsh`` reports no status); a subset returns ``EigvalshSubsetResult``. ``b`` as
-    eigh(); values are unspecified where ``b`` is not positive definite."""
+    ``linalg::eigvalsh`` reports no status), with NaN for an item that failed; a subset returns
+    ``EigvalshSubsetResult``. ``b`` as eigh()."""
     subset = _subset(subset_by_index, subset_by_value, lower)
     if b is not None:
         return _eigh_generalized(a, b, False, lower, subset, backend, device)[0]
@@ -569,7 +594,7 @@ def eigvalsh(
 @_splits("b")
 def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> SolveResult:
     """``x`` with ``op(a) x = b`` by LU with partial pivoting. ``info[b] = i > 0``: ``U[i-1, i-1]``
-    is exactly zero and that item's ``x`` is meaningless. A vector ``b`` is a column."""
+    is exactly zero and that item's ``x`` is NaN. A vector ``b`` is a column."""
     left, right, vector = _rhs(a, b, backend, device)
     x, info = _ext._linalg_solve(left.handle, right.handle, _trans(trans), *left.queue)
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
@@ -581,6 +606,21 @@ def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", devi
     left, right, vector = _rhs(a, b, backend, device)
     x, info = _ext._linalg_solve_spd(left.handle, right.handle, _uplo(lower), *left.queue)
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
+
+
+@_splits("b")
+def lstsq(a: Any, b: Any, *, backend: str = "auto", device: str | None = None) -> LstsqResult:
+    """Least squares: the ``x`` that minimises ``|b - a x|``, by QR, for ``a`` (m x n) of full rank. With
+    ``m < n``, the shortest ``x`` with ``a x = b``. A vector ``b`` is a column.
+
+    ``residuals`` holds ``|b - a x|**2`` per column of ``b``, 0 for ``m <= n``. ``info[b] = i > 0``: column
+    ``i`` of that item (row ``i`` for ``m < n``) depends on the ones before it, or holds a NaN, and its ``x``
+    is meaningless. ``numpy.linalg.lstsq`` uses the SVD instead and also takes such matrices.
+    """
+    left, right, vector = _rhs(a, b, backend, device)
+    x, residuals, info = _ext._linalg_lstsq(left.handle, right.handle, *left.queue)
+    return LstsqResult(_squeeze_column(right.out(x, 2), vector), _squeeze_column(right.out(residuals, 1), vector),
+                       left.out(info, 0))
 
 
 @_splits()
@@ -635,10 +675,29 @@ def svd(
 @_splits()
 def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     """Packed LU factors (L's unit diagonal implicit) and 1-based LAPACK pivots (int64), the
-    format ``batchlas.getrs``/``getri`` take. ``info[b] = i > 0``: ``U[i-1, i-1]`` is zero."""
+    format ``batchlas.getrs``/``getri`` take. ``info[b] = i > 0``: ``U[i-1, i-1]`` is zero; the
+    factors are still complete."""
     left = _Batched(a, backend, device)
     factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue)
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
+
+
+@_splits()
+def slogdet(a: Any, *, backend: str = "auto", device: str | None = None) -> SlogdetResult:
+    """Sign and natural logarithm of ``|det(a)|`` per item, as ``numpy.linalg.slogdet``: the determinant is
+    ``sign * exp(logabsdet)``. A singular item gives 0 and ``-inf``; for complex ``a`` the sign has modulus 1."""
+    left = _Batched(a, backend, device)
+    sign, logabsdet = _ext._linalg_slogdet(left.handle, *left.queue)
+    return SlogdetResult(left.out(sign, 0), left.out(logabsdet, 0))
+
+
+@_splits()
+def qr(a: Any, *, backend: str = "auto", device: str | None = None) -> QRResult:
+    """``a = Q R`` with orthonormal columns in ``Q`` (m x n) and upper triangular ``R`` (n x n), as
+    ``numpy.linalg.qr``; the diagonal of ``R`` can be negative. ``a`` needs at least as many rows as columns."""
+    left = _Batched(a, backend, device)
+    q, r = _ext._linalg_qr(left.handle, *left.queue)
+    return QRResult(left.out(q, 2), left.out(r, 2))
 
 
 @_splits()

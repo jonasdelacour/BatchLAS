@@ -18,6 +18,8 @@ set(EXTRA_SOURCES
     random_cond.cc
     transpose.cc
     elementwise.cc
+    slogdet.cc
+    lstsq.cc
     matrix_checks.cc
 )
 

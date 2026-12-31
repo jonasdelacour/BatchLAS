@@ -4,6 +4,8 @@
 #include <batchlas/config.hh>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -50,10 +52,11 @@
  * Every function here **enqueues and returns without waiting**, including the
  * value-returning ones: a returned matrix is readable only after `ctx.wait()`.
  * The exceptions are norm(), cond(), svd(), solve(), solve_spd(), solve_symmetric(),
- * inv(), qr(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
+ * inv(), qr(), slogdet(), lstsq(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
  * wait because they free local scratch on return. A
  * wrapper with more than one launch orders them itself, so an out-of-order Queue
- * is safe. Factorisations and solves return a per-item `info`. Inputs are never
+ * is safe. Factorisations and solves return a per-item `info`, which is -1 for an item whose
+ * matrix holds a NaN or an infinity. Inputs are never
  * modified, except by the `_into` forms (which write their last matrix argument)
  * and scale(). A value-returning call allocates its result, so prefer the `_into`
  * forms in an inner loop. A batch mask on an operand applies to the whole call: an
@@ -111,6 +114,12 @@ using copy_strided_into = Event(Queue&,
                                 int64_t,
                                 int64_t,
                                 const MatrixView<Scalar, MatrixFormat::Dense>&);
+
+template <typename Scalar>
+using flag_broken = Event(Queue&,
+                          const MatrixView<Scalar, MatrixFormat::Dense>&,
+                          Span<int32_t>,
+                          std::optional<Uplo>);
 }  // namespace sig
 
 /// @brief Elementwise \f$C := A \circ B\f$ for \f$\circ\f$ = Op, per batch item.
@@ -184,6 +193,21 @@ BATCHLAS_API Event copy_strided_into(Queue& ctx,
                                      int64_t col_stride,
                                      int64_t batch_stride,
                                      const MatrixView<Scalar, MatrixFormat::Dense>& C);
+
+/// @brief Sets `info[b] = -1` for every item of A that holds a NaN or an infinity; leaves the others.
+///
+/// Launch it after the solver: several kernels report success for such an item and return ordinary-looking
+/// numbers. An item that A's batch mask switches off is not looked at.
+/// @param[in]     ctx   in-order queue the kernel is enqueued on
+/// @param[in]     A     the caller's matrices
+/// @param[in,out] info  per-item status, one entry per item of A
+/// @param[in]     uplo  the only triangle to look at, or empty for the whole matrix
+/// @return              event of the enqueued kernel
+template <typename Scalar>
+BATCHLAS_API Event flag_broken(Queue& ctx,
+                               const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                               Span<int32_t> info,
+                               std::optional<Uplo> uplo = std::nullopt);
 
 /// @brief \f$C := A + B\f$ elementwise; see elementwise_into().
 /// @param[in]  ctx  queue the kernel is enqueued on
@@ -291,6 +315,19 @@ inline UnifiedVector<T> per_item(size_t size, Span<const std::uint8_t> mask) {
 template <typename Scalar>
 inline Matrix<Scalar, MatrixFormat::Dense> like(const MatrixView<Scalar, MatrixFormat::Dense>& A) {
     return Matrix<Scalar, MatrixFormat::Dense>(A.rows(), A.cols(), A.batch_size());
+}
+
+/// @brief Overwrites the values of every item that failed with NaN; for calls that return no info.
+/// @param[in,out] values  `values.size() / info.size()` entries per item, readable on the host
+/// @param[in]     info    per-item status; non-zero marks a failed item
+template <typename Real>
+inline void nan_where_failed(UnifiedVector<Real>& values, const UnifiedVector<int32_t>& info) {
+    const size_t per_item = info.size() == 0 ? 0 : values.size() / info.size();
+    for (size_t b = 0; b < info.size(); ++b) {
+        if (info[b] != 0) {
+            std::fill_n(values.data() + b * per_item, per_item, std::numeric_limits<Real>::quiet_NaN());
+        }
+    }
 }
 
 /// @brief Runs a wrapper body through on_in_order_queue, draining its queue if the body throws.
@@ -544,6 +581,7 @@ inline Cholesky<Scalar> cholesky(Queue& ctx,
         const auto Fv = detail::result(q, F, mask);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Fv, A);
         (void)potrf(q, Fv, PotrfOptions{.uplo = uplo, .info = info.to_span()});
+        (void)flag_broken(q, A, info.to_span(), uplo);
         // Vendor Upper potrf overwrites the other triangle; zero it for a clean factor.
         return triangular_mask_into<Scalar>(q, Fv, Fv, uplo, 0);
     });
@@ -556,7 +594,8 @@ inline Cholesky<Scalar> cholesky(Queue& ctx,
 /// @param[in] ctx   queue; supplies the backend and the arena
 /// @param[in] A     batch of \f$n \times n\f$ matrices; the `uplo` triangle is read
 /// @param[in] uplo  triangle of A that is read
-/// @return          real vector of `n * batch_size` values, item \f$b\f$ at offset `b * n`
+/// @return          real vector of `n * batch_size` values, item \f$b\f$ at offset `b * n`; NaN for an
+///                  item that syev() reports as failed
 template <typename Scalar>
 inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
                                                                 const MatrixView<Scalar, MatrixFormat::Dense>& A,
@@ -564,15 +603,18 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
     const auto mask = A.batch_mask();
     auto W = detail::per_item<typename base_type<Scalar>::type>(
         static_cast<size_t>(A.rows()) * static_cast<size_t>(A.batch_size()), mask);
+    auto info = detail::per_item<int32_t>(static_cast<size_t>(A.batch_size()), mask);
     auto work = detail::like(A);
     (void)detail::ordered(ctx, [&](Queue& q) {
         const auto work_v = work.view().with_batch_mask(mask);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, work_v, A);
         (void)work_v.hermitize(q, uplo);
-        (void)syev(q, work_v, W.to_span(), {.jobz = JobType::NoEigenVectors, .uplo = uplo});
+        (void)syev(q, work_v, W.to_span(), {.jobz = JobType::NoEigenVectors, .uplo = uplo, .info = info.to_span()});
+        (void)flag_broken(q, A, info.to_span(), uplo);
         q.wait();  // ~Matrix frees `work` without waiting
         return q.get_event();
     });
+    detail::nan_where_failed(W, info);
     return W;
 }
 
@@ -610,8 +652,8 @@ inline Eigh<Scalar> eigh(Queue& ctx,
         (void)Vv.hermitize(q, uplo);
         auto lease = q.workspace(
             syev_buffer_size(q, Vv, W.to_span(), JobType::EigenVectors, uplo));
-        return syev(q, Vv, W.to_span(), JobType::EigenVectors, uplo, lease.span(),
-                    info.to_span());
+        (void)syev(q, Vv, W.to_span(), JobType::EigenVectors, uplo, lease.span(), info.to_span());
+        return flag_broken(q, A, info.to_span(), uplo);
     });
     return Eigh<Scalar>{std::move(W), std::move(V), std::move(info)};
 }
@@ -642,6 +684,10 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigh_generalized(
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Vv, A);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Fv, B);
         (void)sygvd(q, Vv, Fv, W.to_span(), {.itype = itype, .jobz = jobz, .uplo = uplo, .info = info});
+        if (!info.empty()) {
+            (void)flag_broken(q, A.with_batch_mask(mask), info, uplo);
+            (void)flag_broken(q, B.with_batch_mask(mask), info, uplo);
+        }
         q.wait();  // ~Matrix frees `factor` without waiting
         return q.get_event();
     });
@@ -677,8 +723,8 @@ inline Eigh<Scalar> eigh(Queue& ctx,
 
 /// @brief Eigenvalues only of the generalized problem, ascending per item (SciPy `eigvalsh(a, b)`).
 ///
-/// **Blocks** before returning. Reports no status: an item whose B is not positive definite has
-/// unspecified values, so use the generalized eigh() when B may fail.
+/// **Blocks** before returning. Reports no status: an item that fails, such as one whose B is not
+/// positive definite, has NaN values.
 /// @param[in] ctx    queue; supplies the backend and the arena
 /// @param[in] A      batch of \f$n \times n\f$ matrices; the `uplo` triangle is read
 /// @param[in] B      batch of \f$n \times n\f$ positive-definite matrices, same batch size; the `uplo`
@@ -694,7 +740,10 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
                                                                 int itype = 1) {
     const auto mask = detail::shared_mask("eigvalsh", A, B);
     auto work = detail::like(A);
-    return detail::eigh_generalized(ctx, A, B, work, Span<int32_t>{}, JobType::NoEigenVectors, uplo, itype, mask);
+    auto info = detail::per_item<int32_t>(static_cast<size_t>(A.batch_size()), mask);
+    auto W = detail::eigh_generalized(ctx, A, B, work, info.to_span(), JobType::NoEigenVectors, uplo, itype, mask);
+    detail::nan_where_failed(W, info);
+    return W;
 }
 
 /// @brief Result of matrix_function().
@@ -727,7 +776,8 @@ inline MatrixFunction<Scalar> matrix_function(Queue& ctx,
     auto F = detail::like(A);
     auto info = detail::per_item<int32_t>(static_cast<size_t>(A.batch_size()), mask);
     (void)detail::ordered(ctx, [&](Queue& q) {
-        return syfn(q, A, detail::result(q, F, mask), fn, {.uplo = uplo, .info = info.to_span()});
+        (void)syfn(q, A, detail::result(q, F, mask), fn, {.uplo = uplo, .info = info.to_span()});
+        return flag_broken(q, A, info.to_span(), uplo);
     });
     return MatrixFunction<Scalar>{std::move(F), std::move(info)};
 }
@@ -783,8 +833,9 @@ inline EighSubset<Scalar> eigh_subset(Queue& ctx,
             vectors ? result(q, r.vectors, mask) : MatrixView<Scalar, MatrixFormat::Dense>();
         auto lease = q.workspace(syevx_buffer_size(q, A, r.values.to_span(), r.count.to_span(),
                                                    static_cast<size_t>(k), jobz, V, subset));
-        return syevx(q, A, r.values.to_span(), r.count.to_span(), static_cast<size_t>(k),
-                     lease.span(), jobz, V, subset, r.info.to_span());
+        (void)syevx(q, A, r.values.to_span(), r.count.to_span(), static_cast<size_t>(k),
+                    lease.span(), jobz, V, subset, r.info.to_span());
+        return flag_broken(q, A, r.info.to_span(), Uplo::Lower);
     });
     return r;
 }
@@ -867,6 +918,7 @@ inline Solve<Scalar> solve(Queue& ctx,
             (void)::batchlas::getrf(q, LUv, pivots, info.to_span());
             (void)getrs(q, LUv, Xv, pivots, {.trans = trans});
         }
+        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span());
         q.wait();  // ~Matrix frees `LU` without waiting
         return q.get_event();
     });
@@ -900,6 +952,7 @@ inline Solve<Scalar> solve_spd(Queue& ctx,
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Xv, B);
         auto lease = q.workspace(posv_buffer_size(q, Fv, Xv, uplo));
         (void)posv(q, Fv, Xv, uplo, lease.span(), info.to_span());
+        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), uplo);
         q.wait();  // ~Matrix frees `F` without waiting
         return q.get_event();
     });
@@ -934,6 +987,7 @@ inline Solve<Scalar> solve_symmetric(Queue& ctx,
         auto pivot_bytes = q.workspace(n_pivots * sizeof(int64_t));
         Span<int64_t> pivots(reinterpret_cast<int64_t*>(pivot_bytes.data()), n_pivots);
         (void)sysv(q, Fv, Xv, pivots, {.uplo = uplo, .info = info.to_span()});
+        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), uplo);
         q.wait();  // ~Matrix frees `F` without waiting
         return q.get_event();
     });
@@ -1004,6 +1058,7 @@ inline Inv<Scalar> inv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>
         Span<int64_t> pivots(reinterpret_cast<int64_t*>(pivot_bytes.data()), n_pivots);
         (void)::batchlas::getrf(q, LUv, pivots, info.to_span());
         (void)getri(q, LUv, Av, pivots);
+        (void)flag_broken(q, A, info.to_span());
         q.wait();  // ~Matrix frees `LU` without waiting
         return q.get_event();
     });
@@ -1128,6 +1183,7 @@ inline Svd<Scalar> svd(Queue& ctx,
             (void)::batchlas::gesvd(q, work_v, S.to_span(), Uv, Vhv, opts.jobu, opts.jobvh,
                                     lease.span(), info.to_span());
         }
+        (void)flag_broken(q, A, info.to_span(), opts.hermitian_uplo);
         q.wait();  // ~Matrix frees `work` without waiting
         return q.get_event();
     });
@@ -1171,10 +1227,28 @@ inline Lu<Scalar> lu(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& 
     (void)detail::ordered(ctx, [&](Queue& q) {
         const auto LUv = detail::result(q, LU, mask);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, LUv, A);
-        return ::batchlas::getrf(q, LUv, pivots.to_span(), info.to_span());
+        (void)::batchlas::getrf(q, LUv, pivots.to_span(), info.to_span());
+        return flag_broken(q, A, info.to_span());
     });
     return Lu<Scalar>{std::move(LU), std::move(pivots), std::move(info)};
 }
+
+/// @brief Result of slogdet(), one entry per item: \f$\det A = \mathrm{sign} \cdot e^{\mathrm{logabsdet}}\f$.
+template <typename Scalar>
+struct Slogdet {
+    UnifiedVector<Scalar> sign;  ///< \f$\pm 1\f$, a complex number of modulus 1, or 0 for a singular item
+    UnifiedVector<typename base_type<Scalar>::type> logabsdet;  ///< \f$\log|\det A|\f$; \f$-\infty\f$ if singular
+};
+
+/// @brief Sign and logarithm of the determinant, which itself overflows easily; A is not modified.
+///
+/// Uses lu(). **Blocks** before returning (the factors must outlive the kernels).
+/// @param[in] ctx  queue; supplies the backend
+/// @param[in] A    batch of \f$n \times n\f$ matrices; an empty matrix has determinant 1
+/// @return         sign and logarithm per item, ready on return
+/// @throws batchlas::invalid_argument if `A` is not square
+template <typename Scalar>
+BATCHLAS_API Slogdet<Scalar> slogdet(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A);
 
 /// @brief Result of qr().
 template <typename Scalar>
@@ -1211,6 +1285,31 @@ inline Qr<Scalar> qr(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& 
     });
     return Qr<Scalar>{std::move(Q), std::move(R)};
 }
+
+/// @brief Result of lstsq().
+template <typename Scalar>
+struct Lstsq {
+    Matrix<Scalar, MatrixFormat::Dense> x;  ///< the solution, \f$n \times n_{rhs}\f$ per item
+    /// \f$\|b_j - A x_j\|_2^2\f$, \f$n_{rhs}\f$ per item, item after item; 0 when \f$m \le n\f$.
+    UnifiedVector<typename base_type<Scalar>::type> residuals;
+    /// 0, or \f$i > 0\f$: column i of A (row i when \f$m < n\f$) depends on the ones before it to working
+    /// precision, or holds a NaN. That item's `x` and `residuals` are not meaningful.
+    UnifiedVector<int32_t> info;
+};
+
+/// @brief Least squares: the x that minimises \f$\|b - Ax\|_2\f$ for A of full rank, by QR.
+///
+/// With more columns than rows, the shortest x with \f$Ax = b\f$. Neither A nor B is modified.
+/// **Blocks** before returning (its factors must outlive the kernels).
+/// @param[in] ctx  queue; supplies the backend and the arena
+/// @param[in] A    batch of \f$m \times n\f$ matrices
+/// @param[in] B    right-hand sides, \f$m \times n_{rhs}\f$ per item, same batch size
+/// @return         solution, squared residuals and per-item info, ready on return
+/// @throws batchlas::invalid_argument if the rows or batch sizes of `A` and `B` differ
+template <typename Scalar>
+BATCHLAS_API Lstsq<Scalar> lstsq(Queue& ctx,
+                                 const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                                 const MatrixView<Scalar, MatrixFormat::Dense>& B);
 
 /// @}
 
