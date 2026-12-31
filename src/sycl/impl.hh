@@ -154,7 +154,7 @@ void run_native(Q& q, F f) {
 #endif
         });
     }, /*traced=*/false);
-    // Deferred: wait, because the error must reach the caller and the caller's static vendor
+    // Deferred: wait, because the error must reach the caller and the caller's vendor
     // handle must never be used by two threads at once.
     if (!state->done.load(std::memory_order_acquire)) e.wait();
     if (!state->done.load(std::memory_order_acquire))

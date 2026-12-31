@@ -83,6 +83,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- One process can use several NVIDIA GPUs with the vendor routes. The first GPU a cuBLAS, cuSOLVER or cuSPARSE
+  route ran on got its handle, and the same route on another GPU then failed with
+  `CUDA_ERROR_ILLEGAL_ADDRESS`. Queues of different threads no longer share a handle either.
 - `bdsqr`, `sytrd_blocked` and `sytrd_sy2sb` honour the increment of their vector arguments. They read
   and wrote the entries as if they were adjacent, so a call with `inc > 1` got wrong numbers without an
   error, or `bdsqr` reported that it did not converge.

@@ -31,7 +31,7 @@ template <Backend B, typename Scalar>
 size_t potrf_vendor_buffer_size(Queue& ctx,
                         const MatrixView<Scalar, MatrixFormat::Dense>& A,
                         Uplo uplo) {
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
     int size = 0;
     if (A.batch_size() == 1) {
@@ -55,7 +55,7 @@ Event potrf_vendor(Queue& ctx,
                 Span<std::byte> workspace,
                 Span<int32_t> info_out) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::potrf, "potrf_vendor", B, descrA);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     BumpAllocator pool(workspace);
     // Keep `backend::`: the VENDOR query, never the public facade one (unqualified lookup found
     // the facade and silently passed cuSOLVER a native size). evidence: docs/perf/dispatch.md#dispatch-buffer-size-queries-and-the-route-they-size
@@ -96,7 +96,7 @@ Event syev_vendor(Queue& ctx,
                   Span<std::byte> workspace,
                   Span<int32_t> info_out) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::syev, "syev_vendor", B, descrA);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);  // for the in-function bufferSize queries below
     BumpAllocator pool(workspace);
     size_t l_work_device_bytes = 0;
@@ -227,7 +227,7 @@ size_t syev_vendor_buffer_size(Queue& ctx,
                                Span<typename base_type<Scalar>::type> eigenvalues,
                                JobType jobtype,
                                Uplo uplo) {
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
     size_t l_work_device_bytes = 0;
     size_t l_work_host_bytes = 0;
@@ -354,7 +354,7 @@ size_t gesvd_vendor_buffer_size(Queue& ctx,
             "(requires m <= 32, n <= 32 and a tightly packed batch)");
     }
 
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
 
     const int m = static_cast<int>(A.rows());
@@ -463,7 +463,7 @@ Event gesvd_vendor(Queue& ctx,
         throw batchlas::invalid_argument("gesvd_vendor (CUSOLVER): U must be a tightly packed batch");
     }
 
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);  // for the in-function bufferSize query below
     BumpAllocator pool(workspace);
 

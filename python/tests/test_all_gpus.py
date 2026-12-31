@@ -28,8 +28,8 @@ def parts(request, monkeypatch):
     return ["cpu"] * 3
 
 
-def matrices(batch, cols=N, seed=0):
-    return np.random.default_rng(seed).standard_normal((*batch, N, cols)).astype(np.float32)
+def matrices(batch, cols=N, seed=0, rows=N):
+    return np.random.default_rng(seed).standard_normal((*batch, rows, cols)).astype(np.float32)
 
 
 def spd(batch, seed=0):
@@ -112,6 +112,30 @@ def test_an_error_in_a_part_reaches_the_caller(parts):
     with pytest.raises((ValueError, bl.BatchLASException)):
         la.cholesky(np.ones((7, 3, 4), np.float32), device="gpus")
     assert np.all(la.cholesky(spd((7,)), device="gpus").info == 0)
+
+
+VENDOR_CALLS = {
+    "gemm": lambda a, d: la.matmul(a, a, device=d),
+    "getrs": lambda a, d: la.solve(a, a[..., :2], device=d).x,
+    "getrf": lambda a, d: la.lu(a, device=d).lu,
+    "getri": lambda a, d: la.inv(a, device=d).inverse,
+    "potrf": lambda a, d: la.cholesky(a, device=d).factor,
+    "trsm": lambda a, d: la.solve_triangular(a, a, device=d),
+    "syev": lambda a, d: la.eigh(a, device=d).eigenvalues,
+    "gesvd": lambda a, d: la.svd(a, compute_uv=False, device=d).S,
+}
+
+
+@pytest.mark.skipif(len(GPUS) < 2, reason="needs two equal GPUs")
+@pytest.mark.parametrize("op", VENDOR_CALLS)
+def test_vendor_route_on_one_gpu_after_the_other(op):
+    """A cuBLAS handle belongs to one GPU, so a process-wide one breaks on the second."""
+    a = matrices((256,), 64, rows=64)
+    a = a @ a.swapaxes(1, 2) / 64 + np.eye(64, dtype=np.float32)
+    with bl.route(op, "vendor"):
+        first, second, both = (VENDOR_CALLS[op](a, device) for device in ("gpu:0", "gpu:1", "gpus"))
+    np.testing.assert_allclose(second, first, rtol=1e-3, atol=1e-3)
+    np.testing.assert_allclose(both, first, rtol=1e-3, atol=1e-3)
 
 
 def test_threads_give_the_results_of_one_thread():

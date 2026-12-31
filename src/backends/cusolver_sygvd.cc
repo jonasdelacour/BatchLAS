@@ -20,7 +20,7 @@ template <Backend B, typename Scalar>
 int sygvd_lwork(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, const MatrixView<Scalar,
                 MatrixFormat::Dense>& Bm,
                 Span<typename base_type<Scalar>::type> w, int itype, JobType jobz, Uplo uplo) {
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
     int lwork = 0;
     call_backend<Scalar, BackendLibrary::CUSOLVER, B>(cusolverDnSsygvd_bufferSize, cusolverDnDsygvd_bufferSize,
@@ -69,7 +69,7 @@ Event sygvd_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
                    Span<std::byte> workspace,
                    Span<int32_t> info_out) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::sygvd, "sygvd_vendor", B, A, Bm);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     BumpAllocator pool(workspace);
     const auto l = sygvd_vendor_layout<B, Scalar>(ctx, pool, A, Bm, w, itype, jobz, uplo, info_out);
     const int lwork = static_cast<int>(l.work.size());

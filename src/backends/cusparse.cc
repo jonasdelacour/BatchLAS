@@ -232,7 +232,7 @@ Event spmm_vendor(Queue& ctx,
            Transpose transB,
            Span<std::byte> workspace) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::spmm, "spmm_vendor", B, A, B_mat, C);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
 
     SpmmCsrBatchPlan plan;
     if constexpr (MFormat == MatrixFormat::CSR) {
@@ -313,7 +313,7 @@ size_t spmm_vendor_buffer_size(Queue& ctx,
                       Scalar beta,
                       Transpose transA,
                       Transpose transB) {
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
 
     SpmmCsrBatchPlan plan;
