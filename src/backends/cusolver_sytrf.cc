@@ -20,7 +20,7 @@ namespace {
 
 template <Backend B, typename Scalar>
 int sytrf_lwork(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A) {
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
     int lwork = 0;
     call_backend<Scalar, BackendLibrary::CUSOLVER, B>(cusolverDnSsytrf_bufferSize, cusolverDnDsytrf_bufferSize,
@@ -60,7 +60,7 @@ template <Backend B, typename Scalar>
 Event sytrf_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, Span<int64_t> pivots,
                    Span<std::byte> workspace, Span<int32_t> info_out) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::sytrf, "sytrf_vendor", B, A);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     BumpAllocator pool(workspace);
     const auto l = sytrf_vendor_layout<B, Scalar>(ctx, pool, A, info_out);
     const int lwork = static_cast<int>(l.work.size());

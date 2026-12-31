@@ -69,9 +69,11 @@ public:
         if (!device_) return dense_matrix_to_numpy_t(c, &queue_);
         DenseMatrix rows = make_operand<T>(queue_, c.batch_size(), c.cols(), c.rows());  // its columns are c's rows
         const auto to = rows.view<T>();
-        const WaitOnUnwind guard(queue_);
-        (void)linalg::copy_strided_into<T>(queue_, c.view().data_ptr(), c.view().ld(), 1, c.view().stride(), to);
-        queue_.wait();
+        unlocked([&] {
+            const WaitOnUnwind guard(queue_);
+            (void)linalg::copy_strided_into<T>(queue_, c.view().data_ptr(), c.view().ld(), 1, c.view().stride(), to);
+            queue_.wait();
+        });
         return py::cast(make_device_array(queue_, std::move(rows), to.data_ptr(), {c.batch_size(), c.rows(), c.cols()}));
     }
 

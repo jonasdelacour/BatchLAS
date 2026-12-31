@@ -12,6 +12,7 @@
 #include <batchlas/blas/functions.hh>
 
 #include <python/batchlas/bindings/cuda.hh>
+#include <src/util/internal-api.hh>
 
 #include <algorithm>
 #include <array>
@@ -20,12 +21,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -719,13 +724,26 @@ inline Device resolve_device(const std::optional<std::string>& device_name) {
     if (value == "cpu" || value == "gpu" || value == "accelerator") {
         return Device(value);
     }
-    // "gpu:N", from the array a call was given (gpu_arrays.cc); not a documented spelling.
-    if (value.size() == 5 && value.starts_with("gpu:") && std::isdigit(static_cast<unsigned char>(value[4]))) {
-        const std::vector<Device> gpus = Device::get_devices(DeviceType::GPU);
-        const std::size_t index = static_cast<std::size_t>(value[4] - '0');
-        if (index < gpus.size()) return gpus[index];
+    // "gpu:N", from the array a call was given (gpu_arrays.cc) or from equal_gpus(); not a documented spelling.
+    const std::vector<Device> gpus = Device::get_devices(DeviceType::GPU);
+    for (std::size_t index = 0; index < gpus.size(); ++index) {
+        if (value == "gpu:" + std::to_string(index)) return gpus[index];
     }
     throw py::value_error("device must be one of: default, cpu, gpu, accelerator");
+}
+
+// The `device=` spellings of the first GPU and of every GPU like it. The compute capability tells a
+// CUDA device from the same card listed again by another backend.
+inline std::vector<std::string> equal_gpus() {
+    std::vector<std::string> names;
+    const std::vector<Device> gpus = Device::get_devices(DeviceType::GPU);
+    for (std::size_t index = 0; index < gpus.size(); ++index) {
+        if (gpus[index].get_name() == gpus[0].get_name() &&
+            gpus[index].cuda_compute_capability() == gpus[0].cuda_compute_capability()) {
+            names.push_back("gpu:" + std::to_string(index));
+        }
+    }
+    return names;
 }
 
 inline std::string device_cache_key(const std::optional<std::string>& device_name) {
@@ -743,7 +761,7 @@ inline Queue*& last_queue() {
     return queue;
 }
 
-// One Queue per (device, backend), created on first use and reused thereafter.
+// One Queue per (device, backend, thread), created on first use and reused thereafter.
 //
 // This is a cache rather than a fresh Queue per call for three reasons:
 //
@@ -762,10 +780,9 @@ inline Queue*& last_queue() {
 // for no benefit -- the process is ending regardless. The map is heap-allocated
 // and leaked so neither it nor the Queues it owns are destroyed.
 //
-// Thread safety: these bindings never release the GIL, so calls into BatchLAS
-// are serialised and the shared arena only ever has one user at a time. Adding
-// a py::gil_scoped_release around any call below would break that assumption and
-// require per-thread queues.
+// Thread safety: a Queue belongs to the thread that made it, so each thread has its own, and the
+// batchlas.linalg calls release the GIL while they compute. The cache itself is only touched with
+// the GIL held. A new thread often gets a finished one's id, and with it that thread's queues.
 inline Queue& acquire_queue(const std::optional<std::string>& device_name, Backend backend) {
     const Device device = resolve_device(device_name);  // validates the name
 
@@ -775,10 +792,10 @@ inline Queue& acquire_queue(const std::optional<std::string>& device_name, Backe
         throw_not_implemented("requested backend is not available in this build");
     }
 
-    using Key = std::pair<std::string, Backend>;
+    using Key = std::tuple<std::string, Backend, std::thread::id>;
     static auto& cache = *new std::map<Key, std::unique_ptr<Queue>>();
 
-    const Key key{device_cache_key(device_name), backend};
+    const Key key{device_cache_key(device_name), backend, std::this_thread::get_id()};
     auto it = cache.find(key);
     if (it == cache.end()) {
         // Backend::Auto is passed through rather than resolved here: the Queue
@@ -788,7 +805,16 @@ inline Queue& acquire_queue(const std::optional<std::string>& device_name, Backe
         it = cache.emplace(key, std::make_unique<Queue>(device, backend)).first;
     }
     last_queue() = it->second.get();
+    batchlas::detail::allocate_shared_on(device);  // operands and results of the call
     return *it->second;
+}
+
+// Runs `f`, which must not touch Python, without the GIL: calls from several threads then overlap,
+// each on its own thread's queue (acquire_queue).
+template <typename F>
+auto unlocked(F&& f) {
+    const py::gil_scoped_release release;
+    return f();
 }
 
 // One side of a host copy: element (i, j) of item b is at data + b * item + i * row + j * col bytes.
@@ -893,16 +919,19 @@ void copy_from_numpy(py::array array, const MatrixView<Scalar, MatrixFormat::Den
             constexpr std::ptrdiff_t size = sizeof(Scalar);
             const HostSide<const char> from = side();
             cuda_copy_in(gpu.context, staged.get(), from.data, bytes);
-            const WaitOnUnwind guard(*gpu.queue);
-            (void)linalg::copy_strided_into<Scalar>(*gpu.queue, static_cast<const Scalar*>(staged.get()), from.row / size,
-                                                    from.col / size, from.item / size, out);
-            gpu.queue->wait();
+            unlocked([&] {
+                const WaitOnUnwind guard(*gpu.queue);
+                (void)linalg::copy_strided_into<Scalar>(*gpu.queue, static_cast<const Scalar*>(staged.get()),
+                                                        from.row / size, from.col / size, from.item / size, out);
+                gpu.queue->wait();
+            });
             return;
         }
     }
     const HostSide<const char> from = side();
-    const py::gil_scoped_release unlocked;
-    copy_on_host<Scalar>(from, host_side<Scalar, char>(out), out.batch_size(), out.rows(), out.cols());
+    unlocked([&] {
+        copy_on_host<Scalar>(from, host_side<Scalar, char>(out), out.batch_size(), out.rows(), out.cols());
+    });
 }
 
 // Matrix::clone() copies on the host, which would fetch the pages back from the GPU.
@@ -1173,13 +1202,29 @@ inline SparseMatrix sparse_matrix_batch_from_sequence(const py::sequence& items)
     });
 }
 
+// What makes this thread's result arrays, called as maker(element count, dtype), or null for new ones. A
+// call split over several GPUs (linalg.py) has each part write into its slice of one array this way.
+inline PyObject*& result_maker() {
+    static thread_local PyObject* maker = nullptr;
+    return maker;
+}
+
+// An unfilled, C-contiguous array of `core` shape for each item, without the batch axis when there is one item.
+template <typename Scalar>
+py::array_t<Scalar> new_result(int batch, std::vector<py::ssize_t> core) {
+    if (batch != 1) core.insert(core.begin(), batch);
+    if (PyObject* maker = result_maker()) {
+        const auto count = std::accumulate(core.begin(), core.end(), py::ssize_t{1}, std::multiplies<>());
+        return py::array_t<Scalar>(py::handle(maker)(count, py::dtype::of<Scalar>()).attr("reshape")(core));
+    }
+    return py::array_t<Scalar>(core);
+}
+
 // A finished matrix as (rows, cols), or (batch, rows, cols) when it holds more than one item.
 template <typename Scalar>
 py::array_t<Scalar> dense_matrix_to_numpy_t(const DenseMatrixT<Scalar>& matrix, Queue* queue = nullptr) {
     const int batch = matrix.batch_size(), rows = matrix.rows(), cols = matrix.cols();
-    std::vector<py::ssize_t> shape{rows, cols};
-    if (batch != 1) shape.insert(shape.begin(), batch);
-    py::array_t<Scalar> out(shape);
+    py::array_t<Scalar> out = new_result<Scalar>(batch, {rows, cols});
     if (out.size() == 0) return out;
     const std::size_t bytes = static_cast<std::size_t>(out.size()) * sizeof(Scalar);
     const GpuCopy gpu(queue, bytes);
@@ -1188,25 +1233,24 @@ py::array_t<Scalar> dense_matrix_to_numpy_t(const DenseMatrixT<Scalar>& matrix, 
         const MatrixView<Scalar, MatrixFormat::Dense> swapped(static_cast<Scalar*>(staged.get()), cols, rows, cols,
                                                               rows * cols, batch);
         const auto from = matrix.view();
-        const WaitOnUnwind guard(*gpu.queue);
-        (void)linalg::copy_strided_into<Scalar>(*gpu.queue, from.data_ptr(), from.ld(), 1, from.stride(), swapped);
-        gpu.queue->wait();
+        unlocked([&] {
+            const WaitOnUnwind guard(*gpu.queue);
+            (void)linalg::copy_strided_into<Scalar>(*gpu.queue, from.data_ptr(), from.ld(), 1, from.stride(), swapped);
+            gpu.queue->wait();
+        });
         cuda_copy_out(gpu.context, out.mutable_data(), staged.get(), bytes);
         return out;
     }
     constexpr std::ptrdiff_t size = sizeof(Scalar);
     const HostSide<char> to{reinterpret_cast<char*>(out.mutable_data()), rows * (cols * size), cols * size, size};
-    const py::gil_scoped_release unlocked;
-    copy_on_host<Scalar>(host_side<Scalar, const char>(matrix.view()), to, batch, rows, cols);
+    unlocked([&] { copy_on_host<Scalar>(host_side<Scalar, const char>(matrix.view()), to, batch, rows, cols); });
     return out;
 }
 
 // Finished, packed values: `size` for each item, without the batch axis when there is one item.
 template <typename Scalar>
 py::array_t<Scalar> packed_to_numpy(const Scalar* values, int size, int batch, Queue* queue = nullptr) {
-    std::vector<py::ssize_t> shape{size};
-    if (batch != 1) shape.insert(shape.begin(), batch);
-    py::array_t<Scalar> out(shape);
+    py::array_t<Scalar> out = new_result<Scalar>(batch, {size});
     const auto count = static_cast<std::size_t>(out.size());
     if (const GpuCopy gpu(queue, count * sizeof(Scalar)); gpu.context) {
         cuda_copy_out(gpu.context, out.mutable_data(), values, count * sizeof(Scalar));
@@ -1252,9 +1296,7 @@ py::array_t<Scalar> dense_vector_to_numpy_t(const Vector<Scalar>& vector, Queue*
     if (vector.inc() == 1 && (batch == 1 || vector.stride() == size)) {
         return packed_to_numpy<Scalar>(data.data(), size, batch, queue);
     }
-    std::vector<py::ssize_t> shape{size};
-    if (batch != 1) shape.insert(shape.begin(), batch);
-    py::array_t<Scalar> out(shape);
+    py::array_t<Scalar> out = new_result<Scalar>(batch, {size});
     Scalar* to = out.mutable_data();
     for (int item = 0; item < batch; ++item) {
         for (int index = 0; index < size; ++index) {

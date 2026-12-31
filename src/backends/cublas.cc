@@ -52,7 +52,7 @@ Event gemm_vendor_impl(Queue& ctx,
                        Transpose transA,
                        Transpose transB,
                        ComputePrecision precision) {
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
 
     if (!gemm_batch_dimensions_compatible(A, B, C, transA, transB)) {
         throw batchlas::invalid_argument("gemm: incompatible matrix dimensions");
@@ -139,7 +139,7 @@ Event symm_vendor_impl(Queue& ctx,
                        Scalar beta,
                        Side side,
                        Uplo uplo) {
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
 
     const auto [m, n, k] = shape::validate_product<batchlas::invalid_argument>("symm", A, B, C, side);
     (void)k;  // cublas?symm takes A's order from side, not as an argument
@@ -189,7 +189,7 @@ Event hemm_vendor(Queue& ctx,
                        Side side,
                        Uplo uplo) {
     ::batchlas::detail::refuse_batch_mask<T>(Op::hemm, "hemm_vendor", Back, A, B, C);
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
 
     const auto [m, n, k] = shape::validate_product<batchlas::invalid_argument>("hemm", A, B, C, side);
     (void)k;  // cublas?hemm takes A's order from side
@@ -223,7 +223,7 @@ Event herk_vendor(Queue& ctx,
                   Uplo uplo,
                   Transpose transA) {
     ::batchlas::detail::refuse_batch_mask<T>(Op::herk, "herk_vendor", Back, A, C);
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
 
     const auto [n, k] = shape::validate_rank_k<batchlas::invalid_argument>("herk", A, C, transA, /*hermitian=*/true);
     // The two real slots have no callee: BLAS has no real ?herk (that is syrk), and T is complex.
@@ -256,7 +256,7 @@ Event her2k_vendor(Queue& ctx,
                    Uplo uplo,
                    Transpose transA) {
     ::batchlas::detail::refuse_batch_mask<T>(Op::her2k, "her2k_vendor", Back, A, B, C);
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
 
     const auto [n, k] = shape::validate_rank_2k<batchlas::invalid_argument>("her2k", A, B, C, transA, /*hermitian=*/true);
 
@@ -294,7 +294,7 @@ Event syrk_vendor_impl(Queue& ctx,
                        Scalar beta,
                        Uplo uplo,
                        Transpose transA) {
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
 
     const auto [n, k] = shape::validate_rank_k<batchlas::invalid_argument>("syrk", A, C, transA, /*hermitian=*/false);
 
@@ -340,7 +340,7 @@ Event syr2k_vendor_impl(Queue& ctx,
                         Scalar beta,
                         Uplo uplo,
                         Transpose transA) {
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
 
     const auto [n, k] = shape::validate_rank_2k<batchlas::invalid_argument>("syr2k", A, B, C, transA, /*hermitian=*/false);
 
@@ -388,7 +388,7 @@ Event trmm_vendor_impl(Queue& ctx,
                        Uplo uplo,
                        Transpose transA,
                        Diag diag) {
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
 
     const auto [m, n, k] = shape::validate_product<batchlas::invalid_argument>("trmm", A, B, C, side);
     (void)k;
@@ -435,7 +435,7 @@ Event gemv_vendor(Queue& ctx,
     Scalar beta,
     Transpose transA) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::gemv, "gemv_vendor", B, A, X, Y);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     auto m = A.rows();
     auto n = A.cols();
     auto batch_size = A.batch_size();
@@ -464,7 +464,7 @@ Event trsm_vendor(Queue& ctx,
                Diag diag,
                Scalar alpha) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::trsm, "trsm_vendor", Back, A, B);
-    static LinalgHandle<Back> handle;
+    LinalgHandle<Back> handle(ctx);
     auto [kB, n] = get_effective_dims(B, Transpose::NoTrans);
     auto batch_size = A.batch_size();
     trsm_validate_params(A, B, side, uplo, transA, diag);
@@ -605,14 +605,14 @@ Event geqrf_vendor(Queue& ctx,
     Span<Scalar> tau,
     Span<std::byte> workspace) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::geqrf, "geqrf_vendor", B, A);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     auto m = A.rows();
     auto n = A.cols();
     auto k = std::min(m, n);
     auto batch_size = A.batch_size();
     auto pool = BumpAllocator(workspace);
     if (batch_size <= 1) {
-        handle.setStream(ctx);  // the query below runs on whatever stream the static handle last had
+        handle.setStream(ctx);  // the query below runs on whatever stream the handle last had
         cusolverDnParams_t params;
         check_status(cusolverDnCreateParams(&params));
         try {
@@ -670,7 +670,7 @@ template <Backend B, typename Scalar>
 size_t geqrf_vendor_buffer_size(Queue& ctx,
     const MatrixView<Scalar, MatrixFormat::Dense>& A,
     Span<Scalar> tau) {
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
     auto m = A.rows();
     auto n = A.cols();
@@ -701,7 +701,7 @@ Event ormqr_vendor(Queue& ctx,
             Span<Scalar> tau,
             Span<std::byte> workspace) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::ormqr, "ormqr_vendor", B, A, C);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     auto m = C.rows();
     auto n = C.cols();
     auto k = std::min(A.rows(), A.cols());
@@ -754,7 +754,7 @@ size_t ormqr_vendor_buffer_size(Queue& ctx,
                          Side side,
                          Transpose trans,
                          Span<Scalar> tau) {
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
     auto m = C.rows();
     auto n = C.cols();
@@ -786,7 +786,7 @@ Event orgqr_vendor(Queue& ctx,
             Span<Scalar> tau,
             Span<std::byte> workspace) {
     ::batchlas::detail::refuse_batch_mask<Scalar>(Op::orgqr, "orgqr_vendor", B, A);
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     auto m = A.rows();
     auto n = A.cols();
     auto k = std::min(m, n);
@@ -831,7 +831,7 @@ template <Backend B, typename Scalar>
 size_t orgqr_vendor_buffer_size(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A,
                          Span<Scalar> tau) {
-    static LinalgHandle<B> handle;
+    LinalgHandle<B> handle(ctx);
     handle.setStream(ctx);
     auto m = A.rows();
     auto n = A.cols();
@@ -862,7 +862,7 @@ Event getrs_vendor(Queue& ctx,
     Span<int64_t> pivots,
     Span<std::byte> workspace) {
         ::batchlas::detail::refuse_batch_mask<Scalar>(Op::getrs, "getrs_vendor", Back, A, B);
-        static LinalgHandle<Back> handle;
+        LinalgHandle<Back> handle(ctx);
         auto n = A.rows();
         auto nrhs = B.cols();
         auto batch_size = A.batch_size();
@@ -907,7 +907,7 @@ Event getrf_vendor(Queue& ctx,
     Span<std::byte> workspace,
     Span<int32_t> info_out) {
         ::batchlas::detail::refuse_batch_mask<Scalar>(Op::getrf, "getrf_vendor", B, A);
-        static LinalgHandle<B> handle;
+        LinalgHandle<B> handle(ctx);
         auto n = A.rows();
         auto batch_size = A.batch_size();
         auto pool = BumpAllocator(workspace);
@@ -947,7 +947,7 @@ Event getri_vendor(Queue& ctx,
         if (A.data_ptr() == C.data_ptr()) {
             throw batchlas::invalid_argument("getri_vendor (CUBLAS): cublas<t>getriBatched is out of place; C aliases A");
         }
-        static LinalgHandle<B> handle;
+        LinalgHandle<B> handle(ctx);
         auto n = A.rows();
         auto batch_size = A.batch_size();
         auto pool = BumpAllocator(workspace);
@@ -973,7 +973,7 @@ Event getri_vendor(Queue& ctx,
 template <Backend B, typename Scalar>
 size_t getri_vendor_buffer_size(Queue& ctx,
     const MatrixView<Scalar, MatrixFormat::Dense>& A) {
-        static LinalgHandle<B> handle;
+        LinalgHandle<B> handle(ctx);
         handle.setStream(ctx);
         auto n = A.rows();
         auto batch_size = A.batch_size();

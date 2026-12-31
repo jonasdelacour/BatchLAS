@@ -153,9 +153,7 @@ Event ortho(Queue& ctx,
     // Else we find the orthonormal basis of the row space
     using float_t = typename base_type<Scalar>::type;
     constexpr auto fmt = MatrixFormat::Dense;
-    static LinalgHandle<B> handle;
     auto batch_size = A.batch_size();
-    handle.setStream(ctx);
     BumpAllocator pool(workspace);
     auto [m, k] = get_effective_dims(A, transA);
     if (ortho_force_householder(ctx)) {

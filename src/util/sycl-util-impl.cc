@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include <sycl/sycl.hpp>
+#include <atomic>
+#include <mutex>
 #include <numeric>
+#include <optional>
 #include <unordered_map>
 #include <exception>
 #include <limits>
@@ -9,6 +12,7 @@
 #include <batchlas/util/sycl-span.hh>
 #include <batchlas/util/sycl-vector.hh>
 #include <src/queue.hh>
+#include <src/util/internal-api.hh>
 #include <batchlas/backend_config.h>
 
 // SYCL 2020 leaves mem_advise's advice values implementation-defined; the
@@ -39,13 +43,60 @@ constexpr std::ostream& operator<<(std::ostream& os, const std::array<U, N>& arr
     return os;
 }
 
+// Shared memory is made for the first GPU, or for the one the thread named with allocate_shared_on().
+// Memory of another device than the first is listed, because it is freed in that device's context and
+// a UnifiedVector has no room to say so without an ABI change.
+namespace {
+
+thread_local std::optional<Device> t_shared_device;
+
+struct ElsewhereMemory {
+    std::mutex mutex;
+    std::unordered_map<const void*, Device> device_of;
+    std::atomic<std::size_t> count{0};  // lets a program on one device skip the lock
+};
+ElsewhereMemory& elsewhere() {
+    static auto& memory = *new ElsewhereMemory();  // leaked: a static vector may be freed at exit
+    return memory;
+}
+
+void free_shared(void* p) {
+    Device dev = Device::default_device();
+    if (auto& other = elsewhere(); other.count.load(std::memory_order_acquire) > 0) {
+        const std::lock_guard lock(other.mutex);
+        if (const auto it = other.device_of.find(p); it != other.device_of.end()) {
+            dev = it->second;
+            other.device_of.erase(it);
+            other.count.fetch_sub(1, std::memory_order_release);
+        }
+    }
+    sycl::free(p, QueueImpl::shared_context(dev));
+}
+
+}  // namespace
+
+void detail::allocate_shared_on(const Device& device) {
+    // Only CUDA's shared memory can be used from every device.
+    if (device.cuda_compute_capability() > 0) {
+        t_shared_device = device;
+    } else {
+        t_shared_device.reset();
+    }
+}
+
 template <typename T>
 T* UnifiedVector<T>::alloc_shared(size_t n) {
-    Device dev = Device::default_device();
-    const auto& ctx = QueueImpl::shared_context(dev);
+    const Device first = Device::default_device();
+    const Device dev = t_shared_device.value_or(first);
     const sycl::device sycl_dev = QueueImpl::device_arrays.at(static_cast<int>(dev.type)).at(dev.idx);
-    T* p = sycl::malloc_shared<T>(n, sycl_dev, ctx);
+    T* p = sycl::malloc_shared<T>(n, sycl_dev, QueueImpl::shared_context(dev));
     if (!p && n > 0) throw std::bad_alloc();
+    if (p && (dev.idx != first.idx || dev.type != first.type)) {
+        auto& other = elsewhere();
+        const std::lock_guard lock(other.mutex);
+        other.device_of.insert_or_assign(p, dev);
+        other.count.fetch_add(1, std::memory_order_release);
+    }
     return p;
 }
 
@@ -65,10 +116,8 @@ UnifiedVector<T>::UnifiedVector(const UnifiedVector<T>& other) : UnifiedVector<T
 template <typename T>
 UnifiedVector<T>::~UnifiedVector() {
     if (!data_) return;
-    Device dev = Device::default_device();
-    const auto& ctx = QueueImpl::shared_context(dev);
     try {
-        sycl::free(data_, ctx);
+        free_shared(data_);
     } catch (...) {
         // Destructors must not throw; runtime may report prior async device failures here.
     }
@@ -78,9 +127,8 @@ template <typename T>
 void UnifiedVector<T>::resize(size_t new_size) {
     if (new_size > capacity_) {
         T* new_data = alloc_shared(new_size);
-        const auto& ctx = QueueImpl::shared_context(Device::default_device());
         memcpy(new_data, data_, size_*sizeof(T));
-        if (data_) sycl::free(data_, ctx);
+        if (data_) free_shared(data_);
         data_ = new_data;
         capacity_ = new_size;
     }
@@ -127,9 +175,8 @@ template <typename T>
 void UnifiedVector<T>::resize(size_t new_size, T val) {
     if (new_size > capacity_) {
         T* new_data = alloc_shared(new_size);
-        const auto& ctx = QueueImpl::shared_context(Device::default_device());
         memcpy(new_data, data_, size_*sizeof(T));
-        if (data_) sycl::free(data_, ctx);
+        if (data_) free_shared(data_);
         data_ = new_data;
         capacity_ = new_size;
         std::generate(data_ + size_ , data_ + new_size, [val]{return val;});
@@ -141,7 +188,6 @@ template <typename T>
 void UnifiedVector<T>::resize(size_t new_size, size_t front, size_t back, size_t seg_size) {
     if (new_size > capacity_) {
         T* new_data = alloc_shared(new_size);
-        const auto& ctx = QueueImpl::shared_context(Device::default_device());
         std::fill_n(new_data, new_size, T{});
         if (capacity_ > 0) {
             auto n_first_segment = back < front ? capacity_ - front : (back - front + seg_size);
@@ -151,7 +197,7 @@ void UnifiedVector<T>::resize(size_t new_size, size_t front, size_t back, size_t
             memcpy(new_data, data_ + front, n_first_segment*sizeof(T));
             if ( back < front) memcpy(new_data + n_first_segment, data_, (back + seg_size)*sizeof(T));
         }
-        if (data_) sycl::free(data_, ctx);
+        if (data_) free_shared(data_);
         data_ = new_data;
         size_ = new_size;
         capacity_ = new_size;
@@ -162,9 +208,8 @@ template <typename T>
 void UnifiedVector<T>::reserve(size_t new_capacity) {
     if (new_capacity > capacity_) {
         T* new_data = alloc_shared(new_capacity);
-        const auto& ctx = QueueImpl::shared_context(Device::default_device());
         memcpy(new_data, data_, size_*sizeof(T));
-        if (data_) sycl::free(data_, ctx);
+        if (data_) free_shared(data_);
         data_ = new_data;
         capacity_ = new_capacity;
     }
@@ -176,8 +221,7 @@ UnifiedVector<T>& UnifiedVector<T>::operator=(const UnifiedVector<T>& other) {
     // allocation leaves this vector unchanged.
     if (capacity_ < other.capacity_) {
         T* new_data = alloc_shared(other.capacity_);
-        const auto& ctx = QueueImpl::shared_context(Device::default_device());
-        if (data_) sycl::free(data_, ctx);
+        if (data_) free_shared(data_);
         data_ = new_data;
         capacity_ = other.capacity_;
     }

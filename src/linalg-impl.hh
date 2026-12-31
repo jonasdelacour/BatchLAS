@@ -9,6 +9,8 @@
 #include <execution>
 #include <type_traits>
 #include <memory>
+#include <utility>
+#include <vector>
 
 // Math-library includes are keyed on the LIBRARY axis, never the device family; the CUDA runtime
 // stays on the family flag. evidence: docs/design/vendor-independence.md#vendor-independence-headers-keyed-on-the-library-axis
@@ -795,13 +797,13 @@ auto enum_convert(Args&&... args) {
 
 #if BATCHLAS_HAS_CUBLAS && BATCHLAS_HAS_CUSPARSE && BATCHLAS_HAS_CUSOLVER
 
-    template <>
-    struct LinalgHandle<Backend::CUDA> {
+    // The three libraries' handles, made for the GPU whose context is current.
+    struct CudaLibraryHandles {
         cublasHandle_t blas_handle_;
         cusparseHandle_t sparse_handle_;
         cusolverDnHandle_t solver_handle_;
 
-        LinalgHandle() {
+        CudaLibraryHandles() {
             cudaDeviceSynchronize();
             auto blas_status = cublasCreate(&blas_handle_);
             if (blas_status != CUBLAS_STATUS_SUCCESS)
@@ -825,13 +827,13 @@ auto enum_convert(Args&&... args) {
             cudaDeviceSynchronize();
         }
 
-        LinalgHandle(const LinalgHandle&) = delete;
-        LinalgHandle& operator=(const LinalgHandle&) = delete;
+        CudaLibraryHandles(const CudaLibraryHandles&) = delete;
+        CudaLibraryHandles& operator=(const CudaLibraryHandles&) = delete;
 
-        LinalgHandle(LinalgHandle&& other) = delete;
-        LinalgHandle& operator=(LinalgHandle&& other) = delete;
+        CudaLibraryHandles(CudaLibraryHandles&& other) = delete;
+        CudaLibraryHandles& operator=(CudaLibraryHandles&& other) = delete;
 
-        ~LinalgHandle() {
+        ~CudaLibraryHandles() {
             cudaDeviceSynchronize();
             auto blas_status = cublasDestroy(blas_handle_);
             if (blas_status != CUBLAS_STATUS_SUCCESS) {
@@ -849,6 +851,34 @@ auto enum_convert(Args&&... args) {
                                        std::to_string(static_cast<int>(solver_status)));
             }
             cudaDeviceSynchronize();
+        }
+    };
+
+    // The calling thread's handles for the queue's GPU: the libraries bind a handle to the GPU it was made
+    // on, and take calls on it from one thread at a time. Not owning, so run_native's closures copy it.
+    template <>
+    struct LinalgHandle<Backend::CUDA> {
+        cublasHandle_t blas_handle_;
+        cusparseHandle_t sparse_handle_;
+        cusolverDnHandle_t solver_handle_;
+
+        explicit LinalgHandle(Queue& ctx) {
+            const CudaLibraryHandles& own = of_this_thread(ctx);
+            blas_handle_ = own.blas_handle_;
+            sparse_handle_ = own.sparse_handle_;
+            solver_handle_ = own.solver_handle_;
+        }
+
+        static const CudaLibraryHandles& of_this_thread(Queue& ctx) {
+            thread_local std::vector<std::pair<sycl::device, std::shared_ptr<CudaLibraryHandles>>> made;
+            const sycl::device device = ctx->get_device();
+            for (const auto& [of, handles] : made) {
+                if (of == device) return *handles;
+            }
+            auto slot = std::make_shared<std::shared_ptr<CudaLibraryHandles>>();
+            impl::run_native<impl::Native::Cuda>(  // which makes the GPU's context current
+                *ctx, [slot](auto) { *slot = std::make_shared<CudaLibraryHandles>(); });
+            return *made.emplace_back(device, *slot).second;
         }
 
         inline constexpr operator cublasHandle_t() const {
@@ -873,14 +903,6 @@ auto enum_convert(Args&&... args) {
             cusparseSetStream(sparse_handle_, stream);
             cusolverDnSetStream(solver_handle_, stream);
         }
-    };
-#elif BATCHLAS_HAS_CUDA_BACKEND
-    // CUDA without all math libraries: no handles, but the type must be COMPLETE (native TUs such
-    // as ortho.cc declare one). evidence: docs/design/vendor-independence.md#vendor-independence-headers-keyed-on-the-library-axis
-    template <>
-    struct LinalgHandle<Backend::CUDA> {
-        void setStream(const Queue&) {}
-        void setStream(cudaStream_t) {}
     };
 #endif
 #if BATCHLAS_HAS_ROCM_BACKEND
@@ -921,19 +943,6 @@ auto enum_convert(Args&&... args) {
         }
     };
 
-#endif
-#if BATCHLAS_HAS_SYCL_BACKEND
-// No vendor library, so no handles; complete because native TUs (ortho.cc) declare one.
-template <>
-struct LinalgHandle<Backend::SYCL> {
-    void setStream(const Queue&) {}
-};
-#endif
-#if BATCHLAS_HAS_HOST_BACKEND
-template <>
-struct LinalgHandle<Backend::NETLIB>{
-    void setStream(const Queue& ctx) {}
-};
 #endif
 
 template <typename KernelName>

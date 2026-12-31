@@ -143,9 +143,9 @@ The math-library includes in `src/linalg-impl.hh` (`<cublas_v2.h>`, `<cusparse.h
 `<cusolverDn.h>`, `<lapacke.h>`, `<cblas.h>`) and the CUDA handle types are guarded by
 `BATCHLAS_HAS_<LIB>`, not by the family flag, because a CUDA device with no math libraries is valid.
 `cuda_runtime.h` and `<cuComplex.h>` stay on the family flag (streams, device queries, the
-pointer-cast helpers). A CUDA device without the libraries still gets a complete
-`LinalgHandle<Backend::CUDA>` with no vendor handles, because native TUs declare one
-(`src/ops/ortho/ortho.cc`). The ROCm headers are still on `BATCHLAS_HAS_ROCM_BACKEND` (unverified:
+pointer-cast helpers). `LinalgHandle<Backend::CUDA>` exists only with the libraries, and only the
+vendor TUs use it: it names the handles of the calling thread for the queue's GPU, because the
+libraries bind a handle to one GPU and to one calling thread at a time. The ROCm headers are still on `BATCHLAS_HAS_ROCM_BACKEND` (unverified:
 no AMD GPU here). Symbols follow the same split; see
 [runtime internals](runtime-internals.md#runtime-internals-vendor-tus-instantiate-only-vendor-symbols).
 

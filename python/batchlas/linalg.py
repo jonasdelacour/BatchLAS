@@ -27,6 +27,12 @@ returns NumPy arrays. Conventions:
   discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
+- **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
+  every GPU of the same model as the first, and returns the results in the usual order. It pays off
+  when one GPU needs several milliseconds for the batch; below that ``"gpu"`` can be faster. For
+  NumPy arrays, and not for the elementwise functions.
+- **Threads.** Calls from several Python threads run at the same time. Each thread keeps its own
+  workspace memory on the device.
 
 Elementwise ``add``, ``subtract``, ``multiply``, ``divide``, ``axpby`` and ``scale``
 are the top-level functions, re-exported here.
@@ -34,8 +40,13 @@ are the top-level functions, re-exported here.
 
 from __future__ import annotations
 
+import functools
+import inspect
+import itertools
 import sys
-from typing import Any, NamedTuple
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, NamedTuple
 
 import numpy as np
 
@@ -272,6 +283,110 @@ def _squeeze_column(x: np.ndarray, vector: bool) -> np.ndarray:
     return x[..., 0] if vector else x
 
 
+@functools.cache
+def _gpu_worker(index: int) -> ThreadPoolExecutor:
+    """The one thread that calls GPU ``index``: a queue belongs to its thread, so calls reuse it."""
+    return ThreadPoolExecutor(1, thread_name_prefix=f"batchlas-gpu-{index}")
+
+
+def _run_parts(jobs: list[Callable[[], Any]]) -> list[Any]:
+    """Run job ``i`` on the thread of GPU ``i``; wait for all of them before raising an error."""
+    futures = [_gpu_worker(index).submit(job) for index, job in enumerate(jobs)]
+    for future in futures:
+        future.exception()
+    return [future.result() for future in futures]
+
+
+class _SharedResults:
+    """The result arrays of a split call: every part gets its slice of the same ones, in the order it asks."""
+
+    def __init__(self, count: int):
+        self.count = count
+        self.arrays: list[np.ndarray] = []
+        self.lock = threading.Lock()
+
+    def run(self, function: Any, operands: list[np.ndarray], start: int, stop: int, options: dict[str, Any]) -> Any:
+        order = itertools.count()
+
+        def slice_of_next(size: int, dtype: np.dtype) -> np.ndarray:
+            per_item = size // (stop - start)
+            with self.lock:
+                index = next(order)
+                if index == len(self.arrays):
+                    self.arrays.append(np.empty(per_item * self.count, dtype))
+            return self.arrays[index][start * per_item:stop * per_item]
+
+        _ext._make_results_with(slice_of_next)
+        try:
+            return function(*(array[start:stop] for array in operands), **options)
+        finally:
+            _ext._make_results_with(None)
+
+    def join(self, parts: list[np.ndarray] | list[None], batch_shape: tuple[int, ...]) -> Any:
+        first = parts[0]
+        if first is None:
+            return None
+        whole = next((array for array in self.arrays if all(part.base is array for part in parts)), None)
+        if whole is None:
+            joined = np.concatenate(parts)
+        else:  # the first part starts the array, and the others follow it
+            offset = first.__array_interface__["data"][0] - whole.__array_interface__["data"][0]
+            joined = np.ndarray((self.count,) + first.shape[1:], first.dtype, whole, offset, first.strides)
+        return joined.reshape(batch_shape + joined.shape[1:])
+
+
+def _split_over(gpus: list[str], function: Any, operands: list[Any], cores: list[int], options: dict[str, Any]) -> Any:
+    """``function`` on equal parts of the batch, one per GPU. ``cores``: the matrix or vector axes of each operand."""
+    arrays = [np.asarray(operand) for operand in operands]
+    batches = {array.shape[:array.ndim - core] for array, core in zip(arrays, cores)} - {()}
+    count = int(np.prod(next(iter(batches), (1,))))
+    parts = min(len(gpus), count)
+    if parts < 2 or len(batches) > 1 or any(array.ndim < core for array, core in zip(arrays, cores)):
+        return function(*operands, device="gpu", **options)  # which also reports what is wrong with the operands
+    batch_shape = batches.pop()
+    flat = []
+    for array, core in zip(arrays, cores):
+        core_shape = array.shape[array.ndim - core:]
+        shape = (count,) + core_shape
+        flat.append(np.broadcast_to(array, shape) if array.ndim == core else array.reshape(shape))
+    cuts = [count * part // parts for part in range(parts + 1)]
+    shared = _SharedResults(count)
+    results = _run_parts([
+        functools.partial(shared.run, function, flat, start, stop, {**options, "device": gpu})
+        for gpu, start, stop in zip(gpus, cuts, cuts[1:])
+    ])
+    if isinstance(results[0], tuple):
+        return type(results[0])(*(shared.join(list(field), batch_shape) for field in zip(*results)))
+    return shared.join(results, batch_shape)
+
+
+def _splits(second: str | None = None) -> Any:
+    """Gives a function ``device="gpus"``. ``second`` names its other operand, if it has one."""
+
+    def decorate(function: Any) -> Any:
+        signature = inspect.signature(function)
+
+        @functools.wraps(function)
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("device") != "gpus":
+                return function(*args, **kwargs)
+            options = signature.bind(*args, **kwargs).arguments
+            del options["device"]
+            names = [name for name in ("a", second) if options.get(name) is not None]
+            operands = [options.pop(name) for name in names]
+            if any(map(_on_gpu, operands)):
+                raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
+            cores = [2] * len(operands)
+            if second == "x" or (function.__name__.startswith("solve")
+                                 and np.ndim(operands[1]) in (1, np.ndim(operands[0]) - 1)):
+                cores[1] = 1
+            return _split_over(_ext._equal_gpus(), function, operands, cores, options)
+
+        return call
+
+    return decorate
+
+
 def _trans(value: Any) -> str:
     return {0: "n", 1: "t", 2: "c"}.get(value, value) if isinstance(value, int) else str(value)
 
@@ -280,6 +395,7 @@ def _uplo(lower: bool) -> str:
     return "lower" if lower else "upper"
 
 
+@_splits("b")
 def matmul(
     a: Any,
     b: Any,
@@ -300,6 +416,7 @@ def matmul(
     )
 
 
+@_splits("x")
 def matvec(a: Any, x: Any, *, trans: str = "n", backend: str = "auto", device: str | None = None) -> np.ndarray:
     """``op(a) @ x`` per item; ``x`` has the batch shape of ``a`` plus one axis, or either has none."""
     if _any_on_gpu(a, x):
@@ -320,6 +437,7 @@ def matvec(a: Any, x: Any, *, trans: str = "n", backend: str = "auto", device: s
     return left.out(_ext._linalg_matvec(left.handle, vector, trans, *left.queue), 1)
 
 
+@_splits()
 def gram(a: Any, *, trans: str = "c", backend: str = "auto", device: str | None = None) -> np.ndarray:
     """Gram matrix with both triangles filled: ``a^H a`` (``trans="c"`` or ``"t"``, n x n) or
     ``a a^H`` (``trans="n"``, m x m). Complex input needs the vendor ``herk``."""
@@ -327,6 +445,7 @@ def gram(a: Any, *, trans: str = "c", backend: str = "auto", device: str | None 
     return left.out(_ext._linalg_gram(left.handle, trans, *left.queue), 2)
 
 
+@_splits("b")
 def solve_triangular(
     a: Any,
     b: Any,
@@ -352,6 +471,7 @@ def solve_triangular(
     return _squeeze_column(right.out(x, 2), vector)
 
 
+@_splits()
 def cholesky(a: Any, *, lower: bool = True, backend: str = "auto", device: str | None = None) -> CholeskyResult:
     """Cholesky factor (``a = L L^H`` or ``U^H U``), the other triangle zero.
 
@@ -390,6 +510,7 @@ def _eigh_generalized(a: Any, b: Any, vectors: bool, lower: bool, subset: dict[s
     return left.out(values, 1), left.out(vecs, 2), left.out(info, 0)
 
 
+@_splits("b")
 def eigh(
     a: Any,
     b: Any = None,
@@ -421,6 +542,7 @@ def eigh(
     return EighResult(left.out(values, 1), left.out(vectors, 2), left.out(info, 0))
 
 
+@_splits("b")
 def eigvalsh(
     a: Any,
     b: Any = None,
@@ -444,6 +566,7 @@ def eigvalsh(
     return left.out(_ext._linalg_eigvalsh(left.handle, _uplo(lower), *left.queue), 1)
 
 
+@_splits("b")
 def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> SolveResult:
     """``x`` with ``op(a) x = b`` by LU with partial pivoting. ``info[b] = i > 0``: ``U[i-1, i-1]``
     is exactly zero and that item's ``x`` is meaningless. A vector ``b`` is a column."""
@@ -452,6 +575,7 @@ def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: st
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
 
 
+@_splits("b")
 def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", device: str | None = None) -> SolveResult:
     """``x`` with ``a x = b`` for Hermitian positive-definite ``a`` by Cholesky; ``info`` as cholesky()."""
     left, right, vector = _rhs(a, b, backend, device)
@@ -459,6 +583,7 @@ def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", devi
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
 
 
+@_splits()
 def inv(a: Any, *, backend: str = "auto", device: str | None = None) -> InvResult:
     """Inverse by LU (getrf + getri); ``info`` as solve()."""
     left = _Batched(a, backend, device)
@@ -466,6 +591,7 @@ def inv(a: Any, *, backend: str = "auto", device: str | None = None) -> InvResul
     return InvResult(left.out(inverse, 2), left.out(info, 0))
 
 
+@_splits()
 def matrix_function(a: Any, function: str, *, lower: bool = True, backend: str = "auto",
                     device: str | None = None) -> MatrixFunctionResult:
     """``f(a)`` for Hermitian ``a``: ``"sqrt"``, ``"inv_sqrt"``, ``"exp"`` or ``"inverse"`` as a matrix
@@ -480,6 +606,7 @@ def matrix_function(a: Any, function: str, *, lower: bool = True, backend: str =
     return MatrixFunctionResult(left.out(value, 2), left.out(info, 0))
 
 
+@_splits()
 def svd(
     a: Any,
     *,
@@ -505,6 +632,7 @@ def svd(
     return SVDResult(left.out(u, 2), left.out(s, 1), left.out(vh, 2), left.out(info, 0))
 
 
+@_splits()
 def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     """Packed LU factors (L's unit diagonal implicit) and 1-based LAPACK pivots (int64), the
     format ``batchlas.getrs``/``getri`` take. ``info[b] = i > 0``: ``U[i-1, i-1]`` is zero."""
@@ -513,18 +641,21 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
 
 
+@_splits()
 def triu(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     """Copy of ``a`` with everything below diagonal ``k`` zeroed (``numpy.triu``)."""
     left = _Batched(a, "auto", device)
     return left.out(_ext._linalg_triu(left.handle, int(k), left.device), 2)
 
 
+@_splits()
 def tril(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     """Copy of ``a`` with everything above diagonal ``k`` zeroed (``numpy.tril``)."""
     left = _Batched(a, "auto", device)
     return left.out(_ext._linalg_tril(left.handle, int(k), left.device), 2)
 
 
+@_splits()
 def transpose(a: Any, *, device: str | None = None) -> np.ndarray:
     """``a^T`` per item. Real dtypes only: nothing conjugates, so complex raises NotImplementedError."""
     left = _Batched(a, "auto", device)
@@ -545,12 +676,14 @@ def _norm_name(ord: Any) -> str:
     raise ValueError(f"unsupported ord {ord!r}; expected 'fro', 1, inf, 2 or 'max'")
 
 
+@_splits()
 def norm(a: Any, ord: Any = "fro", *, device: str | None = None) -> Any:
     """Per-item matrix norm: ``"fro"``, ``1`` (max column sum), ``inf`` (max row sum), ``2`` or ``"max"``."""
     left = _Batched(a, "auto", device)
     return left.out(_ext._linalg_norm(left.handle, _norm_name(ord), left.device), 0)
 
 
+@_splits()
 def cond(a: Any, ord: Any = "fro", *, backend: str = "auto", device: str | None = None) -> Any:
     """Per-item ``||a|| * ||a^-1||`` (real dtypes). ``ord=2`` is the largest/smallest eigenvalue
     magnitude ratio of a *symmetric* ``a`` (lower triangle read), not the general 2-norm
