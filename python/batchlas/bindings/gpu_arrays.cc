@@ -4,6 +4,7 @@
 #include <python/batchlas/bindings/gpu_arrays.hh>
 #include <python/batchlas/bindings/init.hh>
 
+#include <algorithm>
 #include <limits>
 #include <numeric>
 
@@ -122,6 +123,40 @@ auto import_array(const py::capsule& capsule, Queue& queue, int core,
     });
 }
 
+// The capsule's int32 or int64 array as a NumPy int64 array. LAPACK pivots come this way: they are
+// checked on the host before a kernel swaps rows by them.
+py::array_t<std::int64_t> integers_to_numpy(const py::capsule& capsule, Queue& queue) {
+    const DLTensor& tensor = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(capsule.ptr(), "dltensor"))->tensor;
+    if (tensor.dtype.code != 0 || tensor.dtype.lanes != 1 || (tensor.dtype.bits != 32 && tensor.dtype.bits != 64)) {
+        throw py::type_error("expected an int32 or int64 array");
+    }
+    const std::int64_t bytes = tensor.dtype.bits / 8;
+    std::vector<py::ssize_t> shape(tensor.shape, tensor.shape + tensor.ndim), strides(shape.size());
+    std::int64_t packed = 1, first = 0, last = 0;  // the range of elements the array covers
+    for (std::size_t i = shape.size(); i-- > 0;) {
+        const std::int64_t stride = tensor.strides ? tensor.strides[i] : packed;
+        packed *= shape[i];
+        (stride < 0 ? first : last) += stride * (shape[i] - 1);
+        strides[i] = stride * bytes;
+    }
+    if (packed == 0) return py::array_t<std::int64_t>(shape);
+    std::vector<char> host(static_cast<std::size_t>((last - first + 1) * bytes));
+    const char* from = static_cast<const char*>(tensor.data) + tensor.byte_offset + first * bytes;
+    if (tensor.device.type != kCpu) {
+        void* context = cuda_context(queue);
+        cuda_wait(context);  // the producer's kernels
+        cuda_copy_out(context, host.data(), from, host.size());
+    } else {
+        std::copy_n(from, host.size(), host.data());
+    }
+    const char* origin = host.data() - first * bytes;
+    const py::none view;  // a base, so that NumPy reads `host` in place; the conversion below copies
+    const py::array read = bytes == 8
+        ? py::array(py::array_t<std::int64_t>(shape, strides, reinterpret_cast<const std::int64_t*>(origin), view))
+        : py::array(py::array_t<std::int32_t>(shape, strides, reinterpret_cast<const std::int32_t*>(origin), view));
+    return py::array_t<std::int64_t>(read.attr("astype")("int64"));
+}
+
 void delete_capsule(PyObject* capsule) {
     if (!PyCapsule_IsValid(capsule, "dltensor")) return;  // a consumer took it over and renamed it
     auto* managed = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(capsule, "dltensor"));
@@ -202,6 +237,10 @@ void init_gpu_arrays(py::module_& module) {
             fill(MatrixView<T, MatrixFormat::Dense>(vector.data().data(), size, 1, size, size, batch));
             return wrap_vector(std::move(vector));
         });
+    });
+    module.def("_linalg_integers_from_dlpack", [](const py::capsule& capsule, const std::string& backend,
+                                                  const std::string& device) {
+        return integers_to_numpy(capsule, acquire_queue(device, parse_backend(backend)));
     });
     module.def("_linalg_from_numpy", [](const py::array& array, const std::string& backend, const py::object& device) {
         return visit_dtype(dtype_from_format(array.request().format), [&](auto tag) {

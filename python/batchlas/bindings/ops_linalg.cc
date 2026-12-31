@@ -136,6 +136,19 @@ py::object svd_impl(const MatrixView<Scalar, MatrixFormat::Dense>& a,
     return py::make_tuple(py::none(), out.vector(std::move(s), k), py::none(), out.scalars(std::move(info)));
 }
 
+// A copy of `b` that `solve(x)` overwrites with the solution.
+template <typename Scalar, typename F>
+py::object solve_in_copy(Queue& queue, const DenseMatrix& b, const Results& out, F&& solve) {
+    DenseMatrixT<Scalar> x(b.rows(), b.cols(), b.batch_size());
+    unlocked([&] {
+        const WaitOnUnwind guard(queue);
+        (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(queue, x.view(), typed<Scalar>(b));
+        (void)solve(x.view());
+        queue.wait();
+    });
+    return out.matrix(std::move(x));
+}
+
 // Every binding below: (dtype-dispatched) linalg call on the cached queue, wait, convert.
 template <typename F>
 py::object with_queue(const DenseMatrix& a, const std::string& backend_name, const py::object& device_obj,
@@ -421,6 +434,32 @@ void init_linalg_ops(py::module_& module) {
             return py::make_tuple(out.matrix(std::move(r.factors)),
                                   out.vector(std::move(r.pivots), a.rows()),
                                   out.scalars(std::move(r.info)));
+        });
+    });
+
+    module.def("_linalg_lu_solve", [](const DenseMatrix& lu, const py::array_t<int64_t, py::array::forcecast>& pivots,
+                                      const DenseMatrix& b, const std::string& trans, const std::string& backend,
+                                      const py::object& device) {
+        ensure_same_dtype(lu, b, "matrix dtypes must match");
+        const Transpose op = parse_transpose(trans);
+        return with_queue(lu, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            UnifiedVector<int64_t> rows = pivots_from_numpy(pivots, lu.rows(), lu.batch_size());
+            return solve_in_copy<T>(queue, b, out, [&](const auto& x) {
+                return batchlas::getrs(queue, typed<T>(lu), x, rows.to_span(), {.trans = op});
+            });
+        });
+    });
+
+    module.def("_linalg_cho_solve", [](const DenseMatrix& factor, const DenseMatrix& b, const std::string& uplo,
+                                       const std::string& backend, const py::object& device) {
+        ensure_same_dtype(factor, b, "matrix dtypes must match");
+        const Uplo triangle = parse_uplo(uplo);
+        return with_queue(factor, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            return solve_in_copy<T>(queue, b, out, [&](const auto& x) {
+                return batchlas::potrs(queue, typed<T>(factor), x, PotrsOptions{.uplo = triangle});
+            });
         });
     });
 

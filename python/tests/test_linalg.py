@@ -271,6 +271,86 @@ def test_lu_reconstructs_and_pivots_match_getrf(dtype):
         _close((low @ up), a[b][_permutation_from_pivots(r.pivots[b])], dtype, scale=10)
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("n, nrhs", [(5, 2), (40, 1), (40, 45), (1, 3)])
+def test_lu_solve(dtype, n, nrhs):
+    rng = np.random.default_rng(28)
+    a, b = _rand(rng, (BATCH, n, n), dtype) + np.sqrt(n) * np.eye(n, dtype=dtype), _rand(rng, (BATCH, n, nrhs), dtype)
+    f = L.lu(a)
+    assert n == 1 or np.any(f.pivots != np.arange(1, n + 1))  # rows are swapped
+    given = L.LUResult(_strided(f.lu), _strided(f.pivots), f.info)
+    kept = [x.copy() for x in (*given, b)]
+    for trans, code in (("n", 0), ("t", 1), ("c", 2)):
+        x = L.lu_solve(given, _strided(b), trans=trans)
+        assert type(x) is np.ndarray and x.shape == b.shape and x.dtype == dtype
+        _close(_op(a, trans) @ x, b, dtype, scale=1000)
+        np.testing.assert_array_equal(L.lu_solve(given[:2], b, trans=code), x)
+    for before, after in zip(kept, (*given, b), strict=True):
+        np.testing.assert_array_equal(before, after)
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("lower", [True, False])
+@pytest.mark.parametrize("n, nrhs", [(5, 2), (40, 1), (40, 45), (1, 3)])
+def test_cho_solve(dtype, lower, n, nrhs):
+    rng = np.random.default_rng(29)
+    a, b = _hpd(rng, n, dtype), _rand(rng, (BATCH, n, nrhs), dtype)
+    r = L.cholesky(a, lower=lower)
+    x = L.cho_solve(r, _strided(b), lower=lower)
+    assert type(x) is np.ndarray and x.shape == b.shape and x.dtype == dtype
+    _close(a @ x, b, dtype, scale=100)
+    np.testing.assert_array_equal(L.cho_solve(_strided(_poison(r.factor, lower)), b, lower=lower), x)
+
+
+def test_solves_with_factors_of_one_matrix_or_one_vector():
+    rng = np.random.default_rng(30)
+    a = _hpd(rng, 4, np.float64, batch=6).reshape(2, 3, 4, 4)
+    many, vec = _rand(rng, (2, 3, 4), np.float64), _rand(rng, (4,), np.float64)
+    for factor, solve in ((L.lu, L.lu_solve), (L.cholesky, L.cho_solve)):
+        x = solve(factor(a), many)
+        assert x.shape == (2, 3, 4)
+        _close((a @ x[..., None])[..., 0], many, np.float64, scale=10)
+        _close((a @ solve(factor(a), vec)[..., None])[..., 0], np.broadcast_to(vec, (2, 3, 4)), np.float64, scale=10)
+        single = factor(a[0, 0])
+        assert solve(single, vec).shape == (4,)
+        _close(a[0, 0] @ solve(single, vec), vec, np.float64, scale=10)
+        _close(a[0, 0] @ solve(single, many[..., None]), many[..., None], np.float64, scale=10)
+
+
+def test_failed_factorisation_leaves_the_other_items_alone():
+    rng = np.random.default_rng(31)
+    a, b = _hpd(rng, 5, np.float64), _rand(rng, (BATCH, 5, 2), np.float64)
+    a[1] = 0
+    for factor, solve in ((L.lu, L.lu_solve), (L.cholesky, L.cho_solve)):
+        f = factor(a)
+        assert list(f.info) == [0, 1, 0]
+        _close(a[::2] @ solve(f, b)[::2], b[::2], np.float64, scale=10)
+
+
+def test_solves_with_factors_refuse_what_does_not_fit():
+    a, b = _hpd(np.random.default_rng(32), 4, np.float64), np.ones((BATCH, 4, 2))
+    f, r = L.lu(a), L.cholesky(a)
+    with pytest.raises(ValueError, match="pivots must be 1-based"):
+        L.lu_solve((f.lu, f.pivots - 1), b)  # SciPy's
+    with pytest.raises(ValueError, match="pivots have shape"):
+        L.lu_solve((f.lu, f.pivots[0]), b)
+    with pytest.raises(TypeError, match="pivots must be integers"):
+        L.lu_solve((f.lu, f.pivots.astype(np.float64)), b)
+    with pytest.raises(TypeError, match="factors must be"):
+        L.lu_solve(f.lu, b)
+    with pytest.raises(TypeError, match="lower= separately"):
+        L.cho_solve((r.factor, True), b)
+    for solve, factors in ((L.lu_solve, f), (L.cho_solve, r)):
+        with pytest.raises(ValueError, match="batch shapes differ"):
+            solve(factors, b[:2])
+        with pytest.raises(ValueError):
+            solve(factors, b[:, :3])
+    with pytest.raises(ValueError):
+        L.lu_solve((f.lu[:, :, :3], f.pivots), b)
+    with pytest.raises(ValueError):
+        L.cho_solve(r.factor[:, :, :3], b)
+
+
 # --- eigenvalues -------------------------------------------------------------------
 
 

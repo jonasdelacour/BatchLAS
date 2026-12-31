@@ -1528,6 +1528,42 @@ inline py::object info_to_python(const UnifiedVector<std::int32_t>& info, int ba
 
 // getrf's pivots are 1-based int64 on every backend (include/batchlas/blas/functions/getrf.hh), so
 // Python sees the span as it is, one row of pivots per item.
+inline UnifiedVector<int64_t> pivots_from_numpy(const py::array_t<int64_t, py::array::forcecast>& pivots_array,
+                                                int pivots_per_batch, int batch_size) {
+    const py::buffer_info info = pivots_array.request();
+    if ((info.ndim == 1 && batch_size != 1) ||
+        (info.ndim == 1 && static_cast<int>(info.shape[0]) != pivots_per_batch) ||
+        (info.ndim == 2 && (static_cast<int>(info.shape[0]) != batch_size ||
+                            static_cast<int>(info.shape[1]) != pivots_per_batch)) ||
+        (info.ndim != 1 && info.ndim != 2)) {
+        throw py::value_error("pivots shape does not match LU factors");
+    }
+
+    UnifiedVector<int64_t> pivots(static_cast<std::size_t>(pivots_per_batch * batch_size), int64_t(0));
+    auto write = [&](std::size_t index, int64_t value) {
+        // The solve swaps rows by these, so one out of range writes outside the matrix.
+        if (value < 1 || value > pivots_per_batch) {
+            throw py::value_error("pivots must be 1-based row indices between 1 and " +
+                                  std::to_string(pivots_per_batch) + ", got " + std::to_string(value));
+        }
+        pivots[index] = value;
+    };
+    if (info.ndim == 1) {
+        auto view = pivots_array.unchecked<1>();
+        for (int index = 0; index < pivots_per_batch; ++index) {
+            write(static_cast<std::size_t>(index), view(index));
+        }
+    } else {
+        auto view = pivots_array.unchecked<2>();
+        for (int batch = 0; batch < batch_size; ++batch) {
+            for (int index = 0; index < pivots_per_batch; ++index) {
+                write(static_cast<std::size_t>(batch * pivots_per_batch + index), view(batch, index));
+            }
+        }
+    }
+    return pivots;
+}
+
 inline py::array_t<int64_t> pivots_to_numpy(const UnifiedVector<int64_t>& pivots, int pivots_per_batch,
                                             int batch_size) {
     return packed_to_numpy(pivots.data(), pivots_per_batch, batch_size);
