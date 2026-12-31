@@ -4,8 +4,6 @@
 #include <python/batchlas/bindings/gpu_arrays.hh>
 #include <python/batchlas/bindings/init.hh>
 
-#include <dlfcn.h>
-
 #include <limits>
 #include <numeric>
 
@@ -39,44 +37,6 @@ struct DLManagedTensor {
 };
 
 constexpr int kCpu = 1;
-
-// The CUDA driver, which the SYCL runtime has loaded already, so nothing links against CUDA here.
-struct CudaDriver {
-    int (*stream_get_ctx)(void*, void**) = nullptr;
-    int (*ctx_push)(void*) = nullptr;
-    int (*ctx_pop)(void**) = nullptr;
-    int (*ctx_get_device)(int*) = nullptr;
-    int (*ctx_synchronize)() = nullptr;
-
-    CudaDriver() {
-        void* lib = ::dlopen("libcuda.so.1", RTLD_LAZY | RTLD_LOCAL);
-        if (!lib) return;
-        const auto load = [lib](auto& fn, const char* name) {
-            fn = reinterpret_cast<std::decay_t<decltype(fn)>>(::dlsym(lib, name));
-        };
-        load(stream_get_ctx, "cuStreamGetCtx");
-        load(ctx_push, "cuCtxPushCurrent_v2");
-        load(ctx_pop, "cuCtxPopCurrent_v2");
-        load(ctx_get_device, "cuCtxGetDevice");
-        load(ctx_synchronize, "cuCtxSynchronize");
-    }
-
-    bool usable() const { return stream_get_ctx && ctx_push && ctx_pop && ctx_get_device && ctx_synchronize; }
-
-    template <typename F>
-    int in_context(void* context, F&& f) const {
-        if (const int error = ctx_push(context)) return error;
-        const int error = f();
-        void* popped = nullptr;
-        (void)ctx_pop(&popped);
-        return error;
-    }
-};
-
-const CudaDriver& cuda() {
-    static const CudaDriver driver;
-    return driver;
-}
 
 DTypeCode dtype_of(const DLDataType& type) {
     if (type.lanes == 1) {
@@ -130,7 +90,7 @@ int checked_int(std::int64_t value) {
 // The capsule's array with `core` matrix or vector axes. One without batch axes is repeated over
 // `batch_shape`. The capsule keeps its name, so it frees the exported tensor itself afterwards.
 template <typename Wrap>
-auto import_array(const py::capsule& capsule, const std::string& device, int core,
+auto import_array(const py::capsule& capsule, Queue& queue, int core,
                   const std::vector<std::int64_t>& batch_shape, Wrap&& wrap) {
     const DLTensor& tensor = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(capsule.ptr(), "dltensor"))->tensor;
     if (tensor.ndim < core) throw py::value_error("array has too few dimensions");
@@ -149,7 +109,6 @@ auto import_array(const py::capsule& capsule, const std::string& device, int cor
     const Axis row = axes[axes.size() - core];
     const Axis col = core == 2 ? axes.back() : Axis{1, 0};
 
-    Queue& queue = acquire_queue(device, Backend::Auto);
     if (tensor.device.type != kCpu) cuda_wait(cuda_context(queue));  // the producer's kernels
     return visit_dtype(dtype_of(tensor.dtype), [&](auto tag) {
         using T = typename decltype(tag)::type;
@@ -206,22 +165,6 @@ std::string device_of(int type, int id) {
 
 }  // namespace
 
-void* cuda_context(const Queue& queue) {
-    // native_handle() is a CUDA stream only on NVIDIA devices; elsewhere it is null or another type.
-    if (queue.device().get_vendor() != Vendor::NVIDIA || !cuda().usable()) return nullptr;
-    void* stream = queue.native_handle();
-    void* context = nullptr;
-    return stream && cuda().stream_get_ctx(stream, &context) == 0 ? context : nullptr;
-}
-
-int cuda_ordinal(void* context) {
-    int ordinal = -1;
-    (void)cuda().in_context(context, [&] { return cuda().ctx_get_device(&ordinal); });
-    return ordinal;
-}
-
-void cuda_wait(void* context) { (void)cuda().in_context(context, [] { return cuda().ctx_synchronize(); }); }
-
 void init_gpu_arrays(py::module_& module) {
     py::class_<DeviceArray>(module, "_DeviceArray")
         .def_property_readonly("shape", [](const DeviceArray& self) { return py::tuple(py::cast(self.shape)); })
@@ -238,23 +181,39 @@ void init_gpu_arrays(py::module_& module) {
         .def("__dlpack__", [](const DeviceArray& self, const py::kwargs&) { return to_capsule(self); });
 
     module.def("_dlpack_device", &device_of);
-    module.def("_dense_from_dlpack", [](const py::capsule& capsule, const std::string& device,
-                                        const std::vector<std::int64_t>& batch_shape) {
-        return import_array(capsule, device, 2, batch_shape, [](auto tag, int rows, int cols, int batch, auto&& fill) {
-            DenseMatrixT<typename decltype(tag)::type> matrix(rows, cols, batch);
-            fill(matrix.view());
-            DenseMatrix wrapped = wrap_dense(std::move(matrix));
-            wrapped.from_dlpack = true;
-            return wrapped;
+    // The operands of batchlas.linalg, for a call with this `backend` and `device`.
+    module.def("_linalg_from_dlpack", [](const py::capsule& capsule, const std::string& backend, const std::string& device,
+                                         const std::vector<std::int64_t>& batch_shape) {
+        Queue& queue = acquire_queue(device, parse_backend(backend));
+        return import_array(capsule, queue, 2, batch_shape, [&](auto tag, int rows, int cols, int batch, auto&& fill) {
+            using T = typename decltype(tag)::type;
+            DenseMatrix matrix = make_operand<T>(queue, batch, rows, cols);
+            fill(matrix.view<T>());
+            matrix.from_dlpack = true;
+            return matrix;
         });
     });
-    module.def("_vector_from_dlpack", [](const py::capsule& capsule, const std::string& device,
-                                         const std::vector<std::int64_t>& batch_shape) {
-        return import_array(capsule, device, 1, batch_shape, [](auto tag, int size, int, int batch, auto&& fill) {
+    module.def("_linalg_vector_from_dlpack", [](const py::capsule& capsule, const std::string& backend,
+                                                const std::string& device, const std::vector<std::int64_t>& batch_shape) {
+        Queue& queue = acquire_queue(device, parse_backend(backend));
+        return import_array(capsule, queue, 1, batch_shape, [](auto tag, int size, int, int batch, auto&& fill) {
             using T = typename decltype(tag)::type;
             Vector<T> vector(size, batch);
             fill(MatrixView<T, MatrixFormat::Dense>(vector.data().data(), size, 1, size, size, batch));
             return wrap_vector(std::move(vector));
+        });
+    });
+    module.def("_linalg_from_numpy", [](const py::array& array, const std::string& backend, const py::object& device) {
+        return visit_dtype(dtype_from_format(array.request().format), [&](auto tag) {
+            using T = typename decltype(tag)::type;
+            const py::array_t<T, py::array::forcecast> typed(array);
+            Queue& queue = acquire_queue(optional_string_from_obj(device), parse_backend(backend));
+            const auto [batch, rows, cols] = batch_rows_cols(typed);
+            const bool large = static_cast<std::size_t>(typed.size()) * sizeof(T) >= kGpuCopyBytes;
+            DenseMatrix matrix = large ? make_operand<T>(queue, batch, rows, cols)
+                                       : wrap_dense(DenseMatrixT<T>(rows, cols, batch));
+            copy_from_numpy<T>(typed, matrix.view<T>(), &queue);
+            return matrix;
         });
     });
 }

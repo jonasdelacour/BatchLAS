@@ -373,7 +373,7 @@ py::object syev_jacobi_cta_impl(const DenseMatrix& a_wrapper,
                                 const py::dict& options,
                                 Backend backend,
                                 const std::optional<std::string>& device_name) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     Vector<typename base_type<Scalar>::type> values(out.rows(), out.batch_size());
     const JobType jobz = compute_vectors ? JobType::EigenVectors : JobType::NoEigenVectors;
     const auto params = parse_jacobi_params<Scalar>(options);
@@ -405,7 +405,7 @@ py::tuple sytrd_dense_impl(const DenseMatrix& a_wrapper,
                            std::size_t cta_wg_size_multiplier,
                            Backend backend,
                            const std::optional<std::string>& device_name) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     if (out.rows() != out.cols()) {
         throw py::value_error("sytrd requires square matrices");
     }
@@ -447,7 +447,7 @@ py::tuple sytrd_sy2sb_impl(const DenseMatrix& a_wrapper,
                            int32_t kd,
                            Backend backend,
                            const std::optional<std::string>& device_name) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     if (out.rows() != out.cols()) {
         throw py::value_error("sytrd_sy2sb requires square matrices");
     }
@@ -532,7 +532,7 @@ void init_spectral_ops(py::module_& module) {
         const auto device_name = optional_string_from_obj(device_name_obj);
         return visit_dense(matrix, [&](auto tag, const auto&) -> py::object {
             using scalar_type = typename decltype(tag)::type;
-            DenseMatrixT<scalar_type> a_copy = std::get<DenseMatrixT<scalar_type>>(matrix.storage).clone();
+            DenseMatrixT<scalar_type> a_copy = clone_matrix(std::get<DenseMatrixT<scalar_type>>(matrix.storage));
             // Size the eigenvalue buffer from the input, not from the output vectors:
             // with compute_vectors=false there are no output vectors to measure.
             Vector<typename base_type<scalar_type>::type> values(a_copy.rows(), a_copy.batch_size());
@@ -592,7 +592,7 @@ void init_spectral_ops(py::module_& module) {
         const auto device_name = optional_string_from_obj(device_name_obj);
         return visit_dense(matrix, [&](auto tag, const auto&) -> py::object {
             using scalar_type = typename decltype(tag)::type;
-            DenseMatrixT<scalar_type> out = std::get<DenseMatrixT<scalar_type>>(matrix.storage).clone();
+            DenseMatrixT<scalar_type> out = clone_matrix(std::get<DenseMatrixT<scalar_type>>(matrix.storage));
             Vector<typename base_type<scalar_type>::type> values(out.rows(), out.batch_size());
             const JobType jobz = compute_vectors ? JobType::EigenVectors : JobType::NoEigenVectors;
             Queue& queue = acquire_queue(device_name, backend);
@@ -626,7 +626,7 @@ void init_spectral_ops(py::module_& module) {
         const auto device_name = optional_string_from_obj(device_name_obj);
         return visit_dense(matrix, [&](auto tag, const auto&) -> py::object {
             using scalar_type = typename decltype(tag)::type;
-            DenseMatrixT<scalar_type> out = std::get<DenseMatrixT<scalar_type>>(matrix.storage).clone();
+            DenseMatrixT<scalar_type> out = clone_matrix(std::get<DenseMatrixT<scalar_type>>(matrix.storage));
             Vector<typename base_type<scalar_type>::type> values(out.rows(), out.batch_size());
             const JobType jobz = compute_vectors ? JobType::EigenVectors : JobType::NoEigenVectors;
             const auto params = parse_stedc_params<typename base_type<scalar_type>::type>(options);
@@ -658,7 +658,7 @@ void init_spectral_ops(py::module_& module) {
         const auto device_name = optional_string_from_obj(device_name_obj);
         return visit_dense(matrix, [&](auto tag, const auto&) -> py::object {
             using scalar_type = typename decltype(tag)::type;
-            DenseMatrixT<scalar_type> out = std::get<DenseMatrixT<scalar_type>>(matrix.storage).clone();
+            DenseMatrixT<scalar_type> out = clone_matrix(std::get<DenseMatrixT<scalar_type>>(matrix.storage));
             Vector<typename base_type<scalar_type>::type> values(out.rows(), out.batch_size());
             // Its eigenvalues-only path forwards NoEigenVectors to stedc, whose
             // NoEigenVectors path is not currently correct, so always ask for

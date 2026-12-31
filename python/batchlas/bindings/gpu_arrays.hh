@@ -11,13 +11,8 @@
 // Arrays of other libraries (PyTorch, JAX, CuPy) in and out of batchlas.linalg through DLPack. The
 // data stays on its GPU. Those libraries are row-major and BatchLAS is column-major, so a matrix is
 // copied once on the device in each direction; vectors and per-item values are handed over as they are.
+// batchlas.linalg loads large NumPy operands to the same place.
 namespace batchlas::python {
-
-// A CUDA context (CUcontext), or nullptr for a queue on another backend.
-void* cuda_context(const Queue& queue);
-int cuda_ordinal(void* context);
-// Blocks until all work submitted to the context, by any library, has finished.
-void cuda_wait(void* context);
 
 // A finished, C-contiguous result that owns its memory: `_DeviceArray` in Python.
 struct DeviceArray {
@@ -46,6 +41,23 @@ DeviceArray make_device_array(Queue& queue, Owner&& values, T* data, std::vector
             context ? std::pair{2, cuda_ordinal(context)} : std::pair{1, 0}};
 }
 
+// An unfilled operand for a call on `queue`: in the GPU's own memory where every kernel of the backend
+// runs on the GPU, otherwise a Matrix.
+template <typename T>
+DenseMatrix make_operand(Queue& queue, int batch, int rows, int cols) {
+    const Backend backend = queue.backend();
+    if (backend == Backend::CUDA || backend == Backend::SYCL) {
+        const std::size_t count = static_cast<std::size_t>(batch) * rows * cols;
+        if (auto data = cuda_memory(cuda_context(queue), count * sizeof(T))) {
+            DenseMatrix out = wrap_dense(DenseMatrixT<T>(0, 0));
+            out.device_data = std::move(data);
+            out.device_shape = {batch, rows, cols};
+            return out;
+        }
+    }
+    return wrap_dense(DenseMatrixT<T>(rows, cols, batch));
+}
+
 // How a batchlas.linalg call hands its results back: in the kind of array it was given.
 class Results {
 public:
@@ -54,29 +66,25 @@ public:
 
     template <typename T>
     py::object matrix(DenseMatrixT<T>&& c) const {
-        if (!device_) return dense_matrix_to_numpy_t(c);
-        DenseMatrixT<T> rows(c.cols(), c.rows(), c.batch_size());  // its columns are c's rows
+        if (!device_) return dense_matrix_to_numpy_t(c, &queue_);
+        DenseMatrix rows = make_operand<T>(queue_, c.batch_size(), c.cols(), c.rows());  // its columns are c's rows
+        const auto to = rows.view<T>();
         const WaitOnUnwind guard(queue_);
-        (void)linalg::copy_strided_into<T>(queue_, c.view().data_ptr(), c.view().ld(), 1, c.view().stride(), rows.view());
+        (void)linalg::copy_strided_into<T>(queue_, c.view().data_ptr(), c.view().ld(), 1, c.view().stride(), to);
         queue_.wait();
-        T* data = rows.view().data_ptr();
-        return py::cast(make_device_array(queue_, std::move(rows), data, {c.batch_size(), c.rows(), c.cols()}));
+        return py::cast(make_device_array(queue_, std::move(rows), to.data_ptr(), {c.batch_size(), c.rows(), c.cols()}));
     }
 
     // `size` entries per item, packed.
     template <typename T>
     py::object vector(UnifiedVector<T>&& values, int size) const {
         if (device_) return packed(std::move(values), {batch_, size});
-        if constexpr (std::is_same_v<T, std::int64_t>) {
-            return pivots_to_numpy(values, size, batch_);
-        } else {
-            return dense_vector_to_python(wrap_vector_copy(values, size, batch_));
-        }
+        return packed_to_numpy(values.data(), size, batch_, &queue_);
     }
 
     template <typename T>
     py::object vector(Vector<T>&& values) const {
-        if (!device_) return dense_vector_to_numpy_t(values);
+        if (!device_) return dense_vector_to_numpy_t(values, &queue_);
         queue_.wait();
         const int size = values.size();
         if (values.inc() != 1 || values.stride() != size) throw internal_error("linalg: result vector is not packed");
@@ -88,11 +96,8 @@ public:
     template <typename T>
     py::object scalars(UnifiedVector<T>&& values) const {
         if (device_) return packed(std::move(values), {batch_});
-        if constexpr (std::is_same_v<T, std::int32_t>) {
-            return info_to_python(values, batch_);
-        } else {
-            return dense_vector_to_python(wrap_vector_copy(values, batch_, 1));
-        }
+        if (values.size() == 0) return py::none();
+        return packed_to_numpy(values.data(), batch_, 1, &queue_);
     }
 
 private:
