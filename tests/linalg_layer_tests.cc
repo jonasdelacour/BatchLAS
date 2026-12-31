@@ -19,6 +19,7 @@
 #include <complex>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 using namespace batchlas;
@@ -934,6 +935,22 @@ TEST(LinalgLayer, SvdRejectsTheVectorlessJob) {
                  std::invalid_argument);
 }
 
+TEST(LinalgLayer, SyevxRejectsMoreEigenvaluesThanThereAre) {
+    Queue ctx(Device::default_device());
+    const int n = 3, batch = 2;
+    Matrix<float> A(n, n, batch);
+    UnifiedVector<float> W(5 * batch);
+    const MatrixView<float, MatrixFormat::Dense> no_v;
+    SyevxParams<float> params;
+    const auto bytes = [&](size_t k) { return syevx_buffer_size(ctx, A.view(), W.to_span(), k, JobType::NoEigenVectors, no_v, params); };
+    EXPECT_THROW((void)bytes(n + 1), batchlas::invalid_argument);
+    EXPECT_NO_THROW((void)bytes(n));
+    params.select = SyevxSelect::Value;  // there neigs is only a capacity
+    params.vl = -1.0f;
+    params.vu = 1.0f;
+    EXPECT_NO_THROW((void)bytes(n + 1));
+}
+
 TEST(LinalgLayer, EighSubsetRejectsExtremal) {
     Queue q;
     auto A = spd(6, 1);
@@ -1223,6 +1240,95 @@ TYPED_TEST(LinalgTyped, GeneralizedEighBothTrianglesTypesAndInfo) {
     auto e = linalg::eigh(q, A, M);
     expect_info(e.info, batch, bad, "generalized eigh, B not positive definite");
     EXPECT_GT(e.info[bad], n);
+    // The values-only call has no info, so the failure must show in the values.
+    const auto w = linalg::eigvalsh(q, A, M);
+    for (int i = 0; i < n * batch; ++i) EXPECT_EQ(std::isnan(w[i]), i / n == bad) << i;
+}
+
+// LAPACKE refuses a NaN before it starts, which left Q and R finite, and x equal to b.
+TYPED_TEST(LinalgTyped, NanInTheInputOfQrAndSolveIsNotLost) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int n = 6, batch = 3, bad = 1;
+    const T nan(std::numeric_limits<Real<T>>::quiet_NaN());
+    const auto nans = [&](const Matrix<T, MatrixFormat::Dense>& M, int b) {
+        int count = 0;
+        for (int j = 0; j < M.cols(); ++j)
+            for (int i = 0; i < M.rows(); ++i) count += elem<T>(M, i, j, b) != elem<T>(M, i, j, b);
+        return count;
+    };
+    const auto A = make<T>(q, n, n, batch, Fill::pivoted, 96);
+    auto broken = A.clone();
+    auto B = make<T>(q, n, 2, batch, Fill::general, 97);
+    elem<T>(broken, n - 1, 0, bad) = nan;
+    elem<T>(B, 2, 1, bad) = nan;
+    const auto f = linalg::qr(q, broken);
+    const auto s = linalg::solve(q, A, B);
+    q.wait();
+    for (int b = 0; b < batch; ++b) {
+        EXPECT_EQ(nans(f.q, b) > 0, b == bad);
+        EXPECT_EQ(nans(f.r, b) > 0, b == bad);
+        EXPECT_EQ(nans(s.x, b) > 0, b == bad);
+    }
+    for (int i = 0; i < n; ++i) EXPECT_EQ(elem<T>(s.x, i, 0, bad), elem<T>(s.x, i, 0, bad)) << "the other column";
+}
+
+// GPU kernels report success for these, so the flag must come from the input. Straddles their size limits.
+TYPED_TEST(LinalgTyped, InfoMarksAnItemWithANaNOrInfinity) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int batch = 3, bad = 1;
+    using L = std::numeric_limits<Real<T>>;
+    for (const auto [n, value] : {std::pair{4, L::quiet_NaN()}, {40, L::quiet_NaN()}, {4, L::infinity()}, {40, L::infinity()}}) {
+        const T broken(value);
+        auto S = make<T>(q, n, n, batch, Fill::spd, 98);
+        const auto B = make<T>(q, n, 2, batch, Fill::general, 99);
+        elem<T>(S, 0, n - 1, bad) = broken;  // the triangle that is not read
+        const auto unread = linalg::eigh(q, S.view());
+        const auto unread_spd = linalg::solve_spd(q, S, B);
+        q.wait();
+        elem<T>(S, n - 1, 0, bad) = broken;
+        const auto e = linalg::eigh(q, S.view());
+        const auto g = linalg::eigh(q, S.view(), S.view());
+        const auto sub = linalg::eigh(q, S.view(), SyevxParams<T>{.select = SyevxSelect::Index, .il = 0, .iu = 1});
+        const auto f = linalg::matrix_function(q, S.view(), SyfnFunction<Real<T>>::sqrt());
+        const auto c = linalg::cholesky(q, S.view());
+        const auto p = linalg::solve_spd(q, S, B);
+        const auto x = linalg::solve(q, S, B);
+        const auto i = linalg::inv(q, S.view());
+        const auto l = linalg::lu(q, S.view());
+        const auto s = linalg::svd(q, S.view());
+        const auto w = linalg::eigvalsh(q, S.view());
+        q.wait();
+        for (int b = 0; b < batch; ++b) {
+            EXPECT_EQ(unread.info[b], 0);
+            EXPECT_EQ(unread_spd.info[b], 0);
+            const int expected = b == bad ? -1 : 0;
+            for (const auto* info : {&e.info, &g.info, &sub.info, &f.info, &c.info, &p.info, &x.info, &i.info, &l.info, &s.info}) {
+                EXPECT_EQ((*info)[b], expected) << "n " << n << ", " << value << ", item " << b;
+            }
+            for (int k = 0; k < n; ++k) EXPECT_EQ(std::isnan(w[b * n + k]), b == bad);
+        }
+    }
+}
+
+// LAPACK's bdsqr loops for ever on an infinity.
+TYPED_TEST(LinalgTyped, SvdOfAnInfiniteItemEndsAndLeavesTheOthersAlone) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int n = 6, batch = 3, bad = 1;
+    for (SvdVectors job : {SvdVectors::Thin, SvdVectors::None}) {
+        auto A = make<T>(q, n, n, batch, Fill::general, 95);
+        const auto fine = linalg::svd(q, A, SvdVectors::Thin);
+        elem<T>(A, n - 1, 0, bad) = T(std::numeric_limits<Real<T>>::infinity());
+        const auto s = linalg::svd(q, A, GesvdOptions{.jobu = SvdVectors::Thin, .jobvh = job});
+        expect_info(s.info, batch, bad, "svd of an infinite item");
+        const auto others = std::vector<int>{0, 2};
+        for (int b : others) {
+            expect_vectors_agree<T>(VectorView<Real<T>>(s.values.data() + b * n, n, 1),
+                                    VectorView<Real<T>>(fine.values.data() + b * n, n, 1), n);
+        }
+    }
 }
 
 TYPED_TEST(LinalgTyped, MatrixFunctionBothTrianglesAndInfo) {
