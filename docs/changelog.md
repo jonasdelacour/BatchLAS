@@ -93,8 +93,7 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
   not positive definite, is NaN in every result. It used to keep zeros, the right-hand side or old memory,
   and on a GPU often believable numbers with `info` 0. The other items are unaffected.
-- `linalg`: `info` is -1 for an item whose matrix holds a NaN (for eigenvalues and singular values also an
-  infinity), on every device. Several GPU kernels reported 0. The new `linalg::flag_broken` does the check.
+- `linalg`: `info` is -1 for an item whose matrix holds a NaN or an infinity, on every device. Several GPU kernels reported 0. The new `linalg::flag_broken` does the check.
 - `linalg::eigvalsh`, which returns no `info`, gives NaN values for an item that failed.
 - On the CPU a NaN in the input of `geqrf`, `orgqr`, `ormqr`, `getrs`, `getri` or `sytrs` reaches the result. They
   returned their input unchanged, and `linalg::qr` finite wrong factors.

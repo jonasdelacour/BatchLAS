@@ -56,7 +56,7 @@
  * wait because they free local scratch on return. A
  * wrapper with more than one launch orders them itself, so an out-of-order Queue
  * is safe. Factorisations and solves return a per-item `info`, which is -1 for an item whose
- * matrix holds a NaN (for eigenvalues and singular values also an infinity). Inputs are never
+ * matrix holds a NaN or an infinity. Inputs are never
  * modified, except by the `_into` forms (which write their last matrix argument)
  * and scale(). A value-returning call allocates its result, so prefer the `_into`
  * forms in an inner loop. A batch mask on an operand applies to the whole call: an
@@ -79,12 +79,6 @@ namespace batchlas::linalg {
 // exported or every instantiation over it is hidden (see blas/enums.hh).
 // evidence: docs/design/symbol-visibility.md#symbol-visibility-binaryop-is-a-template-argument-enum-too
 enum class BATCHLAS_API BinaryOp { Add, Subtract, Multiply, Divide };
-
-/// @brief What makes a matrix unusable for a call, for flag_broken().
-enum class BATCHLAS_API BrokenBy {
-    NaN,       ///< a NaN; an infinity has a defined result, as in a solve
-    NonFinite  ///< a NaN or an infinity, as for eigenvalues and singular values
-};
 
 // Signature aliases for explicit instantiation; see BATCHLAS_INSTANTIATE in
 // src/util/template-instantiations.hh. Keep in sync with the declarations below.
@@ -125,7 +119,6 @@ template <typename Scalar>
 using flag_broken = Event(Queue&,
                           const MatrixView<Scalar, MatrixFormat::Dense>&,
                           Span<int32_t>,
-                          BrokenBy,
                           std::optional<Uplo>);
 }  // namespace sig
 
@@ -201,21 +194,19 @@ BATCHLAS_API Event copy_strided_into(Queue& ctx,
                                      int64_t batch_stride,
                                      const MatrixView<Scalar, MatrixFormat::Dense>& C);
 
-/// @brief Sets `info[b] = -1` for every item of A that holds a NaN (or an infinity); leaves the others.
+/// @brief Sets `info[b] = -1` for every item of A that holds a NaN or an infinity; leaves the others.
 ///
 /// Launch it after the solver: several kernels report success for such an item and return ordinary-looking
 /// numbers. An item that A's batch mask switches off is not looked at.
 /// @param[in]     ctx   in-order queue the kernel is enqueued on
 /// @param[in]     A     the caller's matrices
 /// @param[in,out] info  per-item status, one entry per item of A
-/// @param[in]     by    whether an infinity counts too
 /// @param[in]     uplo  the only triangle to look at, or empty for the whole matrix
 /// @return              event of the enqueued kernel
 template <typename Scalar>
 BATCHLAS_API Event flag_broken(Queue& ctx,
                                const MatrixView<Scalar, MatrixFormat::Dense>& A,
                                Span<int32_t> info,
-                               BrokenBy by,
                                std::optional<Uplo> uplo = std::nullopt);
 
 /// @brief \f$C := A + B\f$ elementwise; see elementwise_into().
@@ -590,7 +581,7 @@ inline Cholesky<Scalar> cholesky(Queue& ctx,
         const auto Fv = detail::result(q, F, mask);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Fv, A);
         (void)potrf(q, Fv, PotrfOptions{.uplo = uplo, .info = info.to_span()});
-        (void)flag_broken(q, A, info.to_span(), BrokenBy::NaN, uplo);
+        (void)flag_broken(q, A, info.to_span(), uplo);
         // Vendor Upper potrf overwrites the other triangle; zero it for a clean factor.
         return triangular_mask_into<Scalar>(q, Fv, Fv, uplo, 0);
     });
@@ -619,7 +610,7 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, work_v, A);
         (void)work_v.hermitize(q, uplo);
         (void)syev(q, work_v, W.to_span(), {.jobz = JobType::NoEigenVectors, .uplo = uplo, .info = info.to_span()});
-        (void)flag_broken(q, A, info.to_span(), BrokenBy::NonFinite, uplo);
+        (void)flag_broken(q, A, info.to_span(), uplo);
         q.wait();  // ~Matrix frees `work` without waiting
         return q.get_event();
     });
@@ -662,7 +653,7 @@ inline Eigh<Scalar> eigh(Queue& ctx,
         auto lease = q.workspace(
             syev_buffer_size(q, Vv, W.to_span(), JobType::EigenVectors, uplo));
         (void)syev(q, Vv, W.to_span(), JobType::EigenVectors, uplo, lease.span(), info.to_span());
-        return flag_broken(q, A, info.to_span(), BrokenBy::NonFinite, uplo);
+        return flag_broken(q, A, info.to_span(), uplo);
     });
     return Eigh<Scalar>{std::move(W), std::move(V), std::move(info)};
 }
@@ -694,8 +685,8 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigh_generalized(
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Fv, B);
         (void)sygvd(q, Vv, Fv, W.to_span(), {.itype = itype, .jobz = jobz, .uplo = uplo, .info = info});
         if (!info.empty()) {
-            (void)flag_broken(q, A.with_batch_mask(mask), info, BrokenBy::NonFinite, uplo);
-            (void)flag_broken(q, B.with_batch_mask(mask), info, BrokenBy::NonFinite, uplo);
+            (void)flag_broken(q, A.with_batch_mask(mask), info, uplo);
+            (void)flag_broken(q, B.with_batch_mask(mask), info, uplo);
         }
         q.wait();  // ~Matrix frees `factor` without waiting
         return q.get_event();
@@ -786,7 +777,7 @@ inline MatrixFunction<Scalar> matrix_function(Queue& ctx,
     auto info = detail::per_item<int32_t>(static_cast<size_t>(A.batch_size()), mask);
     (void)detail::ordered(ctx, [&](Queue& q) {
         (void)syfn(q, A, detail::result(q, F, mask), fn, {.uplo = uplo, .info = info.to_span()});
-        return flag_broken(q, A, info.to_span(), BrokenBy::NonFinite, uplo);
+        return flag_broken(q, A, info.to_span(), uplo);
     });
     return MatrixFunction<Scalar>{std::move(F), std::move(info)};
 }
@@ -844,7 +835,7 @@ inline EighSubset<Scalar> eigh_subset(Queue& ctx,
                                                    static_cast<size_t>(k), jobz, V, subset));
         (void)syevx(q, A, r.values.to_span(), r.count.to_span(), static_cast<size_t>(k),
                     lease.span(), jobz, V, subset, r.info.to_span());
-        return flag_broken(q, A, r.info.to_span(), BrokenBy::NonFinite, Uplo::Lower);
+        return flag_broken(q, A, r.info.to_span(), Uplo::Lower);
     });
     return r;
 }
@@ -927,7 +918,7 @@ inline Solve<Scalar> solve(Queue& ctx,
             (void)::batchlas::getrf(q, LUv, pivots, info.to_span());
             (void)getrs(q, LUv, Xv, pivots, {.trans = trans});
         }
-        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), BrokenBy::NaN);
+        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span());
         q.wait();  // ~Matrix frees `LU` without waiting
         return q.get_event();
     });
@@ -961,7 +952,7 @@ inline Solve<Scalar> solve_spd(Queue& ctx,
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Xv, B);
         auto lease = q.workspace(posv_buffer_size(q, Fv, Xv, uplo));
         (void)posv(q, Fv, Xv, uplo, lease.span(), info.to_span());
-        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), BrokenBy::NaN, uplo);
+        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), uplo);
         q.wait();  // ~Matrix frees `F` without waiting
         return q.get_event();
     });
@@ -996,7 +987,7 @@ inline Solve<Scalar> solve_symmetric(Queue& ctx,
         auto pivot_bytes = q.workspace(n_pivots * sizeof(int64_t));
         Span<int64_t> pivots(reinterpret_cast<int64_t*>(pivot_bytes.data()), n_pivots);
         (void)sysv(q, Fv, Xv, pivots, {.uplo = uplo, .info = info.to_span()});
-        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), BrokenBy::NaN, uplo);
+        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), uplo);
         q.wait();  // ~Matrix frees `F` without waiting
         return q.get_event();
     });
@@ -1067,7 +1058,7 @@ inline Inv<Scalar> inv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>
         Span<int64_t> pivots(reinterpret_cast<int64_t*>(pivot_bytes.data()), n_pivots);
         (void)::batchlas::getrf(q, LUv, pivots, info.to_span());
         (void)getri(q, LUv, Av, pivots);
-        (void)flag_broken(q, A, info.to_span(), BrokenBy::NaN);
+        (void)flag_broken(q, A, info.to_span());
         q.wait();  // ~Matrix frees `LU` without waiting
         return q.get_event();
     });
@@ -1192,7 +1183,7 @@ inline Svd<Scalar> svd(Queue& ctx,
             (void)::batchlas::gesvd(q, work_v, S.to_span(), Uv, Vhv, opts.jobu, opts.jobvh,
                                     lease.span(), info.to_span());
         }
-        (void)flag_broken(q, A, info.to_span(), BrokenBy::NonFinite, opts.hermitian_uplo);
+        (void)flag_broken(q, A, info.to_span(), opts.hermitian_uplo);
         q.wait();  // ~Matrix frees `work` without waiting
         return q.get_event();
     });
@@ -1237,7 +1228,7 @@ inline Lu<Scalar> lu(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& 
         const auto LUv = detail::result(q, LU, mask);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, LUv, A);
         (void)::batchlas::getrf(q, LUv, pivots.to_span(), info.to_span());
-        return flag_broken(q, A, info.to_span(), BrokenBy::NaN);
+        return flag_broken(q, A, info.to_span());
     });
     return Lu<Scalar>{std::move(LU), std::move(pivots), std::move(info)};
 }

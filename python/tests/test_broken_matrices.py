@@ -49,9 +49,10 @@ CALLS = {
 
 @pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
 @pytest.mark.parametrize("n", [4, 40])
+@pytest.mark.parametrize("broken", [np.nan, np.inf])
 @pytest.mark.parametrize("name", CALLS)
-def test_a_nan_reaches_every_result_of_its_own_item_only(name, n, dtype):
-    result = CALLS[name](*_inputs(n, dtype), np.nan)
+def test_a_nan_or_infinity_reaches_every_result_of_its_own_item_only(name, broken, n, dtype):
+    result = CALLS[name](*_inputs(n, dtype), broken)
     if hasattr(result, "info"):
         assert result.info[BAD] == -1 and not np.delete(result.info, BAD).any()
     checked = 0
@@ -62,15 +63,6 @@ def test_a_nan_reaches_every_result_of_its_own_item_only(name, n, dtype):
         assert np.isnan(value[BAD]).all()
         assert np.isfinite(np.delete(value, BAD, axis=0)).all()
     assert checked
-
-
-@pytest.mark.parametrize("n", [4, 40])
-@pytest.mark.parametrize("name", ["eigh", "eigvalsh", "eigh_a_b", "eigh_subset", "svd", "svd_values", "matrix_function"])
-def test_an_infinity_gives_nan_where_a_spectrum_is_asked_for(name, n):
-    for value in CALLS[name](*_inputs(n, "float32"), np.inf):
-        if value is not None and np.asarray(value).dtype.kind == "f":
-            assert np.isnan(value[BAD]).all()
-            assert np.isfinite(np.delete(value, BAD, axis=0)).all()
 
 
 def test_a_nan_in_the_triangle_that_is_not_read_changes_nothing():

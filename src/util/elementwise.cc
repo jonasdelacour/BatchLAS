@@ -164,7 +164,6 @@ template <typename Scalar>
 Event flag_broken(Queue& ctx,
                   const MatrixView<Scalar, MatrixFormat::Dense>& A,
                   Span<int32_t> info,
-                  BrokenBy by,
                   std::optional<Uplo> uplo) {
     ::batchlas::detail::require_device_fp64<Scalar>(ctx, "linalg::flag_broken");
     if (info.size() < static_cast<std::size_t>(A.batch_size())) {
@@ -173,20 +172,18 @@ Event flag_broken(Queue& ctx,
     const std::uint8_t* mask = ::batchlas::detail::mask_ptr(::batchlas::detail::call_mask("linalg::flag_broken", A));
     const int m = A.rows(), n = A.cols();
     const bool skip_upper = uplo == Uplo::Lower, skip_lower = uplo == Uplo::Upper;
-    const bool infinite_too = by == BrokenBy::NonFinite;
     const auto Av = A.kernel_view();
     int32_t* const flags = info.data();
     return launch_2d<FlagBrokenKernel<Scalar>>(ctx, m, n, A.batch_size(), mask, [=](const auto& ex, int b) {
         const auto a = device::item(Av, b, m, n);
-        const auto broken = [&](auto x) { return infinite_too ? !sycl::isfinite(x) : bool(sycl::isnan(x)); };
         bool found = false;
         device::for_each_owned_2d(ex, m, n, [&](int i, int j) {
             if ((skip_upper && i < j) || (skip_lower && i > j)) return;
             const Scalar x = a(i, j);
             if constexpr (RealScalar<Scalar>) {
-                found |= broken(x);
+                found |= !sycl::isfinite(x);
             } else {
-                found |= broken(x.real()) || broken(x.imag());
+                found |= !sycl::isfinite(x.real()) || !sycl::isfinite(x.imag());
             }
         });
         if (found) {

@@ -1273,20 +1273,21 @@ TYPED_TEST(LinalgTyped, NanInTheInputOfQrAndSolveIsNotLost) {
     for (int i = 0; i < n; ++i) EXPECT_EQ(elem<T>(s.x, i, 0, bad), elem<T>(s.x, i, 0, bad)) << "the other column";
 }
 
-// GPU kernels report success for a NaN, so the flag must come from the input. Straddles their size limits.
-TYPED_TEST(LinalgTyped, InfoMarksAnItemWithANaN) {
+// GPU kernels report success for these, so the flag must come from the input. Straddles their size limits.
+TYPED_TEST(LinalgTyped, InfoMarksAnItemWithANaNOrInfinity) {
     using T = TypeParam;
     auto& q = this->q;
     const int batch = 3, bad = 1;
-    const T nan(std::numeric_limits<Real<T>>::quiet_NaN());
-    for (int n : {4, 40}) {
+    using L = std::numeric_limits<Real<T>>;
+    for (const auto [n, value] : {std::pair{4, L::quiet_NaN()}, {40, L::quiet_NaN()}, {4, L::infinity()}, {40, L::infinity()}}) {
+        const T broken(value);
         auto S = make<T>(q, n, n, batch, Fill::spd, 98);
         const auto B = make<T>(q, n, 2, batch, Fill::general, 99);
-        elem<T>(S, 0, n - 1, bad) = nan;  // the triangle that is not read
+        elem<T>(S, 0, n - 1, bad) = broken;  // the triangle that is not read
         const auto unread = linalg::eigh(q, S.view());
         const auto unread_spd = linalg::solve_spd(q, S, B);
         q.wait();
-        elem<T>(S, n - 1, 0, bad) = nan;
+        elem<T>(S, n - 1, 0, bad) = broken;
         const auto e = linalg::eigh(q, S.view());
         const auto g = linalg::eigh(q, S.view(), S.view());
         const auto sub = linalg::eigh(q, S.view(), SyevxParams<T>{.select = SyevxSelect::Index, .il = 0, .iu = 1});
@@ -1304,7 +1305,7 @@ TYPED_TEST(LinalgTyped, InfoMarksAnItemWithANaN) {
             EXPECT_EQ(unread_spd.info[b], 0);
             const int expected = b == bad ? -1 : 0;
             for (const auto* info : {&e.info, &g.info, &sub.info, &f.info, &c.info, &p.info, &x.info, &i.info, &l.info, &s.info}) {
-                EXPECT_EQ((*info)[b], expected) << "n " << n << ", item " << b;
+                EXPECT_EQ((*info)[b], expected) << "n " << n << ", " << value << ", item " << b;
             }
             for (int k = 0; k < n; ++k) EXPECT_EQ(std::isnan(w[b * n + k]), b == bad);
         }

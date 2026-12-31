@@ -166,7 +166,7 @@ py::object svd_impl(const MatrixView<Scalar, MatrixFormat::Dense>& a,
             (void)batchlas::gesvd(queue, work.view(), s.to_span(), none, none, jobu, jobvh, lease.span(), info.to_span());
             queue.wait();
         }
-        (void)linalg::flag_broken(queue, a, info.to_span(), linalg::BrokenBy::NonFinite, hermitian_uplo);
+        (void)linalg::flag_broken(queue, a, info.to_span(), hermitian_uplo);
         queue.wait();
         nan_where_failed(info, s);
     });
