@@ -614,8 +614,8 @@ def lstsq(a: Any, b: Any, *, backend: str = "auto", device: str | None = None) -
     ``m < n``, the shortest ``x`` with ``a x = b``. A vector ``b`` is a column.
 
     ``residuals`` holds ``|b - a x|**2`` per column of ``b``, 0 for ``m <= n``. ``info[b] = i > 0``: column
-    ``i`` of that item (row ``i`` for ``m < n``) depends on the ones before it, or holds a NaN, and its ``x``
-    is meaningless. ``numpy.linalg.lstsq`` uses the SVD instead and also takes such matrices.
+    ``i`` of that item (row ``i`` for ``m < n``) depends on the ones before it, and its ``x``
+    is meaningless, as it is where ``info`` is -1: that item holds a NaN or an infinity. ``numpy.linalg.lstsq`` uses the SVD instead and also takes such matrices.
     """
     left, right, vector = _rhs(a, b, backend, device)
     x, residuals, info = _ext._linalg_lstsq(left.handle, right.handle, *left.queue)

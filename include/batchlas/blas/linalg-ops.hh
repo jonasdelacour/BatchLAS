@@ -1317,7 +1317,7 @@ struct Lstsq {
     /// \f$\|b_j - A x_j\|_2^2\f$, \f$n_{rhs}\f$ per item, item after item; 0 when \f$m \le n\f$.
     UnifiedVector<typename base_type<Scalar>::type> residuals;
     /// 0, or \f$i > 0\f$: column i of A (row i when \f$m < n\f$) depends on the ones before it to working
-    /// precision, or holds a NaN. That item's `x` and `residuals` are not meaningful.
+    /// precision; -1 when A holds a NaN or an infinity. Such an item's `x` and `residuals` are not meaningful.
     UnifiedVector<int32_t> info;
 };
 
