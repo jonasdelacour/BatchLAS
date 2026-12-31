@@ -8,6 +8,8 @@ NumPy itself. The second half runs where a library and an NVIDIA GPU are present
 
 from __future__ import annotations
 
+import functools
+import os
 import types
 
 import numpy as np
@@ -205,10 +207,15 @@ def _cupy(index):
 @pytest.fixture(params=[(_torch, 0), (_torch, 1), (_jax, 0), (_jax, 1), (_cupy, 0), (_cupy, 1)],
                 ids=["torch-0", "torch-1", "jax-0", "jax-1", "cupy-0", "cupy-1"])
 def library(request):
-    if not bl.compiled_features()["has_cuda_backend"]:
-        pytest.skip("this build has no CUDA backend")
     make, index = request.param
-    return make(index)
+    try:
+        if not bl.compiled_features()["has_cuda_backend"]:
+            pytest.skip("this build has no CUDA backend")
+        return make(index)
+    except pytest.skip.Exception as reason:
+        if index == 0 and os.environ.get("BATCHLAS_GATE_PYTHON"):  # the CUDA job has a GPU and all three
+            pytest.fail(str(reason))
+        raise
 
 
 @pytest.mark.parametrize("dtype", ALL)
@@ -233,19 +240,33 @@ def test_library(library, dtype):
     np.testing.assert_allclose(get(single), np.linalg.norm(a[0, 0]), rtol=tol)
 
 
+@functools.lru_cache
+def _orthogonal():
+    """A matrix whose powers keep their size, so a stale or lost result is far off; and its 256th power."""
+    q = np.linalg.qr(_rand((1500, 1500), np.float64))[0]
+    return q, np.linalg.matrix_power(q, 256)
+
+
 def test_library_orders_kernels(library):
     """Results are right when the input is still being computed and is used right after the call."""
     put, get, _ = library
-    a = _rand((4, 1500, 1500), np.float32) / 40
-    x = put(a)
-    want = a
+    q, want = _orthogonal()
+    a = np.stack([q, q.T, -q, -q.T]).astype(np.float32)
+    start = put(a)
+
+    def busy():  # keeps the library's stream at work for longer than our call needs to start
+        x = start
+        for _ in range(100):
+            x = x @ start
+        return x
+
+    kept, x = [busy()], start
     for _ in range(6):  # queued on the library's stream, not awaited
-        x = x @ x * 0.5
-        want = want @ want * 0.5
+        x = x @ x
     y = L.matmul(x, x)
+    kept.append(busy())
     z = y @ y  # queued, and then y's memory is given back
     del y
     for seed in range(3):
-        L.matmul(put(_rand((4, 1500, 1500), np.float32, seed)), x)
-    square = want @ want
-    np.testing.assert_allclose(get(z), square @ square, rtol=0, atol=1e-2 * max(1e-3, float(np.abs(square @ square).max())))
+        L.matmul(put(_rand(a.shape, np.float32, seed)), start)
+    np.testing.assert_allclose(get(z), np.stack([want, want.T, want, want.T]), rtol=0, atol=1e-3)

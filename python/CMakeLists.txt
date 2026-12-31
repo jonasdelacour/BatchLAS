@@ -73,6 +73,9 @@ set(BATCHLAS_PY_PACKAGE_FILES
     batchlas/linalg.py
 )
 
+# Without this, an edit to one of these files alone leaves the old copy in the build tree.
+list(TRANSFORM BATCHLAS_PY_PACKAGE_FILES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" OUTPUT_VARIABLE _py_paths)
+set_property(TARGET _batchlas PROPERTY LINK_DEPENDS ${_py_paths})
 foreach(_py_file IN LISTS BATCHLAS_PY_PACKAGE_FILES)
     get_filename_component(_py_name "${_py_file}" NAME)
     add_custom_command(
@@ -105,5 +108,16 @@ if(BATCHLAS_BUILD_TESTS)
         )
         # Runs cuda/gpu kernels: one GPU slot under scripts/ctest_gpus.sh.
         batchlas_test_needs_gpu(batchlas_python_build_import)
+        # Some tests compare bits, which a race between kernels can change; JAX otherwise takes most of
+        # the GPU's memory.
+        set_property(TEST batchlas_python_build_import APPEND PROPERTY ENVIRONMENT
+            BATCHLAS_SELECT=rules XLA_PYTHON_CLIENT_PREALLOCATE=false)
+        # What the tests load and read, for scripts/reachable_tests.py.
+        set_property(TEST batchlas_python_build_import PROPERTY REQUIRED_FILES
+            "$<TARGET_FILE:_batchlas>" "${CMAKE_CURRENT_SOURCE_DIR}/batchlas" "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+            "${PROJECT_SOURCE_DIR}/.github/ci/python-gpu-requirements.txt")
+        message(STATUS "Python tests: registered")
+    else()
+        message(STATUS "Python tests: not registered, ${Python_EXECUTABLE} has no pytest")
     endif()
 endif()
