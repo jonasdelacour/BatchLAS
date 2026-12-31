@@ -25,6 +25,7 @@
 
 #include <src/ops/sygst/choice.hh>
 #include <src/ops/sygvd/choice.hh>
+#include <src/ops/sygvd/sygvd_native.hh>
 #include <src/select/select.hh>
 
 #include <cmath>
@@ -467,6 +468,27 @@ TYPED_TEST(SygvdTest, SaturatingBatchIsBitIdenticalToItemZeroAndWorkspaceIsExact
                                            Span<std::byte>(ws.data(), need - 1), Span<int32_t>{})),
                          batchlas::workspace_error) << fam << " n=" << n;
         }
+}
+
+// Past CUDA's 65535 work-groups in the batch's grid dimension the launch that resets failed items was refused.
+TYPED_TEST(SygvdTest, BatchPastTheGridLimitIsBitIdentical) {
+    using T = typename TestFixture::T;
+    if (this->q().device().type != DeviceType::GPU) GTEST_SKIP() << "the grid ceiling is a GPU limit";
+    if (sizeof(T) > sizeof(float)) GTEST_SKIP() << "one type is enough for a launch of 64 M elements";
+    constexpr int n = 32, batch = 65536;  // n * n fills a work-group, so each item takes one of its own
+    const std::size_t item = n * n;
+    UnifiedVector<T> b(item * batch, T(7));
+    UnifiedVector<int32_t> fail(batch, 0);
+    fail[1] = fail[batch / 2] = fail[batch - 1] = 3;
+    (void)ops::sygvd::sygvd_identity_failed<T>(this->q(), MatrixView<T, MatrixFormat::Dense>(b.data(), n, n, n, n * n, batch),
+                                               Uplo::Lower, fail.to_span(), nullptr);
+    this->q().wait();
+    std::size_t wrong = 0;
+    for (std::size_t e = 0; e < b.size(); ++e) {
+        const std::size_t r = e % n, c = e % item / n;
+        wrong += b[e] != (fail[e / item] == 0 || r < c ? T(7) : T(r == c ? 1 : 0));
+    }
+    EXPECT_EQ(wrong, 0u);
 }
 
 // Arguments no family serves are refused before anything is enqueued.

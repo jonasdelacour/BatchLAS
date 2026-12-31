@@ -97,8 +97,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
-- `inv` and the native `getri` run more than 65535 matrices in one call on a CUDA device. From some sizes on
-  (seen at \f$n = 64\f$) such a call crashed the process.
+- `inv`, the native `getri` and the generalized eigensolver `sygvd` run more than 65535 matrices in one call on
+  a CUDA device. From some sizes on (seen at \f$n = 32\f$ and 64) such a call crashed the process.
 - One process can use several NVIDIA GPUs with the vendor routes. The first GPU a cuBLAS, cuSOLVER or cuSPARSE
   route ran on got its handle, and the same route on another GPU then failed with
   `CUDA_ERROR_ILLEGAL_ADDRESS`. Queues of different threads no longer share a handle either.
