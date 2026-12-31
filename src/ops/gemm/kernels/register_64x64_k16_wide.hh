@@ -589,6 +589,23 @@ inline void fma_signed(Cx<Real>& acc, Cx<Real> a, Cx<Real> b) {
     acc.im = sycl::fma(CA ? -a.im : a.im, b.re, acc.im);
 }
 
+// Three real products per complex one (Karatsuba): with a' = ar + i sA ai and b' alike,
+// p = ar br, q = ai bi, s = (ar + sA ai)(br + sB bi), re = p - sA sB q, im = s - p - sA sB q. The
+// operand sums are formed while staging (sum_store), once per element, so an FP64-bound card does 3/4
+// of the work. evidence: docs/perf/gemm.md#gemm-wide3-three-real-products-for-complex-double
+template <typename Real>
+struct Acc3 {
+    Real p, q, s;
+};
+template <bool CA, bool CB, typename Real>
+inline Cx<Real> close(const Acc3<Real>& t) {
+    const Real q = CA != CB ? -t.q : t.q;
+    return {t.p - q, t.s - t.p - q};
+}
+template <bool CA, bool CB, typename D>
+inline D close(const D& t) {
+    return t;
+}
 // complex<double> is the whole granule, bit-cast (a register move; acpp leaves a memcpy'd private
 // copy of a 16-byte complex<double> on the stack). Metal's struct Vec4 is not trivially copyable.
 template <typename D>
@@ -670,6 +687,17 @@ BATCHLAS_UNROLL_FULL
             const int kk = kb + q;
             s[kk * RowF + (((ib >> 2) ^ swz<CF, TileK>(kk)) << 2) + (ib & 3)] = r[0][q];
         }
+    }
+}
+
+// re + im (re - im when Conj) of each staged complex<double>, in sstore's layout at 8 bytes per element.
+template <bool Conj, bool KC, int KStep, int TileK, int RowE>
+inline void sum_store(double* s, const Vec4<float> (&r)[4], int kb, int ib) {
+BATCHLAS_UNROLL_FULL
+    for (int c = 0; c < 4; ++c) {
+        const Cx<double> e = elem<Cx<double>>(r[c], 0);
+        const int kk = KC ? kb : kb + c * KStep, i = KC ? ib + c : ib;
+        s[kk * RowE + (i ^ swz<4, TileK>(kk))] = Conj ? e.re - e.im : e.re + e.im;
     }
 }
 
@@ -785,7 +813,7 @@ BATCHLAS_UNROLL_FULL
 // staged with the 64x64 lane map, KStep and swizzle, the second 64 down i; the thread tile is 8x8.
 // evidence: docs/perf/gemm.md#gemm-wp-o-a-128x128-complex-float-tile-on-wide-v2
 template <typename Scalar, Transpose OpA, Transpose OpB, bool VecLoads, int TileK_, int TileM_ = 64, int TileN_ = 64,
-          int Stages_ = 2>
+          int Stages_ = 2, int Sums = 0>
 struct GemmWide64Body {
     using D = typename wide_scalar::DevMap<Scalar>::type;
     static constexpr int TileM = TileM_, TileN = TileN_, TileK = TileK_, Threads = 256;
@@ -814,6 +842,11 @@ struct GemmWide64Body {
     static constexpr int NR = Split ? (HA > HB ? HA : HB) : HA + HB, RB0 = Split ? 0 : HA;
     static constexpr bool CA = batchlas::sycl_device::dev_is_complex_v<D> && OpA == Transpose::ConjTrans;
     static constexpr bool CB = batchlas::sycl_device::dev_is_complex_v<D> && OpB == Transpose::ConjTrans;
+    // Sums > 0: three products (wide_v2::Acc3). A's sums follow both slabs in tile_a; B's follow in tile_b
+    // (Sums = 2, 48 KiB) or are formed per read (Sums = 1, 40 KiB).
+    static constexpr bool k3 = Sums > 0;
+    using Acc = std::conditional_t<k3, wide_v2::Acc3<double>, D>;
+    static constexpr int SumA = k3 ? TileK * TileM : 0, SumB = Sums == 2 ? TileK * TileN : 0;  // doubles per slab
     static constexpr int kMinGroupsPerCu = (CF == 4 || TileM * TileN > 4096) ? 1 : (CF == 1 ? 3 : 2);
     // Prior loads per thread in flight in the staged epilogue: its whole chunk.
     static constexpr int EpiBatch = 2 * TileK * (TileM + TileN) / Threads;
@@ -826,6 +859,8 @@ struct GemmWide64Body {
     static_assert(GPR * TileK == CF * OpThreads, "CF granules per staging lane per operand");
     static_assert(!kPipe || (CF == 2 && Split && HA == 2 && HB == 2),
                   "the cp.async slabs are complex<float> 128x128 at TileK = 8 (wide_v2::acopy, one half per lane)");
+
+    static_assert(!k3 || (CF == 4 && TileK == 8 && Stages == 2), "three products: complex<double> at k = 8");
 
     const float* a_ptr;
     const float* b_ptr;
@@ -898,6 +933,9 @@ struct GemmWide64Body {
         float* sa = reinterpret_cast<float*>(tile_a.template get_multi_ptr<sycl::access::decorated::no>().get());
         float* sb = reinterpret_cast<float*>(tile_b.template get_multi_ptr<sycl::access::decorated::no>().get());
 
+        double* za = reinterpret_cast<double*>(sa + Stages * BufA);
+        double* zb = reinterpret_cast<double*>(sb + Stages * BufB);
+
         const int st = tid % OpThreads;
         const bool stage_a = !Split || tid < OpThreads;  // warp-uniform
         const int a_kb = first_k<KA>(st), a_ib = first_i<KA>(st);
@@ -911,11 +949,11 @@ struct GemmWide64Body {
         const std::ptrdiff_t a_half = (KA ? static_cast<std::ptrdiff_t>(64) * lda : 64) * CF;
         const std::ptrdiff_t b_half = (KB ? static_cast<std::ptrdiff_t>(64) * ldb : 64) * CF;
 
-        D accum[TTM][TTN];
+        Acc accum[TTM][TTN];
 BATCHLAS_UNROLL_FULL
         for (int i = 0; i < TTM; ++i) {
 BATCHLAS_UNROLL_FULL
-            for (int j = 0; j < TTN; ++j) accum[i][j] = D{};
+            for (int j = 0; j < TTN; ++j) accum[i][j] = Acc{};
         }
 
         Vec4<float> r[NR][CF];
@@ -937,6 +975,10 @@ BATCHLAS_UNROLL_FULL
                 static_for<HA>([&](auto h) { put<KA, RowA, TileM>(sa + buf * BufA, r[h], a_kb, a_ib + 64 * h); });
             if (!Split || !stage_a)
                 static_for<HB>([&](auto h) { put<KB, RowB, TileN>(sb + buf * BufB, r[RB0 + h], b_kb, b_ib + 64 * h); });
+            if constexpr (k3) {
+                if (stage_a) sum_store<CA, KA, KStep, TileK, TileM>(za + buf * SumA, r[0], a_kb, a_ib);
+                else if constexpr (Sums == 2) sum_store<CB, KB, KStep, TileK, TileN>(zb + buf * SumB, r[0], b_kb, b_ib);
+            }
         };
         auto compute = [&](int buf) __attribute__((always_inline)) {
             const float* xa = sa + buf * BufA;
@@ -958,10 +1000,32 @@ BATCHLAS_UNROLL_FULL
 BATCHLAS_UNROLL_FULL
                     for (int w = 0; w < VecN; ++w) bf[band * VecN + w] = elem<D>(tb, w ^ (PB ? ekx<CF, TileK>(kk) : 0));
                 }
+                if constexpr (k3) {
+                    double as[TTM], bs[TTN];
 BATCHLAS_UNROLL_FULL
-                for (int i = 0; i < TTM; ++i) {
+                    for (int i = 0; i < TTM; ++i)
+                        as[i] = za[buf * SumA + kk * TileM + ((i * MSep + ty) ^ swz<CF, TileK>(kk))];
 BATCHLAS_UNROLL_FULL
-                    for (int j = 0; j < TTN; ++j) fma_signed<CA, CB>(accum[i][j], af[i], bf[j]);
+                    for (int j = 0; j < TTN; ++j)
+                        bs[j] = Sums == 2 ? zb[buf * SumB + kk * TileN + ((j * NSep + tx) ^ swz<CF, TileK>(kk))]
+                                : CB      ? bf[j].re - bf[j].im
+                                          : bf[j].re + bf[j].im;
+BATCHLAS_UNROLL_FULL
+                    for (int i = 0; i < TTM; ++i) {
+BATCHLAS_UNROLL_FULL
+                        for (int j = 0; j < TTN; ++j) {
+                            Acc& t = accum[i][j];
+                            t.p = sycl::fma(af[i].re, bf[j].re, t.p);
+                            t.q = sycl::fma(af[i].im, bf[j].im, t.q);
+                            t.s = sycl::fma(as[i], bs[j], t.s);
+                        }
+                    }
+                } else {
+BATCHLAS_UNROLL_FULL
+                    for (int i = 0; i < TTM; ++i) {
+BATCHLAS_UNROLL_FULL
+                        for (int j = 0; j < TTN; ++j) fma_signed<CA, CB>(accum[i][j], af[i], bf[j]);
+                    }
                 }
             }
         };
@@ -1015,7 +1079,7 @@ BATCHLAS_UNROLL_FULL
                             if (c < 0 || c >= cw) continue;
                             wide_scalar::Vec16<D> v;
 BATCHLAS_UNROLL_FULL
-                            for (int w = 0; w < VecN; ++w) v.v[w] = accum[bm * VecN + w][j];
+                            for (int w = 0; w < VecN; ++w) v.v[w] = close<CA, CB>(accum[bm * VecN + w][j]);
                             wide_scalar::vec_ref(slot(c, bm * MSep + ty * VecN)) = v;
                         }
                     }
@@ -1034,7 +1098,7 @@ BATCHLAS_UNROLL_FULL
                 if (!beta_zero) prior = wide_scalar::vec_ref(const_cast<const D*>(p));
 BATCHLAS_UNROLL_FULL
                 for (int w = 0; w < VecN; ++w)
-                    out.v[w] = wide_scalar::lin_epi(alpha, beta_zero ? D{} : beta, accum[bm * VecN + w][j], prior.v[w]);
+                    out.v[w] = wide_scalar::lin_epi(alpha, beta_zero ? D{} : beta, close<CA, CB>(accum[bm * VecN + w][j]), prior.v[w]);
                 wide_scalar::vec_ref(p) = out;
             }
         }
@@ -1055,20 +1119,20 @@ inline bool wide64_v2_vec_loads(const MatrixView<Scalar, MatrixFormat::Dense>& A
     return aligned(A.data_ptr(), A.ld(), A.stride()) && aligned(B.data_ptr(), B.ld(), B.stride());
 }
 
-template <typename Scalar, bool VecLoads, int OA, int OB, int TileK, int TileM, int TileN, int Stages>
+template <typename Scalar, bool VecLoads, int OA, int OB, int TileK, int TileM, int TileN, int Stages, int Sums = 0>
 class GemmWideV2TileKernel;
 
 template <typename Scalar, Transpose OpA, Transpose OpB, int TileK, bool VecLoads, int TileM = 64, int TileN = 64,
-          int Stages = 2>
+          int Stages = 2, int Sums = 0>
 Event launch_wide64_v2_leg(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
                            const MatrixView<Scalar, MatrixFormat::Dense>& B, const MatrixView<Scalar,
                            MatrixFormat::Dense>& C,
                            Scalar alpha, Scalar beta, const char* trace) {
     BATCHLAS_KERNEL_TRACE_SCOPE(trace);
-    using Body = GemmWide64Body<Scalar, OpA, OpB, VecLoads, TileK, TileM, TileN, Stages>;
+    using Body = GemmWide64Body<Scalar, OpA, OpB, VecLoads, TileK, TileM, TileN, Stages, Sums>;
     constexpr int oa = static_cast<int>(OpA), ob = static_cast<int>(OpB);
-    using Name = std::conditional_t<TileM == 64 && TileN == 64, GemmRegister64x64K16WideKernel<Scalar, VecLoads, oa, ob, TileK>,
-                                    GemmWideV2TileKernel<Scalar, VecLoads, oa, ob, TileK, TileM, TileN, Stages>>;
+    using Name = std::conditional_t<TileM == 64 && TileN == 64 && Sums == 0, GemmRegister64x64K16WideKernel<Scalar, VecLoads, oa, ob, TileK>,
+                                    GemmWideV2TileKernel<Scalar, VecLoads, oa, ob, TileK, TileM, TileN, Stages, Sums>>;
     using D = typename Body::D;
     const int m = static_cast<int>(Body::KA ? A.cols() : A.rows());
     const int k = static_cast<int>(Body::KA ? A.rows() : A.cols());
@@ -1077,8 +1141,8 @@ Event launch_wide64_v2_leg(Queue& ctx, const MatrixView<Scalar, MatrixFormat::De
     const sycl::range<3> global(static_cast<size_t>(A.batch_size()), static_cast<size_t>((m + Body::TileM - 1) / Body::TileM),
                                 static_cast<size_t>((n + Body::TileN - 1) / Body::TileN) * Body::Threads);
     ctx->submit([&](sycl::handler& h) {
-        sycl::local_accessor<wide_scalar::Vec16<float>, 1> tile_a(sycl::range<1>(Body::Stages * Body::BufA / 4), h);
-        sycl::local_accessor<wide_scalar::Vec16<float>, 1> tile_b(sycl::range<1>(Body::Stages * Body::BufB / 4), h);
+        sycl::local_accessor<wide_scalar::Vec16<float>, 1> tile_a(sycl::range<1>(Body::Stages * (Body::BufA + 2 * Body::SumA) / 4), h);
+        sycl::local_accessor<wide_scalar::Vec16<float>, 1> tile_b(sycl::range<1>(Body::Stages * (Body::BufB + 2 * Body::SumB) / 4), h);
         D alpha_d, beta_d;
         __builtin_memcpy(&alpha_d, &alpha, sizeof(D));
         __builtin_memcpy(&beta_d, &beta, sizeof(D));
