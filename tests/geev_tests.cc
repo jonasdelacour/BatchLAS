@@ -278,12 +278,13 @@ TYPED_TEST(Geev, BadlyScaledMatricesAreBalanced) {
     }
 }
 
-// Norms near both ends of the range: the matrix is scaled, and the eigenvalues scaled back.
+// Norms near both ends of the range: the matrix is scaled, and the eigenvalues scaled back. The small one
+// leaves room above the subnormal numbers, which Apple GPUs read as zero.
 TYPED_TEST(Geev, ExtremeNorms) {
     using T = typename TestFixture::T;
     using R = typename base_type<T>::type;
     const int n = 19;
-    for (double s : {double(std::numeric_limits<R>::max()) / 1e3, double(std::numeric_limits<R>::min()) * 1e2})
+    for (double s : {double(std::numeric_limits<R>::max()) / 1e3, double(std::numeric_limits<R>::min()) * 1e6})
         this->solve(n, 2, [&](int b) { return spectrum(n, b, kComplex<T>); }, s);
 }
 

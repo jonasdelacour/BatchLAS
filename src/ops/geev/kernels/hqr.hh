@@ -327,8 +327,10 @@ template <typename D, device::Mem Where> struct Hqr {
     BATCHLAS_DEVICE_INLINE void sweep(int l, int m, int i, Start s) const {
         for (int k = m; k < i; ++k) {
             const bool three = kBulge == 3 && k + 2 <= i;
-            const D x0 = k > m ? S(k, k - 1) : s.v[0], x1 = k > m ? S(k + 1, k - 1) : s.v[1];
-            const D x2 = !three ? D{} : k > m ? S(k + 2, k - 1) : s.v[2];
+            D x0 = s.v[0], x1 = s.v[1], x2 = s.v[2];  // no ?: between the two memories: Metal rejects the pointer
+            if (k > m) x0 = S(k, k - 1), x1 = S(k + 1, k - 1);
+            if (k > m && three) x2 = S(k + 2, k - 1);
+            if (!three) x2 = D{};
             const R big = sycl::fmax(cabs1(x0), sycl::fmax(cabs1(x1), cabs1(x2)));
             const R sc = big < kTiny ? R(0) : R(1) / big;
             const D y1 = dev_mul_real(x1, sc), y2 = dev_mul_real(x2, sc);
