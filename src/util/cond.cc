@@ -3,9 +3,11 @@
 #include <batchlas/blas/functions.hh>
 #include <batchlas/blas/extensions.hh>
 #include <src/util/batch_mask.hh>
+#include <src/util/spectral_values.hh>
 #include <src/util/template-instantiations.hh>
 #include <batchlas/util/mempool.hh>
-#include <complex>
+#include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 #include <src/queue.hh>
@@ -13,21 +15,13 @@ namespace batchlas {
 template <Backend B, typename Scalar>
 struct CondSpectralKernel;
 
-// Sized and run through the same public syev, so the buffer and the call cannot disagree.
-template <Backend B, typename Scalar>
-size_t cond_syev_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
-                             const Span<typename base_type<Scalar>::type> eig) {
-    // The public syev, so selection decides vendor vs native (a vendor-free build has no vendor).
-    return syev_buffer_size<B, Scalar>(ctx, A, eig, JobType::NoEigenVectors, Uplo::Lower);
-}
-
 template <Backend B, typename Scalar>
 Event cond_spectral_impl(Queue& ctx,
                          const MatrixView<Scalar, MatrixFormat::Dense>& A,
                          const Span<Scalar> conds,
                          const Span<std::byte> workspace) {
                     if (A.rows() != A.cols()) {
-                        throw batchlas::invalid_argument("cond: Spectral norm requires square symmetric/Hermitian matrices");
+                        throw batchlas::invalid_argument("cond: Spectral norm requires square matrices");
                     }
 
                     using Real = typename base_type<Scalar>::type;
@@ -48,19 +42,14 @@ Event cond_spectral_impl(Queue& ctx,
                     Event copy_e = MatrixView<Scalar, MatrixFormat::Dense>::copy(ctx, A_copy, A);
                     ctx.enqueue(copy_e);
 
-                    if constexpr (std::is_same_v<Scalar, std::complex<float>> || std::is_same_v<Scalar,
-                                  std::complex<double>>) {
-                        A_copy.hermitize(ctx, Uplo::Lower).wait();
-                    } else {
-                        A_copy.symmetrize(ctx, Uplo::Lower).wait();
-                    }
-
+                    const bool hermitian = detail::is_hermitian(ctx, A_copy);
                     auto eig = pool.allocate<Real>(ctx, static_cast<size_t>(batch_size) * n);
                     auto eig_span = Span<Real>(eig.data(), eig.size());
 
-                    auto syev_ws = pool.allocate<std::byte>(ctx, cond_syev_buffer_size<B,
-                                                            Scalar>(ctx, A_copy, eig_span));
-                    Event e = syev<B, Scalar>(ctx, A_copy, eig_span, JobType::NoEigenVectors, Uplo::Lower, syev_ws);
+                    auto info = pool.allocate<std::int32_t>(ctx, batch_size);
+                    auto values_ws = pool.allocate<std::byte>(
+                        ctx, detail::spectral_values_buffer_size<B, Scalar>(ctx, A_copy, eig_span, hermitian));
+                    Event e = detail::spectral_values<B, Scalar>(ctx, A_copy, eig_span, hermitian, values_ws, info);
                     ctx.enqueue(e);
 
                     ctx->parallel_for<CondSpectralKernel<B, Scalar>>(sycl::range<1>(static_cast<size_t>(batch_size)), [=](sycl::id<1> idx) {
@@ -71,6 +60,10 @@ Event cond_spectral_impl(Queue& ctx,
                             return;
                         }
                         const Real* ev = eig_span.data() + b * n;
+                        if (info[b] != 0 || sycl::isnan(ev[0])) {
+                            conds[b] = std::numeric_limits<Scalar>::quiet_NaN();
+                            return;
+                        }
                         Real max_v = sycl::fabs(ev[0]);
                         Real min_v = max_v;
                         for (int i = 1; i < n; ++i) {
@@ -140,15 +133,20 @@ size_t cond_buffer_size(Queue& ctx,
     (void)detail::call_mask("cond", A);
     if (norm_type == NormType::Spectral) {
         if constexpr (MF != MatrixFormat::Dense) {
-            throw batchlas::unsupported("cond: Spectral norm only supported for dense symmetric/Hermitian matrices");
+            throw batchlas::unsupported("cond: Spectral norm only supported for dense matrices");
         } else {
             using Real = typename base_type<T>::type;
             const size_t eig_size = static_cast<size_t>(A.rows()) * A.batch_size();
-            const size_t syev_ws = cond_syev_buffer_size<B, T>(ctx, A, Span<Real>(nullptr, eig_size));
+            // Only the shape is known here, so room for either solver; gesvd takes no empty matrix.
+            const Span<Real> eig(nullptr, eig_size);
+            size_t values_ws = detail::spectral_values_buffer_size<B, T>(ctx, A, eig, true);
+            if (eig_size != 0)
+                values_ws = std::max(values_ws, detail::spectral_values_buffer_size<B, T>(ctx, A, eig, false));
             return  BumpAllocator::allocation_size<T>(ctx, A.data().size()) +
                     BumpAllocator::allocation_size<T*>(ctx, A.batch_size()) +
                     BumpAllocator::allocation_size<Real>(ctx, eig_size) +
-                    BumpAllocator::allocation_size<std::byte>(ctx, syev_ws) +
+                    BumpAllocator::allocation_size<std::int32_t>(ctx, A.batch_size()) +
+                    BumpAllocator::allocation_size<std::byte>(ctx, values_ws) +
                     BumpAllocator::allocation_size<T>(ctx, A.batch_size());
         }
     }

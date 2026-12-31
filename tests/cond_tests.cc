@@ -7,6 +7,7 @@
 #include <batchlas/backend_config.h>
 #include <tests/test_utils.hh>
 #include <cmath>
+#include <limits>
 #include <tuple>
 #include <vector>
 #include <type_traits>
@@ -216,6 +217,52 @@ TYPED_TEST(CondTest, RandomHermitianLogCondSpectral) {
         ASSERT_GT(val, real_t(0));
         EXPECT_NEAR(std::log10(val), log10_cond, tol_log10);
     }
+}
+
+// A(i + 1 mod n, i) = 1 + i + b has exactly the singular values 1 + b .. n + b. Item 0 is diagonal, so one
+// unsymmetric item decides for the batch. n straddles the kernels' limits at 32 and 64.
+TYPED_TEST(CondTest, SpectralOfAnUnsymmetricMatrix) {
+    using T = typename TestFixture::ScalarType;
+    constexpr Backend B = TestFixture::BackendType;
+    const int batch_size = 3;
+    for (int n : {2, 5, 33, 70}) {
+        SCOPED_TRACE(::testing::Message() << "n " << n);
+        auto mat = Matrix<T, MatrixFormat::Dense>::Zeros(n, n, batch_size);
+        for (int b = 0; b < batch_size; ++b)
+            for (int i = 0; i < n; ++i) mat.view()(b == 0 ? i : (i + 1) % n, i, b) = T(1 + i + b);
+        const auto conds = cond<B>(*this->ctx, mat, NormType::Spectral);
+        for (int b = 0; b < batch_size; ++b) {
+            const double exact = double(n + b) / (1 + b);
+            // sigma_min carries an absolute error of eps * sigma_max, so cond a relative one of eps * cond.
+            EXPECT_VERIFY(T, verify::Check::values, n, this->cond_error(conds[b], T(exact)) / exact) << "item " << b;
+        }
+    }
+}
+
+TYPED_TEST(CondTest, SpectralOfNanIsNanForThatItemOnly) {
+    using T = typename TestFixture::ScalarType;
+    constexpr Backend B = TestFixture::BackendType;
+    for (int n : {5, 40}) {
+        auto mat = Matrix<T, MatrixFormat::Dense>::Identity(n, 3);
+        mat.view()(0, 0, 1) = std::numeric_limits<T>::quiet_NaN();
+        const auto conds = cond<B>(*this->ctx, mat, NormType::Spectral);
+        const auto norms = norm(*this->ctx, mat, NormType::Spectral);
+        for (int b : {0, 2}) {
+            EXPECT_VERIFY(T, verify::Check::values, n, this->cond_error(conds[b], T(1))) << "n " << n << " item " << b;
+            EXPECT_VERIFY(T, verify::Check::values, n, this->cond_error(norms[b], T(1))) << "n " << n << " item " << b;
+        }
+        EXPECT_TRUE(std::isnan(conds[1])) << "n " << n;
+        EXPECT_TRUE(std::isnan(norms[1])) << "n " << n;
+    }
+}
+
+TYPED_TEST(CondTest, SpectralOfASingularMatrixIsHuge) {
+    using T = typename TestFixture::ScalarType;
+    constexpr Backend B = TestFixture::BackendType;
+    auto mat = Matrix<T, MatrixFormat::Dense>::Zeros(3, 3, 1);
+    mat.view()(1, 0, 0) = T(2);
+    mat.view()(2, 1, 0) = T(1);
+    EXPECT_GT(cond<B>(*this->ctx, mat, NormType::Spectral)[0], T(1) / std::numeric_limits<T>::epsilon());
 }
 
 TYPED_TEST(CondTest, RandomBandedLogCondFrobenius) {

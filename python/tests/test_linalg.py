@@ -456,6 +456,18 @@ def test_cond_matches_numpy(dtype, ord):
 
 
 @pytest.mark.parametrize("dtype", REAL)
+@pytest.mark.parametrize("n", [2, 7, 40])
+def test_cond_2_and_norm_2_match_numpy(dtype, n):
+    rng = np.random.default_rng(24)
+    a = _rand(rng, (BATCH, n, n), dtype) + 3 * np.eye(n, dtype=dtype)
+    wide = a.astype(np.float64)
+    want = np.linalg.cond(wide, 2)
+    np.testing.assert_allclose(L.cond(_strided(a), 2), want, rtol=100 * _tol(dtype) * want.max())
+    np.testing.assert_allclose(bl.cond(a), want, rtol=100 * _tol(dtype) * want.max())
+    _close(L.norm(a, 2), np.linalg.norm(wide, 2, axis=(-2, -1)), dtype, scale=100)
+
+
+@pytest.mark.parametrize("dtype", REAL)
 def test_cond_2_is_the_symmetric_eigenvalue_ratio(dtype):
     rng = np.random.default_rng(23)
     spectra = np.array([[1, 2, 3, 4], [-8, -1, 0.5, 2], [0.1, 1, 10, 100]])

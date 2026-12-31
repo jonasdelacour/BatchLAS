@@ -1041,13 +1041,12 @@ inline UnifiedVector<typename base_type<Scalar>::type> norm(
     return ::batchlas::norm<Scalar, MatrixFormat::Dense>(ctx, A, norm_type);
 }
 
-/// @brief Returns \f$\lVert A_i\rVert\,\lVert A_i^{-1}\rVert\f$ per item (eigenvalue-magnitude
-///        ratio for Spectral).
+/// @brief Returns \f$\lVert A_i\rVert\,\lVert A_i^{-1}\rVert\f$ per item (ratio of the
+///        extreme singular values for Spectral).
 ///
 /// **Blocks** until the result is ready. Real types only.
 /// @param[in] ctx        queue the computation runs on
-/// @param[in] A          batch of \f$n \times n\f$ nonsingular matrices; for Spectral, symmetric
-///                       with only the lower triangle read
+/// @param[in] A          batch of \f$n \times n\f$ nonsingular matrices
 /// @param[in] norm_type  norm used for \f$\lVert\cdot\rVert\f$ (default Frobenius)
 /// @return               one condition number per batch item, ready on return
 template <typename Real>

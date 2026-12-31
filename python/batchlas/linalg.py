@@ -685,8 +685,7 @@ def norm(a: Any, ord: Any = "fro", *, device: str | None = None) -> Any:
 
 @_splits()
 def cond(a: Any, ord: Any = "fro", *, backend: str = "auto", device: str | None = None) -> Any:
-    """Per-item ``||a|| * ||a^-1||`` (real dtypes). ``ord=2`` is the largest/smallest eigenvalue
-    magnitude ratio of a *symmetric* ``a`` (lower triangle read), not the general 2-norm
-    condition number."""
+    """Per-item ``||a|| * ||a^-1||`` (real dtypes). ``ord=2`` is the ratio of the largest to
+    the smallest singular value, as in NumPy."""
     left = _Batched(a, backend, device)
     return left.out(_ext._linalg_cond(left.handle, _norm_name(ord), *left.queue), 0)
