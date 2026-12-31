@@ -404,6 +404,26 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
+    module.def("_linalg_slogdet", [](const DenseMatrix& a, const std::string& backend, const py::object& device) {
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            auto r = unlocked([&] { return linalg::slogdet(queue, typed<T>(a)); });
+            return py::make_tuple(out.scalars(std::move(r.sign)), out.scalars(std::move(r.logabsdet)));
+        });
+    });
+
+    module.def("_linalg_qr", [](const DenseMatrix& a, const std::string& backend, const py::object& device) {
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            auto r = unlocked([&] {
+                auto r = linalg::qr(queue, typed<T>(a));
+                queue.wait();
+                return r;
+            });
+            return py::make_tuple(out.matrix(std::move(r.q)), out.matrix(std::move(r.r)));
+        });
+    });
+
     module.def("_linalg_svd", [](const DenseMatrix& a, const std::string& jobu, const std::string& jobvh,
                                  const py::object& hermitian_uplo, const std::string& backend,
                                  const py::object& device) {
