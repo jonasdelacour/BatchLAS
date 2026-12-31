@@ -52,6 +52,7 @@ class _Stack:
         self.rows, self.cols = np.array([item.shape for item in items], np.int32).T
         self.shape = int(self.rows.max()), int(self.cols.max())
         self.lead = lead
+        self.vector = False  # vectors given as one column each
         self.array = np.zeros((len(items),) + self.shape, dtype)
         for shape in {item.shape for item in items}:
             same = [index for index, item in enumerate(items) if item.shape == shape]
@@ -59,9 +60,13 @@ class _Stack:
                           for full, size in zip(self.shape, shape))
             self.array[same, rows, cols] = np.stack([items[index] for index in same])
 
+    def grow(self, shape: tuple[int, int]) -> None:
+        self.array = np.pad(self.array, [(0, 0), *((0, new - old) for new, old in zip(shape, self.shape))])
+        self.shape = shape
+
     def fill(self, values: Any) -> None:
         """Put ``values`` (one per item) on the diagonal of the added block."""
-        added = self.shape[1] - self.cols
+        added = np.minimum(self.shape[0] - self.rows, self.shape[1] - self.cols)
         item, step = np.nonzero(np.arange(self.shape[1]) < added[:, None])
         rows, cols = (step, step) if self.lead else (self.rows[item] + step, self.cols[item] + step)
         self.array[item, rows, cols] = np.broadcast_to(values, len(self.array))[item]
@@ -92,8 +97,8 @@ def _above_spectrum(array: np.ndarray, lower: bool) -> np.ndarray:
 
 
 class Rule:
-    """How one function is padded. ``together``: which shapes may share a call, "any", "offset" (equal
-    rows - columns) or "exact" (equal shapes)."""
+    """How one function is padded. ``together``: which shapes may share a call: "any", "side" (all
+    wide or none), "offset" (equal rows - columns) or "exact" (equal shapes)."""
 
     square = False
     vectors = False  # the second operand may be, or is, a vector
@@ -176,7 +181,7 @@ class Identity(Rule):
     def solve(self, call, a, b, options):
         a.fill(1)
         operands, like = ([a.array], a) if b is None else ([a.array, b.array], b)
-        cuts = [(_first(like.rows), _first(like.cols))]
+        cuts = [(_first(like.rows), [0] * len(like.rows) if like.vector else _first(like.cols))]
         return call(*operands, **options), cuts + [None] * self.status
 
 
@@ -199,6 +204,35 @@ class QR(Rule):
         a.array[item, col, col] = 1
         cols = _first(a.cols)
         return call(a.array, **options), [(_first(a.rows), cols), (cols, cols)]
+
+
+class Lstsq(Rule):
+    """The added block is an identity, which needs room below a tall matrix and beside a wide one."""
+
+    vectors = True
+
+    def together(self, options):
+        return "side"
+
+    def check(self, a, b, options):
+        if a[0] != b[0]:
+            return "b does not fit a"
+
+    def solve(self, call, a, b, options):
+        rows, cols = a.shape
+        if a.rows[0] >= a.cols[0]:
+            rows = int((a.rows + cols - a.cols).max())
+            b.grow((rows, b.shape[1]))
+        else:
+            cols = int((a.cols + rows - a.rows).max())
+        a.grow((rows, cols))
+        a.fill(1)
+        result = call(a.array, b.array, **options)
+        exact = (a.rows <= a.cols)[:, None]  # rounding only
+        result = result._replace(residuals=np.where(exact, 0, result.residuals).astype(result.residuals.dtype))
+        if b.vector:
+            return result._replace(residuals=result.residuals[:, 0]), [(_first(a.cols), [0] * len(a.rows)), None, None]
+        return result, [(_first(a.cols), _first(b.cols)), (_first(b.cols),), None]
 
 
 class LU(Rule):
@@ -343,8 +377,10 @@ def _groups(shapes: list[tuple[int, ...]], together: str) -> list[list[int]]:
     else:
         axes = [_classes(set(lengths)) for lengths in zip(*set(shapes))]
         keys = {shape: tuple(axis[length] for axis, length in zip(axes, shape)) for shape in shapes}
-        if together == "offset":
-            keys = {shape: (*key, shape[0] - shape[1]) for shape, key in keys.items()}
+        if together != "any":
+            offsets = {shape: shape[0] - shape[1] for shape in keys}
+            keys = {shape: (*key, offsets[shape] if together == "offset" else offsets[shape] < 0)
+                    for shape, key in keys.items()}
     groups: dict[tuple[int, ...], list[int]] = {}
     for index, shape in enumerate(shapes):
         groups.setdefault(keys[shape], []).append(index)
@@ -386,6 +422,8 @@ def _solve(function: Any, rule: Rule, a: Any, b: Any, differs: tuple[bool, bool]
         with np.errstate(all="ignore"):
             left = _Stack([a_items[index] for index in group], dtype, rule.lead)
             right = _Stack([b_items[index] for index in group], dtype) if b_items else None
+            if right:
+                right.vector = vector
             result, cuts = rule.solve(function, left, right, options)
         kind = type(result) if isinstance(result, tuple) else None
         parts = result if kind else (result,)
@@ -398,8 +436,6 @@ def _solve(function: Any, rule: Rule, a: Any, b: Any, differs: tuple[bool, bool]
                     fields[number] = np.empty(count, part.dtype)
                 fields[number][group] = part
                 continue
-            if vector and not isinstance(rule, Product):
-                cut = cut[0], [0] * len(group)
             fields[number] = fields[number] or [None] * count
             for index, item, *axes in zip(group, part, *cut):
                 fields[number][index] = item[tuple(axes)]

@@ -359,6 +359,18 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
+    module.def("_linalg_lstsq", [](const DenseMatrix& a, const DenseMatrix& b, const std::string& backend,
+                                   const py::object& device) {
+        ensure_same_dtype(a, b, "matrix dtypes must match");
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            const int columns = typed<T>(b).cols();
+            auto r = unlocked([&] { return linalg::lstsq(queue, typed<T>(a), typed<T>(b)); });
+            return py::make_tuple(out.matrix(std::move(r.x)), out.vector(std::move(r.residuals), columns),
+                                  out.scalars(std::move(r.info)));
+        });
+    });
+
     module.def("_linalg_solve_spd", [](const DenseMatrix& a, const DenseMatrix& b, const std::string& uplo,
                                        const std::string& backend, const py::object& device) {
         ensure_same_dtype(a, b, "matrix dtypes must match");

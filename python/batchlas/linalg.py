@@ -63,7 +63,20 @@ from ._api import (
     scale,
     subtract,
 )
-from ._sizes import LU, QR, SVD, Determinant, Eigh, Exact, Function, Identity, Product, Zeros, takes_sizes
+from ._sizes import (
+    LU,
+    QR,
+    SVD,
+    Determinant,
+    Eigh,
+    Exact,
+    Function,
+    Identity,
+    Lstsq,
+    Product,
+    Zeros,
+    takes_sizes,
+)
 
 __all__ = [
     "CholeskyResult",
@@ -72,6 +85,7 @@ __all__ = [
     "EigvalshSubsetResult",
     "InvResult",
     "LUResult",
+    "LstsqResult",
     "MatrixFunctionResult",
     "QRResult",
     "SVDResult",
@@ -86,6 +100,7 @@ __all__ = [
     "eigvalsh",
     "gram",
     "inv",
+    "lstsq",
     "lu",
     "matmul",
     "matrix_function",
@@ -133,6 +148,12 @@ class EigvalshSubsetResult(NamedTuple):
 class SolveResult(NamedTuple):
     x: np.ndarray
     info: Any
+
+
+class LstsqResult(NamedTuple):
+    x: np.ndarray
+    residuals: np.ndarray
+    info: np.ndarray
 
 
 class InvResult(NamedTuple):
@@ -394,7 +415,7 @@ def _splits(second: str | None = None) -> Any:
             if any(map(_on_gpu, operands)):
                 raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
             cores = [2] * len(operands)
-            if second == "x" or (function.__name__.startswith("solve")
+            if second == "x" or (function.__name__.startswith(("solve", "lstsq"))
                                  and np.ndim(operands[1]) in (1, np.ndim(operands[0]) - 1)):
                 cores[1] = 1
             return _split_over(_ext._equal_gpus(), function, operands, cores, options)
@@ -615,6 +636,22 @@ def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", devi
     left, right, vector = _rhs(a, b, backend, device)
     x, info = _ext._linalg_solve_spd(left.handle, right.handle, _uplo(lower), *left.queue)
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
+
+
+@takes_sizes(Lstsq(), "b")
+@_splits("b")
+def lstsq(a: Any, b: Any, *, backend: str = "auto", device: str | None = None) -> LstsqResult:
+    """Least squares: the ``x`` that minimises ``|b - a x|``, by QR, for ``a`` (m x n) of full rank. With
+    ``m < n``, the shortest ``x`` with ``a x = b``. A vector ``b`` is a column.
+
+    ``residuals`` holds ``|b - a x|**2`` per column of ``b``, 0 for ``m <= n``. ``info[b] = i > 0``: column
+    ``i`` of that item (row ``i`` for ``m < n``) depends on the ones before it, or holds a NaN, and its ``x``
+    is meaningless. ``numpy.linalg.lstsq`` uses the SVD instead and also takes such matrices.
+    """
+    left, right, vector = _rhs(a, b, backend, device)
+    x, residuals, info = _ext._linalg_lstsq(left.handle, right.handle, *left.queue)
+    return LstsqResult(_squeeze_column(right.out(x, 2), vector), _squeeze_column(right.out(residuals, 1), vector),
+                       left.out(info, 0))
 
 
 @takes_sizes(Identity())

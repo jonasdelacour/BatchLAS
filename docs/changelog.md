@@ -47,6 +47,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   conda-forge's AdaptiveCpp ([building guide](guide/build.md#guide_build_conda)).
 - AdaptiveCpp: `-DBATCHLAS_ENABLE_CUDA=ON` builds the CUDA backend on a machine without an NVIDIA GPU
   when `acpp` has its CUDA runtime backend. It was a configure error.
+- `linalg::lstsq` and Python's `linalg.lstsq(a, b)` solve a batch of least squares problems, such as many
+  small fits, for matrices of full rank.
 - `linalg::slogdet` and Python's `linalg.slogdet(a)` return the sign and the logarithm of every determinant in
   a batch, as in NumPy.
 - Python: `linalg.qr(a)` returns `Q` and `R` of every matrix in a batch, for NumPy and for GPU arrays.

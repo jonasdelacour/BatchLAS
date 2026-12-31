@@ -1268,6 +1268,7 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
     const auto S = padded<T>(q, make<T>(q, n, n, batch, Fill::spd, 103));
     const auto Bm = padded<T>(q, make<T>(q, n, nrhs, batch, Fill::general, 104));
     const auto Tall = padded<T>(q, make<T>(q, m, n, batch, Fill::general, 105));
+    const auto Wide = padded<T>(q, make<T>(q, n, m, batch, Fill::general, 106));
     Vector<T> x(n, batch);
     for (int b = 0; b < batch; ++b)
         for (int i = 0; i < n; ++i) x(i, b) = elem<T>(Bm, i, 0, b);
@@ -1361,6 +1362,10 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
           [&](Bytes& o, const auto& r) { matrix(o, r.factors); items(o, r.pivots); items(o, r.info); });
     check("slogdet", [&](auto f) { return linalg::slogdet(q, f(G)); },
           [&](Bytes& o, const auto& r) { items(o, r.sign); items(o, r.logabsdet); });
+    check("lstsq", [&](auto f) { return linalg::lstsq(q, f(Tall), Tall); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.x); items(o, r.residuals); items(o, r.info); });
+    check("lstsq, wide", [&](auto f) { return linalg::lstsq(q, Wide, f(Wide)); },
+          [&](Bytes& o, const auto& r) { matrix(o, r.x); items(o, r.residuals); items(o, r.info); });
     check("qr", [&](auto f) { return linalg::qr(q, f(Tall)); },
           [&](Bytes& o, const auto& r) { matrix(o, r.q); matrix(o, r.r); });
 

@@ -240,6 +240,29 @@ def test_lu(dtype):
 
 
 @pytest.mark.parametrize("dtype", ALL)
+def test_lstsq(dtype):
+    rng = np.random.default_rng(15)
+    shapes = [(9, 3), (4, 4), (8, 5), (3, 7), (5, 6), (6, 4), (1, 1), (9, 9), (2, 5)]
+    a = []
+    for m, n in shapes:  # singular values from 1 to 3
+        u, _, vh = np.linalg.svd(_rand(rng, (m, n), dtype), full_matrices=False)
+        a.append(((u * np.linspace(3, 1, min(m, n))) @ vh).astype(dtype))
+    b = [_rand(rng, (m, 1 + i % 3), dtype) for i, (m, _) in enumerate(shapes)]
+    a[2][:, 3] = a[2][:, 1]
+    r, single = L.lstsq(a, b), L.lstsq(a, [x[:, 0] for x in b])
+    assert list(r.info) == list(single.info) == [0, 0, 4, 0, 0, 0, 0, 0, 0]
+    assert single.residuals.shape == (len(a),) and single.residuals.dtype == np.zeros(1, dtype).real.dtype
+    for i in set(range(len(a))) - {2}:
+        want = np.linalg.pinv(a[i]) @ b[i]
+        _close(r.x[i], want, dtype, 10)
+        _close(single.x[i], want[:, 0], dtype, 10)
+        left = (np.abs(b[i] - a[i] @ want) ** 2).sum(0) if len(a[i]) > a[i].shape[1] else np.zeros(b[i].shape[1])
+        _close(r.residuals[i], left, dtype, 10)
+        _close(single.residuals[i], left[0], dtype, 10)
+        assert a[i].shape[0] > a[i].shape[1] or not r.residuals[i].any()
+
+
+@pytest.mark.parametrize("dtype", ALL)
 def test_qr_and_slogdet(dtype):
     rng = np.random.default_rng(14)
     a = [_rand(rng, shape, dtype) for shape in [(9, 3), (9, 9), (5, 5), (8, 6), (3, 2), (2, 2), (1, 1)]]
@@ -313,6 +336,7 @@ def test_gpu_arrays_are_refused():
     (lambda a: L.qr([a[0], np.ones((2, 4))]), "item 1: qr needs at least as many rows as columns"),
     (lambda a: L.solve(a, [np.ones(3), np.ones(4)]), "item 1: b does not fit a"),
     (lambda a: L.solve(a, [np.ones(5), np.ones(3)]), "item 0: b does not fit a"),
+    (lambda a: L.lstsq(a, [np.ones(3), np.ones(4)]), "item 1: b does not fit a"),
     (lambda a: L.matmul(a, [np.ones((5, 2)), np.ones((3, 2))]), "item 0: the inner dimensions differ"),
     (lambda a: L.eigh(a, a[::-1]), "item 0: b does not fit a"),
     (lambda a: L.matmul(a, a + a), "a has 2 matrices and the other operand 4"),
