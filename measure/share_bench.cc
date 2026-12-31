@@ -13,7 +13,7 @@ template <class F> double med(F f) { std::vector<double> t; double tot = 0;
   while (t.size() < 5 || (tot < 100e3 && t.size() < 300)) { auto s = C::now(); f(); double u = std::chrono::duration<double, std::micro>(C::now() - s).count(); t.push_back(u); tot += u; if (tot > 1e6 && t.size() >= 3) break; }
   std::nth_element(t.begin(), t.begin() + t.size() / 2, t.end()); return t[t.size() / 2]; }
 template <int OP> void run(const char* name) {
-  for (int n : {4, 8, 16, 32, 64, 128, 256}) for (int b : {2, 8, 32, 64, 256, 2048}) {
+  for (int n : {4, 8, 16, 32, 64, 128, 256}) for (int b : {2, 4, 8, 32, 64, 256, 2048}) {
     if (double(n) * n * b > 3e7 || double(n) * n * n * b * (OP == 4 ? 10 : 1) > 1e10) continue;
     size_t N = size_t(n) * n; std::vector<float> A(N * b), X(N * b), W(size_t(n) * b); std::vector<int> P(size_t(n) * b);
     std::mt19937 g(1); std::normal_distribution<float> d; for (auto& x : A) x = d(g);
