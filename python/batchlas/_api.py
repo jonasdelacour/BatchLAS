@@ -1741,13 +1741,37 @@ def lascl(a: Any, cfrom: Any, cto: Any, *, out: Any = None):
     return _unwrap_with_out(_ext._lascl_dense(_coerce_dense_matrix(a), cfrom, cto), out)
 
 
-def norm(a: Any, norm_type: str = "fro"):
+def _fill_hermitian(a: Any, uplo: str) -> np.ndarray:
+    """``a`` with the triangle ``uplo`` mirrored onto the other one."""
+    if _is_sparse_object(a) or _is_sparse_batch(a):
+        raise ValueError("uplo is not supported for sparse matrices")
+    if uplo not in ("lower", "upper"):
+        raise ValueError(f"uplo must be 'lower' or 'upper', got {uplo!r}")
+    dense = _dense_to_numpy(a)
+    if dense.shape[-1] != dense.shape[-2]:
+        raise ValueError("uplo needs square matrices")
+    half = np.tril(dense) if uplo == "lower" else np.triu(dense)
+    filled = half + np.conj(np.swapaxes(half, -1, -2))
+    n = np.arange(dense.shape[-1])
+    filled[..., n, n] = dense[..., n, n].real
+    return filled
+
+
+def norm(a: Any, norm_type: str = "fro", *, uplo: str | None = None):
+    """Per-item norm. ``uplo="lower"``/``"upper"`` treats ``a`` as Hermitian and reads only that triangle."""
+    if uplo is not None:
+        a = _fill_hermitian(a, uplo)
     if _is_sparse_object(a) or _is_sparse_batch(a):
         return _norm_fallback(a, norm_type)
     return _unwrap(_ext._norm_dense(_coerce_dense_matrix(a), norm_type))
 
 
-def cond(a: Any, norm_type: str = "spectral", *, backend: str = "auto", device: str | None = None):
+def cond(a: Any, norm_type: str = "spectral", *, uplo: str | None = None, backend: str = "auto",
+         device: str | None = None):
+    """Per-item condition number. ``uplo="lower"``/``"upper"`` treats ``a`` as Hermitian and reads only that
+    triangle."""
+    if uplo is not None:
+        a = _fill_hermitian(a, uplo)
     if _is_sparse_object(a) or _is_sparse_batch(a):
         return _cond_fallback(a, norm_type)
     if _is_complex_dtype_name(_input_dtype_name(a)):

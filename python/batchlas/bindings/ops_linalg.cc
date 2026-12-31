@@ -6,6 +6,7 @@
 #include <python/batchlas/bindings/support.hh>
 
 #include <limits>
+#include <optional>
 
 // Bindings for the batchlas::linalg layer: the elementwise operations (top-level
 // add/subtract/multiply/divide/axpby/scale) and the value-returning wrappers behind
@@ -16,6 +17,11 @@
 namespace batchlas::python {
 
 namespace {
+
+std::optional<Uplo> optional_uplo(const py::object& name) {
+    const auto value = optional_string_from_obj(name);
+    return value ? std::optional<Uplo>(parse_uplo(*value)) : std::nullopt;
+}
 
 template <typename Scalar>
 MatrixView<Scalar, MatrixFormat::Dense> typed(const DenseMatrix& wrapper) {
@@ -401,8 +407,7 @@ void init_linalg_ops(py::module_& module) {
     module.def("_linalg_svd", [](const DenseMatrix& a, const std::string& jobu, const std::string& jobvh,
                                  const py::object& hermitian_uplo, const std::string& backend,
                                  const py::object& device) {
-        const auto uplo_name = optional_string_from_obj(hermitian_uplo);
-        const std::optional<Uplo> uplo = uplo_name ? std::optional<Uplo>(parse_uplo(*uplo_name)) : std::nullopt;
+        const auto uplo = optional_uplo(hermitian_uplo);
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             return svd_impl<T>(typed<T>(a), parse_svd_vectors(jobu), parse_svd_vectors(jobvh), uplo, queue, out);
@@ -456,22 +461,26 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
-    module.def("_linalg_norm", [](const DenseMatrix& a, const std::string& norm_type, const py::object& device) {
+    module.def("_linalg_norm", [](const DenseMatrix& a, const std::string& norm_type,
+                                  const py::object& hermitian_uplo, const py::object& device) {
+        const auto uplo = optional_uplo(hermitian_uplo);
         return with_queue(a, "auto", device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
-            auto v = unlocked([&] { return linalg::norm(queue, typed<T>(a), parse_norm_type(norm_type)); });
+            auto v = unlocked([&] { return linalg::norm(queue, typed<T>(a), parse_norm_type(norm_type), uplo); });
             return out.scalars(std::move(v));
         });
     });
 
-    module.def("_linalg_cond", [](const DenseMatrix& a, const std::string& norm_type, const std::string& backend,
+    module.def("_linalg_cond", [](const DenseMatrix& a, const std::string& norm_type,
+                                  const py::object& hermitian_uplo, const std::string& backend,
                                   const py::object& device) {
+        const auto uplo = optional_uplo(hermitian_uplo);
         Queue& queue = acquire_queue(optional_string_from_obj(device), parse_backend(backend));
         const Results out(queue, a);
         const WaitOnUnwind guard(queue);
         return visit_real_only(a, "linalg.cond is real-only", [&](auto tag) -> py::object {
             using T = typename decltype(tag)::type;
-            auto v = unlocked([&] { return linalg::cond(queue, typed<T>(a), parse_norm_type(norm_type)); });
+            auto v = unlocked([&] { return linalg::cond(queue, typed<T>(a), parse_norm_type(norm_type), uplo); });
             return out.scalars(std::move(v));
         });
     });

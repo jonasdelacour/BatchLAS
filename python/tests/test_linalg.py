@@ -476,6 +476,25 @@ def test_cond_2_is_the_symmetric_eigenvalue_ratio(dtype):
     np.testing.assert_allclose(L.cond(a, 2), want, rtol=100 * _tol(dtype))
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("uplo", ["lower", "upper"])
+def test_norm_and_cond_of_one_triangle(dtype, uplo):
+    full = _hpd(np.random.default_rng(25), 6, dtype)
+    half = full.copy()
+    half[(slice(None), *(np.triu_indices(6, 1) if uplo == "lower" else np.tril_indices(6, -1)))] = np.nan
+    wide = full.astype(np.result_type(dtype, np.float64))
+    for ord, name in ((2, "spectral"), (1, "one")):
+        want = np.linalg.norm(wide, ord, axis=(-2, -1))
+        _close(L.norm(half, ord, hermitian_uplo=uplo), want, dtype, scale=100)
+        _close(bl.norm(half, name, uplo=uplo), want, dtype, scale=100)
+    want = np.linalg.cond(wide, 2)
+    np.testing.assert_allclose(bl.cond(half, uplo=uplo), want, rtol=100 * _tol(dtype) * want.max())
+    if dtype in REAL:
+        np.testing.assert_allclose(L.cond(half, 2, hermitian_uplo=uplo), want, rtol=100 * _tol(dtype) * want.max())
+    with pytest.raises(ValueError):
+        bl.cond(half, uplo="both")
+
+
 # --- shapes and dtypes ------------------------------------------------------------------
 
 

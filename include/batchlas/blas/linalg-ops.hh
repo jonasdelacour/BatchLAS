@@ -4,6 +4,7 @@
 #include <batchlas/config.hh>
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -1027,17 +1028,38 @@ inline Matrix<Real, MatrixFormat::Dense> transpose(Queue& ctx,
     return ::batchlas::transpose<Real, MatrixFormat::Dense>(ctx, A);
 }
 
+namespace detail {
+/// f(H) for H = A with `uplo` mirrored onto the other triangle. f waits, because H dies here.
+template <typename Scalar, typename F>
+auto on_hermitian(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, const char* op, F f) {
+    ::batchlas::detail::require_square(op, "A", A);
+    auto work = like(A);
+    const auto H = work.view().with_batch_mask(A.batch_mask());
+    (void)ordered(ctx, [&](Queue& q) {
+        (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, H, A);
+        (void)H.hermitize(q, uplo);
+        q.wait();
+        return q.get_event();
+    });
+    return f(H);
+}
+}  // namespace detail
+
 /// @brief Returns one norm per batch item. **Blocks** until the result is ready.
 /// @see batchlas::norm for the asynchronous out-parameter form
 /// @param[in] ctx        queue the reduction runs on
 /// @param[in] A          batch of \f$m \times n\f$ matrices
 /// @param[in] norm_type  which norm to compute (default Frobenius)
+/// @param[in] hermitian_uplo  treat square `A` as symmetric/Hermitian and read only this triangle
 /// @return               one real norm \f$\lVert A_i\rVert\f$ per batch item, ready on return
 template <typename Scalar>
 inline UnifiedVector<typename base_type<Scalar>::type> norm(
         Queue& ctx,
         const MatrixView<Scalar, MatrixFormat::Dense>& A,
-        NormType norm_type = NormType::Frobenius) {
+        NormType norm_type = NormType::Frobenius,
+        std::optional<Uplo> hermitian_uplo = std::nullopt) {
+    if (hermitian_uplo)
+        return detail::on_hermitian(ctx, A, *hermitian_uplo, "norm", [&](const auto& H) { return norm(ctx, H, norm_type); });
     return ::batchlas::norm<Scalar, MatrixFormat::Dense>(ctx, A, norm_type);
 }
 
@@ -1048,12 +1070,16 @@ inline UnifiedVector<typename base_type<Scalar>::type> norm(
 /// @param[in] ctx        queue the computation runs on
 /// @param[in] A          batch of \f$n \times n\f$ nonsingular matrices
 /// @param[in] norm_type  norm used for \f$\lVert\cdot\rVert\f$ (default Frobenius)
+/// @param[in] hermitian_uplo  treat `A` as symmetric and read only this triangle
 /// @return               one condition number per batch item, ready on return
 template <typename Real>
     requires RealScalar<Real>
 inline UnifiedVector<Real> cond(Queue& ctx,
                                 const MatrixView<Real, MatrixFormat::Dense>& A,
-                                NormType norm_type = NormType::Frobenius) {
+                                NormType norm_type = NormType::Frobenius,
+                                std::optional<Uplo> hermitian_uplo = std::nullopt) {
+    if (hermitian_uplo)
+        return detail::on_hermitian(ctx, A, *hermitian_uplo, "cond", [&](const auto& H) { return cond(ctx, H, norm_type); });
     return ::batchlas::cond(ctx, A, norm_type);
 }
 

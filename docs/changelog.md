@@ -122,7 +122,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - `cond` in the spectral norm returns 0 for an empty matrix, as the other norms do. It could crash.
 - `norm` and `cond` in the spectral norm are right for matrices that are not symmetric or Hermitian, also in
   Python, where it is the default of `batchlas.cond`. They read only the lower triangle and gave a wrong
-  number without a warning. They now read all of `A`: fill both triangles of a symmetric matrix.
+  number without a warning. They now read all of `A`. If only one triangle of a symmetric matrix is filled,
+  say which: `linalg::cond(ctx, A, NormType::Spectral, Uplo::Lower)`, and in Python
+  `linalg.cond(a, 2, hermitian_uplo="lower")` or `batchlas.cond(a, uplo="lower")`.
 - Python: `getrs` and `getri` check that the pivots are row indices, `orgqr` and `ormqr` check the shape of
   `tau`, and a sparse matrix with an inconsistent `indptr` or a column index out of range is refused.
   These calls could corrupt memory or crash the interpreter; they raise `ValueError` now.
