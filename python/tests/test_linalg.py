@@ -271,6 +271,106 @@ def test_lu_reconstructs_and_pivots_match_getrf(dtype):
         _close((low @ up), a[b][_permutation_from_pivots(r.pivots[b])], dtype, scale=10)
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("shape", [(BATCH, 7, 4), (BATCH, 5, 5), (BATCH, 6, 1), (2, 3, 40, 33), (90, 70)])
+def test_qr(dtype, shape):
+    m, n = shape[-2:]
+    a = _strided(_rand(np.random.default_rng(21), shape, dtype))
+    before = a.copy()
+    q, r = L.qr(a)
+    assert q.shape == shape and r.shape == shape[:-2] + (n, n) and q.dtype == r.dtype == dtype
+    np.testing.assert_array_equal(r, np.triu(r))
+    _close(q @ r, a, dtype, scale=10)
+    _close(_h(q) @ q, np.broadcast_to(np.eye(n), r.shape), dtype, scale=10)
+    _close(np.abs(r), np.abs(np.linalg.qr(a).R), dtype, scale=50)
+    np.testing.assert_array_equal(a, before)
+
+
+def test_qr_refuses_wide_matrices():
+    with pytest.raises(ValueError, match="needs rows >= cols"):
+        L.qr(np.ones((BATCH, 3, 4)))
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("shape", [(BATCH, 5, 5), (2, 3, 1, 1), (2, 40, 33, 33), (90, 90)])
+def test_slogdet(dtype, shape):
+    a = _strided(_rand(np.random.default_rng(22), shape, dtype))
+    before = a.copy()
+    got, want = L.slogdet(a), np.linalg.slogdet(a.astype(np.result_type(dtype, np.float64)))
+    assert np.shape(got.sign) == np.shape(got.logabsdet) == shape[:-2]
+    assert got.sign.dtype == dtype and got.logabsdet.dtype == np.zeros(1, dtype).real.dtype
+    _close(got.sign, want.sign, dtype, scale=50)
+    _close(got.logabsdet, want.logabsdet, dtype, scale=50)
+    np.testing.assert_array_equal(a, before)
+
+
+@pytest.mark.parametrize("dtype", ALL)
+def test_slogdet_signs_singular_items_and_range(dtype):
+    n = 40
+    a = np.broadcast_to(np.eye(n, dtype=dtype), (5, n, n)).copy()
+    a[1, [0, 1]] = a[1, [1, 0]]  # one row swap
+    a[2, 7] = 0
+    a[3] *= np.asarray(1e30, dtype)  # the determinant itself is 1e1200
+    a[4, 3, 3] = -2
+    got = L.slogdet(a)
+    _close(got.sign, [1, -1, 0, 1, -1], dtype)
+    assert got.logabsdet[2] == -np.inf
+    _close(got.logabsdet[[0, 1, 3, 4]], [0, 0, 30 * n * np.log(10), np.log(2)], dtype)
+    with pytest.raises(ValueError):
+        L.slogdet(np.ones((2, 3, 4), dtype))
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("shape", [(BATCH, 9, 4), (BATCH, 5, 5), (BATCH, 4, 9), (2, 3, 80, 40), (40, 90), (BATCH, 6, 1)])
+def test_lstsq(dtype, shape):
+    m, n = shape[-2:]
+    rng = np.random.default_rng(23)
+    # Singular values from 1 to 3, so that rounding does not decide the comparison.
+    u, _, vh = np.linalg.svd(_rand(rng, shape, np.result_type(dtype, np.float64)), full_matrices=False)
+    a = _strided(((u * np.linspace(3, 1, min(m, n))) @ vh).astype(dtype))
+    b = _strided(_rand(rng, shape[:-1] + (3,), dtype))
+    before = a.copy(), b.copy()
+    got = L.lstsq(a, b)
+    want = np.linalg.pinv(a) @ b
+    assert got.x.dtype == dtype and got.residuals.dtype == np.zeros(1, dtype).real.dtype
+    assert got.residuals.shape == shape[:-2] + (3,) and np.shape(got.info) == shape[:-2]
+    assert not np.any(got.info)
+    _close(got.x, want, dtype, scale=10)
+    _close(got.residuals, (np.abs(b - a @ want) ** 2).sum(-2), dtype, scale=10)
+    np.testing.assert_array_equal(a, before[0])
+    np.testing.assert_array_equal(b, before[1])
+
+    vector = L.lstsq(a, b[..., 0])
+    _close(vector.x, want[..., 0], dtype, scale=10)
+    assert np.shape(vector.residuals) == shape[:-2]
+    first = (0,) * (len(shape) - 2)
+    _close(L.lstsq(a, b[first][:, 0]).x[first], want[first][:, 0], dtype, scale=10)  # one b for every item
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("wide", [False, True])
+def test_lstsq_reports_dependent_columns(dtype, wide):
+    a = _rand(np.random.default_rng(24), (5, 30, 6), dtype)
+    a[1, :, 3] = a[1, :, 0] + 2 * a[1, :, 2]
+    a[2, :, 4] = 0
+    a[3] *= np.asarray(10.0 ** np.arange(-15, 15, 5), a.real.dtype)  # very different scales, but independent
+    a[4, 7, 1] = np.nan
+    b = np.ones((5, 6 if wide else 30), dtype)
+    got = L.lstsq(_h(a) if wide else a, b)
+    np.testing.assert_array_equal(got.info, [0, 4, 5, 0, 2])
+
+
+def test_lstsq_refuses_other_shapes():
+    with pytest.raises(ValueError, match="linalg::lstsq: A is 5 x 3"):
+        L.lstsq(np.ones((BATCH, 5, 3)), np.ones((BATCH, 4, 2)))
+
+
+def test_lstsq_empty():
+    x, residuals, info = L.lstsq(np.ones((BATCH, 5, 0)), np.full((BATCH, 5, 2), 2.0))
+    assert x.shape == (BATCH, 0, 2) and not np.any(info)
+    np.testing.assert_array_equal(residuals, np.full((BATCH, 2), 20.0))
+
+
 # --- eigenvalues -------------------------------------------------------------------
 
 

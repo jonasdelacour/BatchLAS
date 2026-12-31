@@ -118,9 +118,12 @@ or `bl.linalg`). Unlike the top-level functions:
 | `solve_triangular(a, b, lower=, trans=, unit_diagonal=, side=, alpha=)` | array; `trans` also SciPy's 0/1/2 |
 | `cholesky(a, lower=)` | `CholeskyResult(factor, info)` |
 | `solve(a, b, trans=)`, `solve_spd(a, b, lower=)` | `SolveResult(x, info)`; a vector `b` (`b.ndim == a.ndim - 1`) is a column |
+| `lstsq(a, b)` | `LstsqResult(x, residuals, info)`; least squares for `a` of full rank, `info` reports the others |
 | `matrix_function(a, "sqrt", lower=)` | `MatrixFunctionResult(value, info)`; also `"inv_sqrt"`, `"exp"`, `"inverse"`; Hermitian `a` |
 | `inv(a)` | `InvResult(inverse, info)` |
 | `lu(a)` | `LUResult(lu, pivots, info)`; 1-based LAPACK pivots, as `getrf` |
+| `slogdet(a)` | `SlogdetResult(sign, logabsdet)`; a singular item gives 0 and `-inf` |
+| `qr(a)` | `QRResult(Q, R)`, reduced; `a` with at least as many rows as columns |
 | `eigh(a, lower=)` | `EighResult(eigenvalues, eigenvectors, info)` |
 | `eigvalsh(a, lower=)` | array |
 | `eigh`/`eigvalsh` with `subset_by_index=(il, iu)` or `subset_by_value=(vl, vu)` | `EighSubsetResult(eigenvalues, eigenvectors, count, info)` / `EigvalshSubsetResult(eigenvalues, count, info)` |

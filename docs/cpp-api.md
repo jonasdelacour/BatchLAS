@@ -530,6 +530,8 @@ ctx.wait();                           // before reading any of them
   `matrix_function(ctx, A, SyfnFunction<float>::inv_sqrt())` gives \f$A^{-1/2}\f$.
 - A [batch mask](design/masked-batches.md) on an operand applies to the whole call; an inactive item reads 0 in every result.
 - `multiply` is elementwise; `matmul` is the matrix product, and its options have no `beta`.
+- `lstsq` solves least squares problems with a matrix of full rank (`s.x`, `s.residuals`, `s.info`); it blocks too.
+- `slogdet` gives the sign and the logarithm of every determinant (`d.sign`, `d.logabsdet`); it blocks too.
 - `qr` is the reduced QR of a tall or square \f$A\f$ (`f.q` \f$m \times n\f$, `f.r` \f$n \times n\f$ upper triangular); like
   `svd` it blocks before returning.
 

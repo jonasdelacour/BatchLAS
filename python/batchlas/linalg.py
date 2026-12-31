@@ -24,7 +24,8 @@ returns NumPy arrays. Conventions:
 - **info is always returned.** The C++ layer always fills a per-item status, so
   every factorisation and solve returns a named tuple whose last field is ``info``
   (``0`` = success, ``i > 0`` as LAPACK) rather than raising: one bad item does not
-  discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``.
+  discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``. ``qr`` cannot fail
+  and has none; ``slogdet`` gives sign 0 for a singular item.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
 - **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
@@ -73,8 +74,11 @@ __all__ = [
     "EigvalshSubsetResult",
     "InvResult",
     "LUResult",
+    "LstsqResult",
     "MatrixFunctionResult",
+    "QRResult",
     "SVDResult",
+    "SlogdetResult",
     "SolveResult",
     "add",
     "axpby",
@@ -85,13 +89,16 @@ __all__ = [
     "eigvalsh",
     "gram",
     "inv",
+    "lstsq",
     "lu",
     "matmul",
     "matrix_function",
     "matvec",
     "multiply",
     "norm",
+    "qr",
     "scale",
+    "slogdet",
     "solve",
     "solve_spd",
     "solve_triangular",
@@ -132,6 +139,12 @@ class SolveResult(NamedTuple):
     info: Any
 
 
+class LstsqResult(NamedTuple):
+    x: np.ndarray
+    residuals: np.ndarray
+    info: np.ndarray
+
+
 class InvResult(NamedTuple):
     inverse: np.ndarray
     info: Any
@@ -140,6 +153,16 @@ class InvResult(NamedTuple):
 class MatrixFunctionResult(NamedTuple):
     value: np.ndarray
     info: Any
+
+
+class QRResult(NamedTuple):
+    Q: np.ndarray
+    R: np.ndarray
+
+
+class SlogdetResult(NamedTuple):
+    sign: Any
+    logabsdet: Any
 
 
 class SVDResult(NamedTuple):
@@ -342,8 +365,9 @@ class _SharedResults:
 # A call that needs less than this much GPU memory by the estimate below runs whole, without asking how much is free.
 _ALWAYS_FITS = 256 << 20
 # GPU bytes that a call takes at most for each byte of its operands (and of results larger than those): copies,
-# results and workspace. Too high only means more parts, and parts of 0.5 GB already run at full speed.
-_ROOM = 8
+# results and workspace. Measured: at most 12.5, svd at n = 1024. Too high only means more parts, and
+# parts of 0.2 GB already run at full speed.
+_ROOM = 16
 
 
 def _larger_result(name: str, shapes: list[tuple[int, ...]], options: dict[str, Any]) -> int:
@@ -354,6 +378,8 @@ def _larger_result(name: str, shapes: list[tuple[int, ...]], options: dict[str, 
         return left * shapes[1][0 if _transposed(options.get("trans_b", "n")) else 1]
     if name == "gram":
         return (cols if _transposed(options.get("trans", "c")) else rows) ** 2
+    if name == "lstsq":
+        return cols * math.prod(shapes[1][1:])
     if name == "svd":
         default = "all" if options.get("full_matrices", True) and options.get("compute_uv", True) else "none"
         return sum(size**2 for size, job in ((rows, "jobu"), (cols, "jobvh")) if (options.get(job) or default) == "all")
@@ -442,7 +468,7 @@ def _splits(second: str | None = None) -> Any:
                     return function(*args, **kwargs)
                 raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
             cores = [2] * len(operands)
-            if second == "x" or (function.__name__.startswith("solve") and len(operands) > 1
+            if second == "x" or (function.__name__.startswith(("solve", "lstsq")) and len(operands) > 1
                                  and np.ndim(operands[1]) in (1, np.ndim(operands[0]) - 1)):
                 cores[1] = 1
             devices = [device]
@@ -652,6 +678,21 @@ def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", devi
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
 
 
+@_splits("b")
+def lstsq(a: Any, b: Any, *, backend: str = "auto", device: str | None = None) -> LstsqResult:
+    """Least squares: the ``x`` that minimises ``|b - a x|``, by QR, for ``a`` (m x n) of full rank. With
+    ``m < n``, the shortest ``x`` with ``a x = b``. A vector ``b`` is a column.
+
+    ``residuals`` holds ``|b - a x|**2`` per column of ``b``, 0 for ``m <= n``. ``info[b] = i > 0``: column
+    ``i`` of that item (row ``i`` for ``m < n``) depends on the ones before it, or holds a NaN, and its ``x``
+    is meaningless. ``numpy.linalg.lstsq`` uses the SVD instead and also takes such matrices.
+    """
+    left, right, vector = _rhs(a, b, backend, device)
+    x, residuals, info = _ext._linalg_lstsq(left.handle, right.handle, *left.queue)
+    return LstsqResult(_squeeze_column(right.out(x, 2), vector), _squeeze_column(right.out(residuals, 1), vector),
+                       left.out(info, 0))
+
+
 @_splits()
 def inv(a: Any, *, backend: str = "auto", device: str | None = None) -> InvResult:
     """Inverse by LU (getrf + getri); ``info`` as solve()."""
@@ -708,6 +749,24 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     left = _Batched(a, backend, device)
     factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue)
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
+
+
+@_splits()
+def slogdet(a: Any, *, backend: str = "auto", device: str | None = None) -> SlogdetResult:
+    """Sign and natural logarithm of ``|det(a)|`` per item, as ``numpy.linalg.slogdet``: the determinant is
+    ``sign * exp(logabsdet)``. A singular item gives 0 and ``-inf``; for complex ``a`` the sign has modulus 1."""
+    left = _Batched(a, backend, device)
+    sign, logabsdet = _ext._linalg_slogdet(left.handle, *left.queue)
+    return SlogdetResult(left.out(sign, 0), left.out(logabsdet, 0))
+
+
+@_splits()
+def qr(a: Any, *, backend: str = "auto", device: str | None = None) -> QRResult:
+    """``a = Q R`` with orthonormal columns in ``Q`` (m x n) and upper triangular ``R`` (n x n), as
+    ``numpy.linalg.qr``; the diagonal of ``R`` can be negative. ``a`` needs at least as many rows as columns."""
+    left = _Batched(a, backend, device)
+    q, r = _ext._linalg_qr(left.handle, *left.queue)
+    return QRResult(left.out(q, 2), left.out(r, 2))
 
 
 @_splits()

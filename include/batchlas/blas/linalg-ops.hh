@@ -50,7 +50,7 @@
  * Every function here **enqueues and returns without waiting**, including the
  * value-returning ones: a returned matrix is readable only after `ctx.wait()`.
  * The exceptions are norm(), cond(), svd(), solve(), solve_spd(), solve_symmetric(),
- * inv(), qr(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
+ * inv(), qr(), slogdet(), lstsq(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
  * wait because they free local scratch on return. A
  * wrapper with more than one launch orders them itself, so an out-of-order Queue
  * is safe. Factorisations and solves return a per-item `info`. Inputs are never
@@ -1176,6 +1176,23 @@ inline Lu<Scalar> lu(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& 
     return Lu<Scalar>{std::move(LU), std::move(pivots), std::move(info)};
 }
 
+/// @brief Result of slogdet(), one entry per item: \f$\det A = \mathrm{sign} \cdot e^{\mathrm{logabsdet}}\f$.
+template <typename Scalar>
+struct Slogdet {
+    UnifiedVector<Scalar> sign;  ///< \f$\pm 1\f$, a complex number of modulus 1, or 0 for a singular item
+    UnifiedVector<typename base_type<Scalar>::type> logabsdet;  ///< \f$\log|\det A|\f$; \f$-\infty\f$ if singular
+};
+
+/// @brief Sign and logarithm of the determinant, which itself overflows easily; A is not modified.
+///
+/// Uses lu(). **Blocks** before returning (the factors must outlive the kernels).
+/// @param[in] ctx  queue; supplies the backend
+/// @param[in] A    batch of \f$n \times n\f$ matrices; an empty matrix has determinant 1
+/// @return         sign and logarithm per item, ready on return
+/// @throws batchlas::invalid_argument if `A` is not square
+template <typename Scalar>
+BATCHLAS_API Slogdet<Scalar> slogdet(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A);
+
 /// @brief Result of qr().
 template <typename Scalar>
 struct Qr {
@@ -1211,6 +1228,31 @@ inline Qr<Scalar> qr(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& 
     });
     return Qr<Scalar>{std::move(Q), std::move(R)};
 }
+
+/// @brief Result of lstsq().
+template <typename Scalar>
+struct Lstsq {
+    Matrix<Scalar, MatrixFormat::Dense> x;  ///< the solution, \f$n \times n_{rhs}\f$ per item
+    /// \f$\|b_j - A x_j\|_2^2\f$, \f$n_{rhs}\f$ per item, item after item; 0 when \f$m \le n\f$.
+    UnifiedVector<typename base_type<Scalar>::type> residuals;
+    /// 0, or \f$i > 0\f$: column i of A (row i when \f$m < n\f$) depends on the ones before it to working
+    /// precision, or holds a NaN. That item's `x` and `residuals` are not meaningful.
+    UnifiedVector<int32_t> info;
+};
+
+/// @brief Least squares: the x that minimises \f$\|b - Ax\|_2\f$ for A of full rank, by QR.
+///
+/// With more columns than rows, the shortest x with \f$Ax = b\f$. Neither A nor B is modified.
+/// **Blocks** before returning (its factors must outlive the kernels).
+/// @param[in] ctx  queue; supplies the backend and the arena
+/// @param[in] A    batch of \f$m \times n\f$ matrices
+/// @param[in] B    right-hand sides, \f$m \times n_{rhs}\f$ per item, same batch size
+/// @return         solution, squared residuals and per-item info, ready on return
+/// @throws batchlas::invalid_argument if the rows or batch sizes of `A` and `B` differ
+template <typename Scalar>
+BATCHLAS_API Lstsq<Scalar> lstsq(Queue& ctx,
+                                 const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                                 const MatrixView<Scalar, MatrixFormat::Dense>& B);
 
 /// @}
 

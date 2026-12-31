@@ -368,6 +368,18 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
+    module.def("_linalg_lstsq", [](const DenseMatrix& a, const DenseMatrix& b, const std::string& backend,
+                                   const py::object& device) {
+        ensure_same_dtype(a, b, "matrix dtypes must match");
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            const int columns = typed<T>(b).cols();
+            auto r = unlocked([&] { return linalg::lstsq(queue, typed<T>(a), typed<T>(b)); });
+            return py::make_tuple(out.matrix(std::move(r.x)), out.vector(std::move(r.residuals), columns),
+                                  out.scalars(std::move(r.info)));
+        });
+    });
+
     module.def("_linalg_solve_spd", [](const DenseMatrix& a, const DenseMatrix& b, const std::string& uplo,
                                        const std::string& backend, const py::object& device) {
         ensure_same_dtype(a, b, "matrix dtypes must match");
@@ -404,6 +416,26 @@ void init_linalg_ops(py::module_& module) {
                 return r;
             });
             return py::make_tuple(out.matrix(std::move(r.value)), out.scalars(std::move(r.info)));
+        });
+    });
+
+    module.def("_linalg_slogdet", [](const DenseMatrix& a, const std::string& backend, const py::object& device) {
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            auto r = unlocked([&] { return linalg::slogdet(queue, typed<T>(a)); });
+            return py::make_tuple(out.scalars(std::move(r.sign)), out.scalars(std::move(r.logabsdet)));
+        });
+    });
+
+    module.def("_linalg_qr", [](const DenseMatrix& a, const std::string& backend, const py::object& device) {
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            auto r = unlocked([&] {
+                auto r = linalg::qr(queue, typed<T>(a));
+                queue.wait();
+                return r;
+            });
+            return py::make_tuple(out.matrix(std::move(r.q)), out.matrix(std::move(r.r)));
         });
     });
 
