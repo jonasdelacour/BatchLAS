@@ -14,11 +14,12 @@ returns NumPy arrays. Conventions:
   leading axes, and per-item scalars (``info``, ``count``, ``norm``, ``cond``) have
   exactly the batch shape, so a 2-D input gives a NumPy scalar.
   With two operands, one without batch axes is used for every item of the other.
-- **Matrices of different sizes.** Pad them with zeros to the largest size and make one call.
-  On the added diagonal put 1 (``solve``, ``b`` of ``eigh``) or, for ``a`` of ``eigh``, a value
-  a little above every real eigenvalue: the added ones then come last. A far larger value costs
-  accuracy. One call per size also works, but on a GPU each new size can compile its own
-  kernels the first time.
+- **Matrices of different sizes.** Give a list of them, and a list for the second operand:
+  ``solve([a3, a5], [b3, b5])``. Each result is then a list too, one array per matrix;
+  ``info`` and the other per-item numbers stay one array. Matrices of similar size are padded and
+  share a call, so the results can differ from separate calls in the last digits. ``cond`` and
+  ``subset_by_value`` make one call per size. A list of equal sizes gives one stacked array, as always.
+  NumPy arrays only, and not for the elementwise functions.
 - **dtypes.** float32, float64, complex64, complex128. Integer and bool input is
   promoted to float64; two operands are promoted to their common dtype.
 - **info is always returned.** The C++ layer always fills a per-item status, so
@@ -61,6 +62,7 @@ from ._api import (
     scale,
     subtract,
 )
+from ._sizes import LU, SVD, Eigh, Exact, Function, Identity, Product, Zeros, takes_sizes
 
 __all__ = [
     "CholeskyResult",
@@ -391,10 +393,19 @@ def _trans(value: Any) -> str:
     return {0: "n", 1: "t", 2: "c"}.get(value, value) if isinstance(value, int) else str(value)
 
 
+def _same_shape(a: Any, options: dict[str, Any]) -> tuple[Any, Any]:
+    return a.rows, a.cols
+
+
+def _gram_shape(a: Any, options: dict[str, Any]) -> tuple[Any, Any]:
+    return (a.rows, a.rows) if str(options.get("trans", "c")).lower().startswith("n") else (a.cols, a.cols)
+
+
 def _uplo(lower: bool) -> str:
     return "lower" if lower else "upper"
 
 
+@takes_sizes(Product(), "b")
 @_splits("b")
 def matmul(
     a: Any,
@@ -416,6 +427,7 @@ def matmul(
     )
 
 
+@takes_sizes(Product(vector=True), "x")
 @_splits("x")
 def matvec(a: Any, x: Any, *, trans: str = "n", backend: str = "auto", device: str | None = None) -> np.ndarray:
     """``op(a) @ x`` per item; ``x`` has the batch shape of ``a`` plus one axis, or either has none."""
@@ -437,6 +449,7 @@ def matvec(a: Any, x: Any, *, trans: str = "n", backend: str = "auto", device: s
     return left.out(_ext._linalg_matvec(left.handle, vector, trans, *left.queue), 1)
 
 
+@takes_sizes(Zeros(_gram_shape))
 @_splits()
 def gram(a: Any, *, trans: str = "c", backend: str = "auto", device: str | None = None) -> np.ndarray:
     """Gram matrix with both triangles filled: ``a^H a`` (``trans="c"`` or ``"t"``, n x n) or
@@ -445,6 +458,7 @@ def gram(a: Any, *, trans: str = "c", backend: str = "auto", device: str | None 
     return left.out(_ext._linalg_gram(left.handle, trans, *left.queue), 2)
 
 
+@takes_sizes(Identity(status=False, second=True), "b")
 @_splits("b")
 def solve_triangular(
     a: Any,
@@ -471,6 +485,7 @@ def solve_triangular(
     return _squeeze_column(right.out(x, 2), vector)
 
 
+@takes_sizes(Identity())
 @_splits()
 def cholesky(a: Any, *, lower: bool = True, backend: str = "auto", device: str | None = None) -> CholeskyResult:
     """Cholesky factor (``a = L L^H`` or ``U^H U``), the other triangle zero.
@@ -510,6 +525,7 @@ def _eigh_generalized(a: Any, b: Any, vectors: bool, lower: bool, subset: dict[s
     return left.out(values, 1), left.out(vecs, 2), left.out(info, 0)
 
 
+@takes_sizes(Eigh(vectors=True), "b")
 @_splits("b")
 def eigh(
     a: Any,
@@ -542,6 +558,7 @@ def eigh(
     return EighResult(left.out(values, 1), left.out(vectors, 2), left.out(info, 0))
 
 
+@takes_sizes(Eigh(vectors=False), "b")
 @_splits("b")
 def eigvalsh(
     a: Any,
@@ -566,6 +583,7 @@ def eigvalsh(
     return left.out(_ext._linalg_eigvalsh(left.handle, _uplo(lower), *left.queue), 1)
 
 
+@takes_sizes(Identity(second=True), "b")
 @_splits("b")
 def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> SolveResult:
     """``x`` with ``op(a) x = b`` by LU with partial pivoting. ``info[b] = i > 0``: ``U[i-1, i-1]``
@@ -575,6 +593,7 @@ def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: st
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
 
 
+@takes_sizes(Identity(second=True), "b")
 @_splits("b")
 def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", device: str | None = None) -> SolveResult:
     """``x`` with ``a x = b`` for Hermitian positive-definite ``a`` by Cholesky; ``info`` as cholesky()."""
@@ -583,6 +602,7 @@ def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", devi
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
 
 
+@takes_sizes(Identity())
 @_splits()
 def inv(a: Any, *, backend: str = "auto", device: str | None = None) -> InvResult:
     """Inverse by LU (getrf + getri); ``info`` as solve()."""
@@ -591,6 +611,7 @@ def inv(a: Any, *, backend: str = "auto", device: str | None = None) -> InvResul
     return InvResult(left.out(inverse, 2), left.out(info, 0))
 
 
+@takes_sizes(Function())
 @_splits()
 def matrix_function(a: Any, function: str, *, lower: bool = True, backend: str = "auto",
                     device: str | None = None) -> MatrixFunctionResult:
@@ -606,6 +627,7 @@ def matrix_function(a: Any, function: str, *, lower: bool = True, backend: str =
     return MatrixFunctionResult(left.out(value, 2), left.out(info, 0))
 
 
+@takes_sizes(SVD())
 @_splits()
 def svd(
     a: Any,
@@ -632,6 +654,7 @@ def svd(
     return SVDResult(left.out(u, 2), left.out(s, 1), left.out(vh, 2), left.out(info, 0))
 
 
+@takes_sizes(LU())
 @_splits()
 def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     """Packed LU factors (L's unit diagonal implicit) and 1-based LAPACK pivots (int64), the
@@ -641,6 +664,7 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
 
 
+@takes_sizes(Zeros(_same_shape))
 @_splits()
 def triu(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     """Copy of ``a`` with everything below diagonal ``k`` zeroed (``numpy.triu``)."""
@@ -648,6 +672,7 @@ def triu(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     return left.out(_ext._linalg_triu(left.handle, int(k), left.device), 2)
 
 
+@takes_sizes(Zeros(_same_shape))
 @_splits()
 def tril(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     """Copy of ``a`` with everything above diagonal ``k`` zeroed (``numpy.tril``)."""
@@ -655,6 +680,7 @@ def tril(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     return left.out(_ext._linalg_tril(left.handle, int(k), left.device), 2)
 
 
+@takes_sizes(Zeros(lambda a, options: (a.cols, a.rows)))
 @_splits()
 def transpose(a: Any, *, device: str | None = None) -> np.ndarray:
     """``a^T`` per item. Real dtypes only: nothing conjugates, so complex raises NotImplementedError."""
@@ -676,6 +702,7 @@ def _norm_name(ord: Any) -> str:
     raise ValueError(f"unsupported ord {ord!r}; expected 'fro', 1, inf, 2 or 'max'")
 
 
+@takes_sizes(Zeros(None))
 @_splits()
 def norm(a: Any, ord: Any = "fro", *, device: str | None = None) -> Any:
     """Per-item matrix norm: ``"fro"``, ``1`` (max column sum), ``inf`` (max row sum), ``2`` or ``"max"``."""
@@ -683,6 +710,7 @@ def norm(a: Any, ord: Any = "fro", *, device: str | None = None) -> Any:
     return left.out(_ext._linalg_norm(left.handle, _norm_name(ord), left.device), 0)
 
 
+@takes_sizes(Exact())
 @_splits()
 def cond(a: Any, ord: Any = "fro", *, backend: str = "auto", device: str | None = None) -> Any:
     """Per-item ``||a|| * ||a^-1||`` (real dtypes). ``ord=2`` is the largest/smallest eigenvalue
