@@ -30,6 +30,9 @@ struct TriangularMaskKernel {};
 template <typename Scalar>
 struct CopyStridedKernel {};
 
+template <typename Scalar>
+struct FlagBrokenKernel {};
+
 template <typename Scalar, BinaryOp Op>
 inline Scalar apply(const Scalar& a, const Scalar& b) {
     if constexpr (Op == BinaryOp::Add) return a + b;
@@ -157,6 +160,41 @@ Event copy_strided_into(Queue& ctx,
     });
 }
 
+template <typename Scalar>
+Event flag_broken(Queue& ctx,
+                  const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                  Span<int32_t> info,
+                  BrokenBy by,
+                  std::optional<Uplo> uplo) {
+    ::batchlas::detail::require_device_fp64<Scalar>(ctx, "linalg::flag_broken");
+    if (info.size() < static_cast<std::size_t>(A.batch_size())) {
+        throw batchlas::invalid_argument("linalg::flag_broken: info is shorter than the batch");
+    }
+    const std::uint8_t* mask = ::batchlas::detail::mask_ptr(::batchlas::detail::call_mask("linalg::flag_broken", A));
+    const int m = A.rows(), n = A.cols();
+    const bool skip_upper = uplo == Uplo::Lower, skip_lower = uplo == Uplo::Upper;
+    const bool infinite_too = by == BrokenBy::NonFinite;
+    const auto Av = A.kernel_view();
+    int32_t* const flags = info.data();
+    return launch_2d<FlagBrokenKernel<Scalar>>(ctx, m, n, A.batch_size(), mask, [=](const auto& ex, int b) {
+        const auto a = device::item(Av, b, m, n);
+        const auto broken = [&](auto x) { return infinite_too ? !sycl::isfinite(x) : bool(sycl::isnan(x)); };
+        bool found = false;
+        device::for_each_owned_2d(ex, m, n, [&](int i, int j) {
+            if ((skip_upper && i < j) || (skip_lower && i > j)) return;
+            const Scalar x = a(i, j);
+            if constexpr (RealScalar<Scalar>) {
+                found |= broken(x);
+            } else {
+                found |= broken(x.real()) || broken(x.imag());
+            }
+        });
+        if (found) {
+            sycl::atomic_ref<int32_t, sycl::memory_order::relaxed, sycl::memory_scope::device>(flags[b]).store(-1);
+        }
+    });
+}
+
 #define ELEMENTWISE_INSTANTIATE(fp)                                                        \
     BATCHLAS_INSTANTIATE(sig::elementwise_into<BATCHLAS_UNPAREN fp BATCHLAS_COMMA           \
                                               BinaryOp::Add>,                              \
@@ -176,7 +214,8 @@ Event copy_strided_into(Queue& ctx,
     BATCHLAS_INSTANTIATE(sig::triangular_mask_into<BATCHLAS_UNPAREN fp>,                      \
                          triangular_mask_into, BATCHLAS_UNPAREN fp)                           \
     BATCHLAS_INSTANTIATE(sig::copy_strided_into<BATCHLAS_UNPAREN fp>,                         \
-                         copy_strided_into, BATCHLAS_UNPAREN fp)
+                         copy_strided_into, BATCHLAS_UNPAREN fp)                              \
+    BATCHLAS_INSTANTIATE(sig::flag_broken<BATCHLAS_UNPAREN fp>, flag_broken, BATCHLAS_UNPAREN fp)
 
 BATCHLAS_FOR_EACH_SCALAR_TYPE(ELEMENTWISE_INSTANTIATE)
 

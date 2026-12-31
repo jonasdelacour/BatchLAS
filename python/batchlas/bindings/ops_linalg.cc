@@ -102,15 +102,6 @@ void fill_nan(const MatrixView<Scalar, MatrixFormat::Dense>& item) {
 }
 
 template <typename Scalar>
-bool has_nan(const MatrixView<Scalar, MatrixFormat::Dense>& item) {
-    for (int j = 0; j < item.cols(); ++j) {
-        const Scalar* column = item.data_ptr() + static_cast<std::size_t>(j) * item.ld();
-        if (std::any_of(column, column + item.rows(), [](Scalar x) { return x != x; })) return true;
-    }
-    return false;
-}
-
-template <typename Scalar>
 void nan_item(DenseMatrixT<Scalar>& result, int b, int) {
     if (result.rows() > 0 && result.cols() > 0) fill_nan(result.view().batch_item(b));
 }
@@ -175,6 +166,8 @@ py::object svd_impl(const MatrixView<Scalar, MatrixFormat::Dense>& a,
             (void)batchlas::gesvd(queue, work.view(), s.to_span(), none, none, jobu, jobvh, lease.span(), info.to_span());
             queue.wait();
         }
+        (void)linalg::flag_broken(queue, a, info.to_span(), linalg::BrokenBy::NonFinite, hermitian_uplo);
+        queue.wait();
         nan_where_failed(info, s);
     });
     return py::make_tuple(py::none(), out.vector(std::move(s), k), py::none(), out.scalars(std::move(info)));
@@ -443,10 +436,9 @@ void init_linalg_ops(py::module_& module) {
             auto r = unlocked([&] {
                 auto r = linalg::matrix_function(queue, typed<T>(a), {.kind = kind}, parse_uplo(uplo));
                 queue.wait();
-                // An item with eigenvalues outside the domain has a defined value; one with a NaN in it has not.
+                // 1 to n counts the eigenvalues outside the domain, and that item still has a defined value.
                 for (int b = 0; b < a.batch_size(); ++b) {
-                    const auto item = r.value.view().batch_item(b);
-                    if (r.info[b] > a.rows() || (r.info[b] != 0 && has_nan(item))) fill_nan(item);
+                    if (r.info[b] < 0 || r.info[b] > a.rows()) fill_nan(r.value.view().batch_item(b));
                 }
                 return r;
             });

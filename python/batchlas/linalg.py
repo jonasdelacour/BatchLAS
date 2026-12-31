@@ -23,7 +23,8 @@ returns NumPy arrays. Conventions:
   promoted to float64; two operands are promoted to their common dtype.
 - **info is always returned.** The C++ layer always fills a per-item status, so
   every factorisation and solve returns a named tuple whose last field is ``info``
-  (``0`` = success, ``i > 0`` as LAPACK) rather than raising: one bad item does not
+  (``0`` = success, ``i > 0`` as LAPACK, ``-1`` = a NaN in the matrix, or for eigenvalues and singular
+  values an infinity) rather than raising: one bad item does not
   discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``. An item that
   failed, for example because its matrix holds a NaN or is singular, is NaN in every result.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.

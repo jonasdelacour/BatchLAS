@@ -52,6 +52,8 @@ CALLS = {
 @pytest.mark.parametrize("name", CALLS)
 def test_a_nan_reaches_every_result_of_its_own_item_only(name, n, dtype):
     result = CALLS[name](*_inputs(n, dtype), np.nan)
+    if hasattr(result, "info"):
+        assert result.info[BAD] == -1 and not np.delete(result.info, BAD).any()
     checked = 0
     for value in result:
         if value is None or np.asarray(value).dtype.kind not in "fc":
@@ -60,6 +62,15 @@ def test_a_nan_reaches_every_result_of_its_own_item_only(name, n, dtype):
         assert np.isnan(value[BAD]).all()
         assert np.isfinite(np.delete(value, BAD, axis=0)).all()
     assert checked
+
+
+@pytest.mark.parametrize("n", [4, 40])
+@pytest.mark.parametrize("name", ["eigh", "eigvalsh", "eigh_a_b", "eigh_subset", "svd", "svd_values", "matrix_function"])
+def test_an_infinity_gives_nan_where_a_spectrum_is_asked_for(name, n):
+    for value in CALLS[name](*_inputs(n, "float32"), np.inf):
+        if value is not None and np.asarray(value).dtype.kind == "f":
+            assert np.isnan(value[BAD]).all()
+            assert np.isfinite(np.delete(value, BAD, axis=0)).all()
 
 
 def test_a_nan_in_the_triangle_that_is_not_read_changes_nothing():
@@ -117,7 +128,7 @@ def test_a_nan_is_not_lost_in_a_qr_factorization(dtype):
 def test_svd_of_an_infinite_item_ends():
     # In its own process: LAPACK loops for ever on it.
     code = ("import numpy as np, batchlas; a = np.ones((2, 6, 6)) + np.eye(6); a[1, 5, 0] = np.inf\n"
-            "r = batchlas.linalg.svd(a); assert np.isnan(r.S[1]).all() and np.isfinite(r.S[0]).all() and r.info[1] > 0")
+            "r = batchlas.linalg.svd(a); assert np.isnan(r.S[1]).all() and np.isfinite(r.S[0]).all() and r.info[1] == -1")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
 
