@@ -109,6 +109,7 @@ def test_functions(stand_in, dtype, batch):
         (L.eigvalsh, (spd,), {}), (L.eigvalsh, (spd, _spd(batch + (6, 6), dtype, 3)), {}),
         (L.solve, (general, rhs), {}), (L.solve, (general, rhs[..., 0]), {}), (L.solve_spd, (spd, rhs), {}),
         (L.solve_triangular, (spd, rhs), {}), (L.inv, (general,), {}), (L.lu, (general,), {}), (L.qr, (tall,), {}), (L.slogdet, (general,), {}),
+        (L.lstsq, (tall, _rand(batch + (7, 2), dtype, 5)), {}), (L.lstsq, (tall, _rand(batch + (7,), dtype, 5)), {}),
         (L.svd, (tall,), {}), (L.svd, (tall,), {"full_matrices": False}), (L.svd, (tall,), {"compute_uv": False}),
         (L.svd, (spd,), {"compute_uv": False, "hermitian_uplo": "lower"}),
         (L.matvec, (tall, _rand(batch + (4,), dtype, 4)), {}),
@@ -238,6 +239,9 @@ def test_library(library, dtype):
     q, r = L.qr(put(general))
     assert is_there(q) and is_there(r)
     np.testing.assert_allclose(get(q) @ get(r), general, rtol=0, atol=tol)
+    fit = L.lstsq(put(general[..., :3]), put(b))
+    assert is_there(fit.x) and is_there(fit.residuals) and not get(fit.info).any()
+    np.testing.assert_allclose(get(fit.x), np.linalg.pinv(general[..., :3]) @ b, rtol=0, atol=100 * tol)
     sign, logabsdet = L.slogdet(put(general))
     assert is_there(sign) and is_there(logabsdet) and sign.shape == (2, 64)
     want = np.linalg.slogdet(general)
