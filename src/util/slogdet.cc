@@ -47,6 +47,11 @@ Slogdet<Scalar> slogdet(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense
             log_out[b] = -std::numeric_limits<Real>::infinity();
             return;
         }
+        if (info[b] < 0) {  // a NaN or an infinity in A: the factors mean nothing
+            sign_out[b] = Scalar(std::numeric_limits<Real>::quiet_NaN());
+            log_out[b] = std::numeric_limits<Real>::quiet_NaN();
+            return;
+        }
         Scalar s(1);
         Real log_sum(0);
         for (int i = 0; i < n; ++i) {
