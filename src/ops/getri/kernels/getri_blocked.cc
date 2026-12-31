@@ -49,10 +49,10 @@ Event getri_zero_c_launch(Queue& ctx, Scalar* c_ptr, int ldc, int stride_c,
     ctx->submit([&](sycl::handler& h) {
         batchlas::impl::parallel_for<GetriZeroKernel<Scalar>>(h,
             sycl::range<2>(static_cast<std::size_t>(batch), elems),
-            [=](sycl::item<2> it) {
-                const int b = static_cast<int>(it.get_id(0));
+            [=](sycl::id<2> id) {
+                const int b = static_cast<int>(id[0]);
                 if (mask != nullptr && mask[b] == 0) return;  // I3
-                const std::size_t e = it.get_id(1);
+                const std::size_t e = id[1];
                 const int r = static_cast<int>(e % static_cast<std::size_t>(n));
                 const int c = static_cast<int>(e / static_cast<std::size_t>(n));
                 cp[static_cast<std::ptrdiff_t>(b) * stride_c +

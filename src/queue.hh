@@ -497,7 +497,9 @@ struct QueueImpl : public sycl::queue{
     template <int Dimensions, typename KernelFunc>
     sycl::event parallel_for(const sycl::range<Dimensions>& num_work_items, KernelFunc&& kernel_func) {
         impl::check_global_range(*this, num_work_items);
-        return submit_and_record("sycl_parallel_for", [&] {
+        if constexpr (Dimensions > 1)  // impl::parallel_for picks the work-group
+            return submit([&](sycl::handler& h) { impl::parallel_for(h, num_work_items, kernel_func); });
+        else return submit_and_record("sycl_parallel_for", [&] {
             return after_pending(
                 [&] { return sycl::queue::parallel_for(num_work_items, std::forward<KernelFunc>(kernel_func)); },
                 [&](auto& h) { h.parallel_for(num_work_items, kernel_func); });
@@ -529,7 +531,9 @@ struct QueueImpl : public sycl::queue{
     template <typename KernelName, int Dimensions, typename KernelFunc>
     sycl::event parallel_for(const sycl::range<Dimensions>& num_work_items, KernelFunc&& kernel_func) {
         impl::check_global_range(*this, num_work_items);
-        return submit_and_record("sycl_parallel_for", [&] {
+        if constexpr (Dimensions > 1)
+            return submit([&](sycl::handler& h) { impl::parallel_for<KernelName>(h, num_work_items, kernel_func); });
+        else return submit_and_record("sycl_parallel_for", [&] {
             return after_pending(
                 [&] { return sycl::queue::parallel_for<KernelName>(num_work_items, std::forward<KernelFunc>(kernel_func)); },
                 [&](auto& h) { h.template parallel_for<KernelName>(num_work_items, kernel_func); });
