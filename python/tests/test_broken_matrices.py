@@ -40,6 +40,7 @@ CALLS = {
     "solve": lambda g, h, s, x: linalg.solve(_break(g, x), np.ones_like(g)),
     "solve_spd": lambda g, h, s, x: linalg.solve_spd(_break(s, x), np.ones_like(g)),
     "inv": lambda g, h, s, x: linalg.inv(_break(g, x)),
+    "slogdet": lambda g, h, s, x: linalg.slogdet(_break(g, x)),
     "cholesky": lambda g, h, s, x: linalg.cholesky(_break(s, x)),
     "svd": lambda g, h, s, x: linalg.svd(_break(g, x)),
     "svd_values": lambda g, h, s, x: linalg.svd(_break(g, x), compute_uv=False),
@@ -112,7 +113,7 @@ def test_a_nan_is_not_lost_in_a_qr_factorization(dtype):
     factors, tau = bl.geqrf(a)
     q = bl.orgqr(factors, tau)
     applied = bl.ormqr(factors, np.ones_like(a), tau, trans="c")
-    for value in (factors, q, applied):
+    for value in (factors, q, applied, *linalg.qr(a)):
         assert np.isnan(value[BAD]).any()
         assert np.isfinite(np.delete(value, BAD, axis=0)).all()
 

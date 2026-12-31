@@ -271,6 +271,55 @@ def test_lu_reconstructs_and_pivots_match_getrf(dtype):
         _close((low @ up), a[b][_permutation_from_pivots(r.pivots[b])], dtype, scale=10)
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("shape", [(BATCH, 7, 4), (BATCH, 5, 5), (BATCH, 6, 1), (2, 3, 40, 33), (90, 70)])
+def test_qr(dtype, shape):
+    m, n = shape[-2:]
+    a = _strided(_rand(np.random.default_rng(21), shape, dtype))
+    before = a.copy()
+    q, r = L.qr(a)
+    assert q.shape == shape and r.shape == shape[:-2] + (n, n) and q.dtype == r.dtype == dtype
+    np.testing.assert_array_equal(r, np.triu(r))
+    _close(q @ r, a, dtype, scale=10)
+    _close(_h(q) @ q, np.broadcast_to(np.eye(n), r.shape), dtype, scale=10)
+    _close(np.abs(r), np.abs(np.linalg.qr(a).R), dtype, scale=50)
+    np.testing.assert_array_equal(a, before)
+
+
+def test_qr_refuses_wide_matrices():
+    with pytest.raises(ValueError, match="needs rows >= cols"):
+        L.qr(np.ones((BATCH, 3, 4)))
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("shape", [(BATCH, 5, 5), (2, 3, 1, 1), (2, 40, 33, 33), (90, 90)])
+def test_slogdet(dtype, shape):
+    a = _strided(_rand(np.random.default_rng(22), shape, dtype))
+    before = a.copy()
+    got, want = L.slogdet(a), np.linalg.slogdet(a.astype(np.result_type(dtype, np.float64)))
+    assert np.shape(got.sign) == np.shape(got.logabsdet) == shape[:-2]
+    assert got.sign.dtype == dtype and got.logabsdet.dtype == np.zeros(1, dtype).real.dtype
+    _close(got.sign, want.sign, dtype, scale=50)
+    _close(got.logabsdet, want.logabsdet, dtype, scale=50)
+    np.testing.assert_array_equal(a, before)
+
+
+@pytest.mark.parametrize("dtype", ALL)
+def test_slogdet_signs_singular_items_and_range(dtype):
+    n = 40
+    a = np.broadcast_to(np.eye(n, dtype=dtype), (5, n, n)).copy()
+    a[1, [0, 1]] = a[1, [1, 0]]  # one row swap
+    a[2, 7] = 0
+    a[3] *= np.asarray(1e30, dtype)  # the determinant itself is 1e1200
+    a[4, 3, 3] = -2
+    got = L.slogdet(a)
+    _close(got.sign, [1, -1, 0, 1, -1], dtype)
+    assert got.logabsdet[2] == -np.inf
+    _close(got.logabsdet[[0, 1, 3, 4]], [0, 0, 30 * n * np.log(10), np.log(2)], dtype)
+    with pytest.raises(ValueError):
+        L.slogdet(np.ones((2, 3, 4), dtype))
+
+
 # --- eigenvalues -------------------------------------------------------------------
 
 
