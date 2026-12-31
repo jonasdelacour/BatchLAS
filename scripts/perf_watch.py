@@ -36,7 +36,7 @@ def flops(op, d):
         "potrf": chol, "potri": 2 * n**3 / 3, "potrs": 2 * n**2 * r, "posv": chol + 2 * n**2 * r,
         "sytrf": chol, "sytrs": 2 * n**2 * r, "sysv": chol + 2 * n**2 * r,
         "geqrf": qr, "orgqr": qr, "ormqr": 4 * m**2 * n - 2 * m * n**2,
-        "syev": 4 * n**3 / 3, "geev": 10 * n**3, "sygst": n**3, "sygvd": 9 * n**3, "gesvd": 2 * qr,
+        "syev": 4 * n**3 / 3, "sygst": n**3, "sygvd": 9 * n**3, "gesvd": 2 * qr,
     }.get(op)
 
 
