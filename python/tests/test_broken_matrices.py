@@ -93,6 +93,27 @@ def test_lu_of_a_nan_item_still_has_usable_pivots():
     assert np.isfinite(np.delete(broken.lu, BAD, axis=0)).all()
 
 
+def test_a_nan_in_b_reaches_its_own_column_only():
+    g, h, s = _inputs(5, "float64")
+    b = np.ones((BATCH, 5, 3))
+    b[BAD, 2, 1] = np.nan
+    for x in (linalg.solve(g, b).x, linalg.solve_spd(s, b).x):
+        assert np.isnan(x[BAD, :, 1]).any()
+        assert np.isfinite(x[BAD][:, [0, 2]]).all()
+        assert np.isfinite(np.delete(x, BAD, axis=0)).all()
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
+def test_a_nan_is_not_lost_in_a_qr_factorization(dtype):
+    a = _break(_inputs(6, dtype)[0], np.nan)
+    factors, tau = bl.geqrf(a)
+    q = bl.orgqr(factors, tau)
+    applied = bl.ormqr(factors, np.ones_like(a), tau, trans="c")
+    for value in (factors, q, applied):
+        assert np.isnan(value[BAD]).any()
+        assert np.isfinite(np.delete(value, BAD, axis=0)).all()
+
+
 def test_svd_of_an_infinite_item_ends():
     # In its own process: LAPACK loops for ever on it.
     code = ("import numpy as np, batchlas; a = np.ones((2, 6, 6)) + np.eye(6); a[1, 5, 0] = np.inf\n"

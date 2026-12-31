@@ -94,6 +94,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   not positive definite, is NaN in every result. It used to keep zeros, the right-hand side or old memory,
   and only `info` told. The other items are unaffected.
 - `linalg::eigvalsh`, which returns no `info`, gives NaN values for an item that failed.
+- On the CPU a NaN in the input of `geqrf`, `orgqr`, `ormqr`, `getrs`, `getri` or `sytrs` reaches the result. They
+  returned their input unchanged, and `linalg::qr` finite wrong factors.
 - `svd` and `gesvd` on the CPU no longer hang on a matrix with an infinite entry. The item gets NaN and `info` 1.
 - `syevx` with more `neigs` than the matrix has eigenvalues, and `ortho` with more vectors than their length
   or a basis of another length, throw `invalid_argument` instead of returning junk.

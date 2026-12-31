@@ -1245,6 +1245,34 @@ TYPED_TEST(LinalgTyped, GeneralizedEighBothTrianglesTypesAndInfo) {
     for (int i = 0; i < n * batch; ++i) EXPECT_EQ(std::isnan(w[i]), i / n == bad) << i;
 }
 
+// LAPACKE refuses a NaN before it starts, which left Q and R finite, and x equal to b.
+TYPED_TEST(LinalgTyped, NanInTheInputOfQrAndSolveIsNotLost) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int n = 6, batch = 3, bad = 1;
+    const T nan(std::numeric_limits<Real<T>>::quiet_NaN());
+    const auto nans = [&](const Matrix<T, MatrixFormat::Dense>& M, int b) {
+        int count = 0;
+        for (int j = 0; j < M.cols(); ++j)
+            for (int i = 0; i < M.rows(); ++i) count += elem<T>(M, i, j, b) != elem<T>(M, i, j, b);
+        return count;
+    };
+    const auto A = make<T>(q, n, n, batch, Fill::pivoted, 96);
+    auto broken = A.clone();
+    auto B = make<T>(q, n, 2, batch, Fill::general, 97);
+    elem<T>(broken, n - 1, 0, bad) = nan;
+    elem<T>(B, 2, 1, bad) = nan;
+    const auto f = linalg::qr(q, broken);
+    const auto s = linalg::solve(q, A, B);
+    q.wait();
+    for (int b = 0; b < batch; ++b) {
+        EXPECT_EQ(nans(f.q, b) > 0, b == bad);
+        EXPECT_EQ(nans(f.r, b) > 0, b == bad);
+        EXPECT_EQ(nans(s.x, b) > 0, b == bad);
+    }
+    for (int i = 0; i < n; ++i) EXPECT_EQ(elem<T>(s.x, i, 0, bad), elem<T>(s.x, i, 0, bad)) << "the other column";
+}
+
 // LAPACK's bdsqr loops for ever on an infinity.
 TYPED_TEST(LinalgTyped, SvdOfAnInfiniteItemEndsAndLeavesTheOthersAlone) {
     using T = TypeParam;
