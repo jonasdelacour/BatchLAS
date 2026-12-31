@@ -252,6 +252,18 @@ TEST(OrthoBufferSize, LargeBatchDoesNotOverflow) {
     }
 }
 
+TEST(OrthoArguments, MoreVectorsThanTheirLengthThrow) {
+    Queue ctx(Device::default_device());
+    Matrix<float> wide(3, 5, 2), tall(5, 3, 2), other(4, 1, 2);
+    UnifiedVector<std::byte> ws(1 << 20);
+    for (OrthoAlgorithm algo : {OrthoAlgorithm::Chol2, OrthoAlgorithm::CGS2, OrthoAlgorithm::Householder}) {
+        EXPECT_THROW((void)ortho(ctx, wide.view(), Transpose::NoTrans, ws.to_span(), algo), batchlas::invalid_argument);
+        EXPECT_THROW((void)ortho(ctx, tall.view(), Transpose::Trans, ws.to_span(), algo), batchlas::invalid_argument);
+    }
+    EXPECT_THROW((void)ortho(ctx, tall.view(), other.view(), Transpose::NoTrans, Transpose::NoTrans, ws.to_span()),
+                 batchlas::invalid_argument);
+}
+
 // Helper function for test name generation
 std::string get_test_name(Transpose trans, OrthoAlgorithm algo) {
     std::string trans_str = (trans == Transpose::NoTrans) ? "NoTrans" : "Trans";

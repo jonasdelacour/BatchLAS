@@ -47,6 +47,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   conda-forge's AdaptiveCpp ([building guide](guide/build.md#guide_build_conda)).
 - AdaptiveCpp: `-DBATCHLAS_ENABLE_CUDA=ON` builds the CUDA backend on a machine without an NVIDIA GPU
   when `acpp` has its CUDA runtime backend. It was a configure error.
+- `linalg::lstsq` and Python's `linalg.lstsq(a, b)` solve a batch of least squares problems, such as many
+  small fits, for matrices of full rank.
 - `linalg::slogdet` and Python's `linalg.slogdet(a)` return the sign and the logarithm of every determinant in
   a batch, as in NumPy.
 - Python: `linalg.qr(a)` returns `Q` and `R` of every matrix in a batch, for NumPy and for GPU arrays.
@@ -93,6 +95,16 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
+  not positive definite, is NaN in every result. It used to keep zeros, the right-hand side or old memory,
+  and on a GPU often believable numbers with `info` 0. The other items are unaffected.
+- `linalg`: `info` is -1 for an item whose matrix holds a NaN or an infinity, on every device. Several GPU kernels reported 0. The new `linalg::flag_broken` does the check.
+- `linalg::eigvalsh`, which returns no `info`, gives NaN values for an item that failed.
+- On the CPU a NaN in the input of `geqrf`, `orgqr`, `ormqr`, `getrs`, `getri` or `sytrs` reaches the result. They
+  returned their input unchanged, and `linalg::qr` finite wrong factors.
+- `svd` and `gesvd` on the CPU no longer hang on a matrix with an infinite entry. The item gets NaN and a non-zero `info`.
+- `syevx` with more `neigs` than the matrix has eigenvalues, and `ortho` with more vectors than their length
+  or a basis of another length, throw `invalid_argument` instead of returning junk.
 - One process can use several NVIDIA GPUs with the vendor routes. The first GPU a cuBLAS, cuSOLVER or cuSPARSE
   route ran on got its handle, and the same route on another GPU then failed with
   `CUDA_ERROR_ILLEGAL_ADDRESS`. Queues of different threads no longer share a handle either.
