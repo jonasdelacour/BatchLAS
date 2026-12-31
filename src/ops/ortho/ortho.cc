@@ -162,9 +162,11 @@ Event ortho(Queue& ctx,
     bool is_A_trans = transA == Transpose::Trans || transA == Transpose::ConjTrans;
     Transpose inv_trans = is_A_trans ? Transpose::NoTrans :
                         std::is_same_v<Scalar, std::complex<float_t>> ? Transpose::ConjTrans : Transpose::Trans;
-    assert(k <= m);
-    // If k > m && transA == NoTrans the columns of A are linearly dependent
-    // Else if k > m && transA == Trans the rows of A are linearly dependent
+    if (k > m) {  // linearly dependent whatever their values
+        throw batchlas::invalid_argument("ortho: " + std::to_string(k) + (is_A_trans ? " rows" : " columns") +
+                                         " of length " + std::to_string(m) +
+                                         " cannot be orthonormal; there may be at most " + std::to_string(m));
+    }
     auto wsl = ortho_layout<B, Scalar>(ctx, pool, A, m, k, algo, is_A_trans, mask);
     auto C = wsl.C;
     auto potrf_workspace = wsl.potrf_ws;
@@ -468,7 +470,10 @@ Event ortho(Queue& ctx,
     if (nA + nM > k) {
         throw batchlas::invalid_argument("ortho: The number of vectors in A (" + std::to_string(nA) + ") and M (" + std::to_string(nM) + ") must sum to at most the dimension of these vectors (" + std::to_string(k) + ")");
     }
-    assert(k == (transM == Transpose::NoTrans ? M.rows_ : M.cols_));
+    if (k != (transM == Transpose::NoTrans ? M.rows_ : M.cols_)) {
+        throw batchlas::invalid_argument("ortho: the vectors of A have length " + std::to_string(k) + ", those of M " +
+                                         std::to_string(transM == Transpose::NoTrans ? M.rows_ : M.cols_));
+    }
     auto trans = device::Arith<Scalar>::is_complex ? Transpose::ConjTrans : Transpose::Trans;
     auto no_trans = Transpose::NoTrans;
     auto inv_transA = transA == trans ? no_trans : trans;

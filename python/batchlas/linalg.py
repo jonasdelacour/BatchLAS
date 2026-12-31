@@ -24,9 +24,11 @@ returns NumPy arrays. Conventions:
   promoted to float64; two operands are promoted to their common dtype.
 - **info is always returned.** The C++ layer always fills a per-item status, so
   every factorisation and solve returns a named tuple whose last field is ``info``
-  (``0`` = success, ``i > 0`` as LAPACK) rather than raising: one bad item does not
-  discard the rest of the batch. Check it, e.g. ``np.all(result.info == 0)``. ``qr`` cannot fail
-  and has none; ``slogdet`` gives sign 0 for a singular item.
+  (``0`` = success, ``i > 0`` as LAPACK, ``-1`` = a NaN or an infinity in the matrix) rather
+  than raising: one bad item does not discard the rest of the batch. Check it, e.g.
+  ``np.all(result.info == 0)``. An item that failed, for example because its matrix holds a NaN
+  or is singular, is NaN in every result. ``qr`` cannot fail and has no ``info``; ``slogdet``
+  gives sign 0 for a singular item.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
 - **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
@@ -607,8 +609,8 @@ def eigvalsh(
     device: str | None = None,
 ) -> np.ndarray | EigvalshSubsetResult:
     """Eigenvalues of Hermitian ``a``, ascending. The full form returns an array (C++
-    ``linalg::eigvalsh`` reports no status); a subset returns ``EigvalshSubsetResult``. ``b`` as
-    eigh(); values are unspecified where ``b`` is not positive definite."""
+    ``linalg::eigvalsh`` reports no status), with NaN for an item that failed; a subset returns
+    ``EigvalshSubsetResult``. ``b`` as eigh()."""
     subset = _subset(subset_by_index, subset_by_value, lower)
     if b is not None:
         return _eigh_generalized(a, b, False, lower, subset, backend, device)[0]
@@ -623,7 +625,7 @@ def eigvalsh(
 @_splits("b")
 def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> SolveResult:
     """``x`` with ``op(a) x = b`` by LU with partial pivoting. ``info[b] = i > 0``: ``U[i-1, i-1]``
-    is exactly zero and that item's ``x`` is meaningless. A vector ``b`` is a column."""
+    is exactly zero and that item's ``x`` is NaN. A vector ``b`` is a column."""
     left, right, vector = _rhs(a, b, backend, device)
     x, info = _ext._linalg_solve(left.handle, right.handle, _trans(trans), *left.queue)
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
@@ -710,7 +712,8 @@ def svd(
 @_splits()
 def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     """Packed LU factors (L's unit diagonal implicit) and 1-based LAPACK pivots (int64), the
-    format ``batchlas.getrs``/``getri`` take. ``info[b] = i > 0``: ``U[i-1, i-1]`` is zero."""
+    format ``batchlas.getrs``/``getri`` take. ``info[b] = i > 0``: ``U[i-1, i-1]`` is zero; the
+    factors are still complete."""
     left = _Batched(a, backend, device)
     factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue)
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))

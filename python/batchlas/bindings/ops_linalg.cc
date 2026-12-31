@@ -5,7 +5,9 @@
 #include <python/batchlas/bindings/init.hh>
 #include <python/batchlas/bindings/support.hh>
 
+#include <algorithm>
 #include <limits>
+#include <numeric>
 
 // Bindings for the batchlas::linalg layer: the elementwise operations (top-level
 // add/subtract/multiply/divide/axpby/scale) and the value-returning wrappers behind
@@ -87,6 +89,37 @@ DenseMatrix scale_impl(const DenseMatrix& a_wrapper,
     return wrap_dense(std::move(c));
 }
 
+// An item that failed (info != 0) holds whatever the solver left behind: partial factors, the input or old
+// memory. Give NaN there, so that a caller who doesn't look at `info` still notices. For finished results only.
+template <typename Scalar>
+constexpr Scalar nan_value = Scalar(std::numeric_limits<typename base_type<Scalar>::type>::quiet_NaN());
+
+template <typename Scalar>
+void fill_nan(const MatrixView<Scalar, MatrixFormat::Dense>& item) {
+    for (int j = 0; j < item.cols(); ++j) {
+        std::fill_n(item.data_ptr() + static_cast<std::size_t>(j) * item.ld(), item.rows(), nan_value<Scalar>);
+    }
+}
+
+template <typename Scalar>
+void nan_item(DenseMatrixT<Scalar>& result, int b, int) {
+    if (result.rows() > 0 && result.cols() > 0) fill_nan(result.view().batch_item(b));
+}
+
+template <typename Real>
+void nan_item(UnifiedVector<Real>& result, int b, int batch) {
+    const std::size_t size = result.size() / batch;
+    std::fill_n(result.data() + b * size, size, nan_value<Real>);
+}
+
+template <typename... R>
+void nan_where_failed(const UnifiedVector<int32_t>& info, R&... results) {
+    const int batch = static_cast<int>(info.size());
+    for (int b = 0; b < batch; ++b) {
+        if (info[b] != 0) (nan_item(results, b, batch), ...);
+    }
+}
+
 template <typename Scalar>
 py::object svd_impl(const MatrixView<Scalar, MatrixFormat::Dense>& a,
                     SvdVectors jobu,
@@ -102,6 +135,7 @@ py::object svd_impl(const MatrixView<Scalar, MatrixFormat::Dense>& a,
             auto r = linalg::svd(queue, a,
                                  GesvdOptions{.jobu = jobu, .jobvh = jobvh, .hermitian_uplo = hermitian_uplo});
             queue.wait();
+            nan_where_failed(r.info, r.U, r.values, r.Vh);
             return r;
         });
         py::object u = jobu == SvdVectors::None ? py::object(py::none()) : out.matrix(std::move(r.U));
@@ -132,6 +166,9 @@ py::object svd_impl(const MatrixView<Scalar, MatrixFormat::Dense>& a,
             (void)batchlas::gesvd(queue, work.view(), s.to_span(), none, none, jobu, jobvh, lease.span(), info.to_span());
             queue.wait();
         }
+        (void)linalg::flag_broken(queue, a, info.to_span(), hermitian_uplo);
+        queue.wait();
+        nan_where_failed(info, s);
     });
     return py::make_tuple(py::none(), out.vector(std::move(s), k), py::none(), out.scalars(std::move(info)));
 }
@@ -273,6 +310,7 @@ void init_linalg_ops(py::module_& module) {
             auto r = unlocked([&] {
                 auto r = linalg::cholesky(queue, typed<T>(a), parse_uplo(uplo));
                 queue.wait();
+                nan_where_failed(r.info, r.factor);
                 return r;
             });
             return py::make_tuple(out.matrix(std::move(r.factor)), out.scalars(std::move(r.info)));
@@ -295,6 +333,7 @@ void init_linalg_ops(py::module_& module) {
             auto r = unlocked([&] {
                 auto r = linalg::eigh(queue, typed<T>(a), parse_uplo(uplo));
                 queue.wait();
+                nan_where_failed(r.info, r.values, r.vectors);
                 return r;
             });
             return py::make_tuple(out.vector(std::move(r.values), a.rows()),
@@ -316,6 +355,7 @@ void init_linalg_ops(py::module_& module) {
                 return py::make_tuple(out.vector(std::move(w), a.rows()), py::none(), py::none());
             }
             auto r = unlocked([&] { return linalg::eigh(queue, av, bv, parse_uplo(uplo)); });
+            nan_where_failed(r.info, r.values, r.vectors);
             return py::make_tuple(out.vector(std::move(r.values), a.rows()),
                                   out.matrix(std::move(r.vectors)), out.scalars(std::move(r.info)));
         });
@@ -341,6 +381,7 @@ void init_linalg_ops(py::module_& module) {
                     r.values[static_cast<std::size_t>(b) * k + i] = std::numeric_limits<typename base_type<T>::type>::quiet_NaN();
                 }
             }
+            nan_where_failed(r.info, r.values, r.vectors);
             return py::make_tuple(out.vector(std::move(r.values), k),
                                   vectors ? out.matrix(std::move(r.vectors)) : py::object(py::none()),
                                   out.scalars(std::move(r.count)), out.scalars(std::move(r.info)));
@@ -355,6 +396,7 @@ void init_linalg_ops(py::module_& module) {
             auto r = unlocked([&] {
                 return linalg::solve(queue, typed<T>(a), typed<T>(b), parse_transpose(trans));
             });
+            nan_where_failed(r.info, r.x);
             return py::make_tuple(out.matrix(std::move(r.x)), out.scalars(std::move(r.info)));
         });
     });
@@ -379,6 +421,7 @@ void init_linalg_ops(py::module_& module) {
             auto r = unlocked([&] {
                 return linalg::solve_spd(queue, typed<T>(a), typed<T>(b), parse_uplo(uplo));
             });
+            nan_where_failed(r.info, r.x);
             return py::make_tuple(out.matrix(std::move(r.x)), out.scalars(std::move(r.info)));
         });
     });
@@ -387,6 +430,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto r = unlocked([&] { return linalg::inv(queue, typed<T>(a)); });
+            nan_where_failed(r.info, r.inverse);
             return py::make_tuple(out.matrix(std::move(r.inverse)), out.scalars(std::move(r.info)));
         });
     });
@@ -404,6 +448,10 @@ void init_linalg_ops(py::module_& module) {
             auto r = unlocked([&] {
                 auto r = linalg::matrix_function(queue, typed<T>(a), {.kind = kind}, parse_uplo(uplo));
                 queue.wait();
+                // 1 to n counts the eigenvalues outside the domain, and that item still has a defined value.
+                for (int b = 0; b < a.batch_size(); ++b) {
+                    if (r.info[b] < 0 || r.info[b] > a.rows()) fill_nan(r.value.view().batch_item(b));
+                }
                 return r;
             });
             return py::make_tuple(out.matrix(std::move(r.value)), out.scalars(std::move(r.info)));
@@ -447,6 +495,12 @@ void init_linalg_ops(py::module_& module) {
             auto r = unlocked([&] {
                 auto r = linalg::lu(queue, typed<T>(a));
                 queue.wait();
+                // info > 0 is a finished factorization of a singular matrix. Below 0 nothing was computed.
+                for (int b = 0; b < a.batch_size(); ++b) {
+                    if (r.info[b] >= 0) continue;
+                    fill_nan(r.factors.view().batch_item(b));
+                    std::iota(r.pivots.data() + b * a.rows(), r.pivots.data() + (b + 1) * a.rows(), std::int64_t{1});
+                }
                 return r;
             });
             // linalg::lu runs getrf on this queue, so the pivots are in getrf's packing.

@@ -135,6 +135,7 @@ struct LanczosParams {
 /// @param[in]     algo      orthogonalisation algorithm (see OrthoAlgorithm)
 /// @return event of the last enqueued kernel
 /// @note The workspace depends on `algo`: size it with the algorithm the call runs.
+/// @throws batchlas::invalid_argument if there are more vectors than their length, so that they cannot be orthonormal
 template <Backend B, typename Scalar>
 BATCHLAS_API Event ortho(Queue& ctx,
                      const MatrixView<Scalar, MatrixFormat::Dense>& A, // A is overwritten with orthogonal vectors
@@ -159,7 +160,8 @@ BATCHLAS_API Event ortho(Queue& ctx,
 /// @return event of the last enqueued kernel
 /// @pre `M`'s vectors are orthonormal, and the vector counts of `A` and `M` sum to at
 ///      most the vector length.
-/// @throws batchlas::invalid_argument if the vector counts exceed the vector length
+/// @throws batchlas::invalid_argument if the vector counts exceed the vector length, or the vectors of `A` and `M`
+///         differ in length
 template <Backend B, typename Scalar>
 BATCHLAS_API Event ortho(Queue& ctx,
                      const MatrixView<Scalar, MatrixFormat::Dense>& A, // A is overwritten with orthogonal vectors
@@ -233,7 +235,7 @@ BATCHLAS_API size_t ortho_buffer_size(Queue& ctx,
 ///                       LAPACK-like), or an empty span to not request it; see @ref md_docs_2cpp-api
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument for `SyevxSelect::Value` (use the `m`-taking
-///         overload); an `Index` block outside \f$[0, n)\f$ or with \f$\mathit{neigs} \ne \mathit{iu} - \mathit{il} + 1\f$;
+///         overload); `neigs` above \f$n\f$ with `SyevxSelect::Extremal`; an `Index` block outside \f$[0, n)\f$ or with \f$\mathit{neigs} \ne \mathit{iu} - \mathit{il} + 1\f$;
 ///         a non-extremal range with CSR input or an explicit LOBPCG/Filtered `method`;
 ///         an ILU(k) or `Jacobi` preconditioner with `find_largest`, or conflicting
 ///         preconditioner fields.
