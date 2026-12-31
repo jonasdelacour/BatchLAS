@@ -106,6 +106,8 @@ set(EXTENSIONS_EIGEN_SOURCES
     syev_align/syev_align.cc
     syfn/syfn.cc
     syfn/kernels/syfn_kernels.cc
+    syev_warm/syev_warm.cc
+    syev_warm/kernels/syev_warm_kernels.cc
 )
 
 set(EXTENSIONS_FACTORIZATION_SOURCES

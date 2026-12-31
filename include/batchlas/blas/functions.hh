@@ -41,6 +41,7 @@
 #include <batchlas/blas/functions/sytrf.hh>
 #include <batchlas/blas/functions/sysv.hh>
 #include <batchlas/blas/functions/syev_align.hh>
+#include <batchlas/blas/functions/syev_warm.hh>
 #include <batchlas/blas/functions/syfn.hh>
 #include <batchlas/blas/functions/sygst.hh>
 #include <batchlas/blas/functions/sygvd.hh>
