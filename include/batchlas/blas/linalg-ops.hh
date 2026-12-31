@@ -4,6 +4,7 @@
 #include <batchlas/config.hh>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -293,6 +294,19 @@ inline Matrix<Scalar, MatrixFormat::Dense> like(const MatrixView<Scalar, MatrixF
     return Matrix<Scalar, MatrixFormat::Dense>(A.rows(), A.cols(), A.batch_size());
 }
 
+/// @brief Overwrites the values of every item that failed with NaN; for calls that return no info.
+/// @param[in,out] values  `values.size() / info.size()` entries per item, readable on the host
+/// @param[in]     info    per-item status; non-zero marks a failed item
+template <typename Real>
+inline void nan_where_failed(UnifiedVector<Real>& values, const UnifiedVector<int32_t>& info) {
+    const size_t per_item = info.size() == 0 ? 0 : values.size() / info.size();
+    for (size_t b = 0; b < info.size(); ++b) {
+        if (info[b] != 0) {
+            std::fill_n(values.data() + b * per_item, per_item, std::numeric_limits<Real>::quiet_NaN());
+        }
+    }
+}
+
 /// @brief Runs a wrapper body through on_in_order_queue, draining its queue if the body throws.
 // A throw (a routed op's NoRouteError) leaves the body's earlier launches running on locals and on
 // an in-order Queue that unwinding destroys: linalg::qr's copy of A ran on after geqrf threw and
@@ -556,7 +570,8 @@ inline Cholesky<Scalar> cholesky(Queue& ctx,
 /// @param[in] ctx   queue; supplies the backend and the arena
 /// @param[in] A     batch of \f$n \times n\f$ matrices; the `uplo` triangle is read
 /// @param[in] uplo  triangle of A that is read
-/// @return          real vector of `n * batch_size` values, item \f$b\f$ at offset `b * n`
+/// @return          real vector of `n * batch_size` values, item \f$b\f$ at offset `b * n`; NaN for an
+///                  item that syev() reports as failed
 template <typename Scalar>
 inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
                                                                 const MatrixView<Scalar, MatrixFormat::Dense>& A,
@@ -564,15 +579,17 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
     const auto mask = A.batch_mask();
     auto W = detail::per_item<typename base_type<Scalar>::type>(
         static_cast<size_t>(A.rows()) * static_cast<size_t>(A.batch_size()), mask);
+    auto info = detail::per_item<int32_t>(static_cast<size_t>(A.batch_size()), mask);
     auto work = detail::like(A);
     (void)detail::ordered(ctx, [&](Queue& q) {
         const auto work_v = work.view().with_batch_mask(mask);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, work_v, A);
         (void)work_v.hermitize(q, uplo);
-        (void)syev(q, work_v, W.to_span(), {.jobz = JobType::NoEigenVectors, .uplo = uplo});
+        (void)syev(q, work_v, W.to_span(), {.jobz = JobType::NoEigenVectors, .uplo = uplo, .info = info.to_span()});
         q.wait();  // ~Matrix frees `work` without waiting
         return q.get_event();
     });
+    detail::nan_where_failed(W, info);
     return W;
 }
 
@@ -677,8 +694,8 @@ inline Eigh<Scalar> eigh(Queue& ctx,
 
 /// @brief Eigenvalues only of the generalized problem, ascending per item (SciPy `eigvalsh(a, b)`).
 ///
-/// **Blocks** before returning. Reports no status: an item whose B is not positive definite has
-/// unspecified values, so use the generalized eigh() when B may fail.
+/// **Blocks** before returning. Reports no status: an item that fails, such as one whose B is not
+/// positive definite, has NaN values.
 /// @param[in] ctx    queue; supplies the backend and the arena
 /// @param[in] A      batch of \f$n \times n\f$ matrices; the `uplo` triangle is read
 /// @param[in] B      batch of \f$n \times n\f$ positive-definite matrices, same batch size; the `uplo`
@@ -694,7 +711,10 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
                                                                 int itype = 1) {
     const auto mask = detail::shared_mask("eigvalsh", A, B);
     auto work = detail::like(A);
-    return detail::eigh_generalized(ctx, A, B, work, Span<int32_t>{}, JobType::NoEigenVectors, uplo, itype, mask);
+    auto info = detail::per_item<int32_t>(static_cast<size_t>(A.batch_size()), mask);
+    auto W = detail::eigh_generalized(ctx, A, B, work, info.to_span(), JobType::NoEigenVectors, uplo, itype, mask);
+    detail::nan_where_failed(W, info);
+    return W;
 }
 
 /// @brief Result of matrix_function().

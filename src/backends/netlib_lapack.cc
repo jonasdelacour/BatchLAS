@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 #include <lapack.h>
@@ -942,6 +943,25 @@ size_t syev_vendor_buffer_size(Queue& /*ctx*/,
     return static_cast<size_t>(0);
 }
 
+template <typename Scalar>
+bool all_finite(const MatrixView<Scalar, MatrixFormat::Dense>& a) {
+    for (int j = 0; j < a.cols(); ++j) {
+        const Scalar* column = a.data_ptr() + static_cast<std::size_t>(j) * static_cast<std::size_t>(a.ld());
+        for (int i = 0; i < a.rows(); ++i) {
+            if (!std::isfinite(std::real(column[i])) || !std::isfinite(std::imag(column[i]))) return false;
+        }
+    }
+    return true;
+}
+
+template <typename Scalar>
+void fill_nan(const MatrixView<Scalar, MatrixFormat::Dense>& a) {
+    for (int j = 0; j < a.cols(); ++j) {
+        std::fill_n(a.data_ptr() + static_cast<std::size_t>(j) * static_cast<std::size_t>(a.ld()), a.rows(),
+                    Scalar(std::numeric_limits<typename base_type<Scalar>::type>::quiet_NaN()));
+    }
+}
+
 // Synchronous ctx.wait() is deliberate: LAPACKE ?gesvd needs A on the host; this is the reference path.
 template <Backend B, typename Scalar>
 Event gesvd_vendor(Queue& ctx,
@@ -1022,7 +1042,13 @@ Event gesvd_vendor(Queue& ctx,
         typename base_type<Scalar>::type* sb = singular_values.data() + static_cast<std::size_t>(b) * static_cast<std::size_t>(k);
 
         lapack_int info = 0;
-        if constexpr (std::is_same_v<Scalar, float>) {
+        // LAPACK's ?bdsqr never returns when A holds an infinity.
+        if (!all_finite(Ab)) {
+            std::fill_n(sb, k, std::numeric_limits<typename base_type<Scalar>::type>::quiet_NaN());
+            if (jobu != SvdVectors::None) fill_nan(Ub);
+            if (jobvh != SvdVectors::None) fill_nan(Vhb);
+            info = 1;
+        } else if constexpr (std::is_same_v<Scalar, float>) {
             info = LAPACKE_sgesvd(LAPACK_COL_MAJOR, lapack_jobu, lapack_jobvt, m, n,
                                   Ab.data_ptr(), Ab.ld(), sb,
                                   (jobu != SvdVectors::None) ? Ub.data_ptr() : nullptr,

@@ -90,6 +90,13 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
+  not positive definite, is NaN in every result. It used to keep zeros, the right-hand side or old memory,
+  and only `info` told. The other items are unaffected.
+- `linalg::eigvalsh`, which returns no `info`, gives NaN values for an item that failed.
+- `svd` and `gesvd` on the CPU no longer hang on a matrix with an infinite entry. The item gets NaN and `info` 1.
+- `syevx` with more `neigs` than the matrix has eigenvalues, and `ortho` with more vectors than their length
+  or a basis of another length, throw `invalid_argument` instead of returning junk.
 - One process can use several NVIDIA GPUs with the vendor routes. The first GPU a cuBLAS, cuSOLVER or cuSPARSE
   route ran on got its handle, and the same route on another GPU then failed with
   `CUDA_ERROR_ILLEGAL_ADDRESS`. Queues of different threads no longer share a handle either.

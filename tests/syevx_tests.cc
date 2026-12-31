@@ -1600,6 +1600,22 @@ TEST(SyevxJacobiIterations, DISABLED_IterationSweep) {
 
 // Argument validation lives in the dispatcher (src/ops/syevx/syevx.cc), because
 // dense input does not reach syevx_lobpcg.
+TEST(SyevxArguments, MoreEigenvaluesThanTheMatrixHasThrow) {
+    Queue ctx(Device::default_device());
+    const int n = 3, batch = 2;
+    Matrix<float> A(n, n, batch);
+    UnifiedVector<float> W(5 * batch);
+    const MatrixView<float, MatrixFormat::Dense> no_v;
+    SyevxParams<float> params;
+    const auto bytes = [&](size_t k) { return syevx_buffer_size(ctx, A.view(), W.to_span(), k, JobType::NoEigenVectors, no_v, params); };
+    EXPECT_THROW((void)bytes(n + 1), batchlas::invalid_argument);
+    EXPECT_NO_THROW((void)bytes(n));
+    params.select = SyevxSelect::Value;  // there neigs is only a capacity
+    params.vl = -1.0f;
+    params.vu = 1.0f;
+    EXPECT_NO_THROW((void)bytes(n + 1));
+}
+
 TEST(SyevxJacobiValidation, RejectsInconsistentPreconditionerRequests) {
     constexpr int n = 96, batch = 1, neig = 3;
     auto ctx = std::make_shared<Queue>(Device::default_device(), true);

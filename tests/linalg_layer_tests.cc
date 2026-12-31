@@ -19,6 +19,7 @@
 #include <complex>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 using namespace batchlas;
@@ -1223,6 +1224,28 @@ TYPED_TEST(LinalgTyped, GeneralizedEighBothTrianglesTypesAndInfo) {
     auto e = linalg::eigh(q, A, M);
     expect_info(e.info, batch, bad, "generalized eigh, B not positive definite");
     EXPECT_GT(e.info[bad], n);
+    // The values-only call has no info, so the failure must show in the values.
+    const auto w = linalg::eigvalsh(q, A, M);
+    for (int i = 0; i < n * batch; ++i) EXPECT_EQ(std::isnan(w[i]), i / n == bad) << i;
+}
+
+// LAPACK's bdsqr loops for ever on an infinity.
+TYPED_TEST(LinalgTyped, SvdOfAnInfiniteItemEndsAndLeavesTheOthersAlone) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int n = 6, batch = 3, bad = 1;
+    for (SvdVectors job : {SvdVectors::Thin, SvdVectors::None}) {
+        auto A = make<T>(q, n, n, batch, Fill::general, 95);
+        const auto fine = linalg::svd(q, A, SvdVectors::Thin);
+        elem<T>(A, n - 1, 0, bad) = T(std::numeric_limits<Real<T>>::infinity());
+        const auto s = linalg::svd(q, A, GesvdOptions{.jobu = SvdVectors::Thin, .jobvh = job});
+        expect_info(s.info, batch, bad, "svd of an infinite item");
+        const auto others = std::vector<int>{0, 2};
+        for (int b : others) {
+            expect_vectors_agree<T>(VectorView<Real<T>>(s.values.data() + b * n, n, 1),
+                                    VectorView<Real<T>>(fine.values.data() + b * n, n, 1), n);
+        }
+    }
 }
 
 TYPED_TEST(LinalgTyped, MatrixFunctionBothTrianglesAndInfo) {

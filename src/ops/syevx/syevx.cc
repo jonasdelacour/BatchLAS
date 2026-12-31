@@ -117,6 +117,10 @@ void validate_syevx_range_params(const SyevxParams<Scalar>& params,
                                  // False only where no `m` can report a Value count;
                                  // true for sizing, which must accept a Value range.
                                  bool value_range_reportable) {
+    if (params.select == SyevxSelect::Extremal && static_cast<int64_t>(neigs) > n) {
+        throw batchlas::invalid_argument("syevx: neigs is " + std::to_string(neigs) + ", but an n = " +
+                                         std::to_string(n) + " matrix has only that many eigenvalues");
+    }
     if (params.select == SyevxSelect::Index) {
         const int64_t iu = (params.iu < 0) ? (n - 1) : params.iu;
         if (params.il < 0 || iu >= n || params.il > iu) {
