@@ -324,9 +324,12 @@ TYPED_TEST(Geev, NonFiniteItemsAreReported) {
         for (int b = 0; b < batch; ++b) p.set(b, spectrum(n, b, kComplex<T>));
         p.A(n - 1, 0, 1) = T(std::numeric_limits<R>::quiet_NaN());
         p.A(2, n - 1, 3) = T(-std::numeric_limits<R>::infinity());
+        for (int j = 0; j < n; ++j)  // a triangle whose NaN no eigenvalue would ever meet
+            for (int i = 0; i < n; ++i) p.A(i, j, 4) = i > j ? T(0) : T(R(1 + i));
+        p.A(0, n - 1, 4) = T(std::numeric_limits<R>::quiet_NaN());
         p.run(*this->ctx, kernel);
         for (int b = 0; b < batch; ++b) {
-            const bool bad = b == 1 || b == 3;
+            const bool bad = b == 1 || b >= 3;
             EXPECT_EQ(p.info[b], bad ? n : 0) << "item " << b;
             for (int i = 0; bad && i < n; ++i)
                 EXPECT_TRUE(std::isnan(p.values(b)[i].real()) && std::isnan(p.values(b)[i].imag())) << "item " << b;
