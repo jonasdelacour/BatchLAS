@@ -76,7 +76,7 @@ py::object dense_potrf_impl(const DenseMatrix& a_wrapper,
                             Backend backend,
                             const std::optional<std::string>& device_name,
                             bool return_info) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     const int batch_size = out.batch_size();
     UnifiedVector<int32_t> info = requested_info(return_info, batch_size);
     Queue& queue = acquire_queue(device_name, backend);
@@ -94,8 +94,8 @@ py::object dense_gesv_impl(const DenseMatrix& a_wrapper,
                            const std::optional<std::string>& device_name,
                            bool return_info) {
     ensure_same_dtype(a_wrapper, b_wrapper, "matrix dtypes must match");
-    DenseMatrixT<Scalar> lu = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
-    DenseMatrixT<Scalar> x = std::get<DenseMatrixT<Scalar>>(b_wrapper.storage).clone();
+    DenseMatrixT<Scalar> lu = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
+    DenseMatrixT<Scalar> x = clone_matrix(std::get<DenseMatrixT<Scalar>>(b_wrapper.storage));
     const int batch_size = lu.batch_size();
     const int pivots_per_batch = lu.rows();
     UnifiedVector<int64_t> pivots(static_cast<std::size_t>(pivots_per_batch * batch_size));
@@ -129,8 +129,8 @@ py::object dense_posv_impl(const DenseMatrix& a_wrapper,
                            const std::optional<std::string>& device_name,
                            bool return_info) {
     ensure_same_dtype(a_wrapper, b_wrapper, "matrix dtypes must match");
-    DenseMatrixT<Scalar> factor = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
-    DenseMatrixT<Scalar> x = std::get<DenseMatrixT<Scalar>>(b_wrapper.storage).clone();
+    DenseMatrixT<Scalar> factor = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
+    DenseMatrixT<Scalar> x = clone_matrix(std::get<DenseMatrixT<Scalar>>(b_wrapper.storage));
     const int batch_size = factor.batch_size();
     UnifiedVector<int32_t> info = requested_info(return_info, batch_size);
     Queue& queue = acquire_queue(device_name, backend);
@@ -155,7 +155,7 @@ template <typename Scalar>
 py::tuple dense_getrf_impl(const DenseMatrix& a_wrapper,
                            Backend backend,
                            const std::optional<std::string>& device_name) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     const int pivots_per_batch = out.rows();
     UnifiedVector<int64_t> pivots(static_cast<std::size_t>(pivots_per_batch * out.batch_size()));
     Queue& queue = acquire_queue(device_name, backend);
@@ -176,7 +176,7 @@ DenseMatrix dense_getrs_impl(const DenseMatrix& lu_wrapper,
                              const std::optional<std::string>& device_name) {
     ensure_same_dtype(lu_wrapper, b_wrapper, "matrix dtypes must match");
     const auto& lu = std::get<DenseMatrixT<Scalar>>(lu_wrapper.storage);
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(b_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(b_wrapper.storage));
     const int batch_size = lu.batch_size();
     const int pivots_per_batch = lu.rows();
     Queue& queue = acquire_queue(device_name, backend);
@@ -212,7 +212,7 @@ template <typename Scalar>
 py::tuple dense_geqrf_impl(const DenseMatrix& a_wrapper,
                            Backend backend,
                            const std::optional<std::string>& device_name) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     Vector<Scalar> tau(std::min(out.rows(), out.cols()), out.batch_size());
     Queue& queue = acquire_queue(device_name, backend);
     const WaitOnUnwind guard(queue);
@@ -227,7 +227,7 @@ DenseMatrix dense_orgqr_impl(const DenseMatrix& qr_wrapper,
                              Backend backend,
                              const std::optional<std::string>& device_name) {
     ensure_same_dtype(qr_wrapper, tau_wrapper, "QR factors and tau dtypes must match");
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(qr_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(qr_wrapper.storage));
     const auto& tau = std::get<Vector<Scalar>>(tau_wrapper.storage);
     Queue& queue = acquire_queue(device_name, backend);
     check_tau(out, tau);
@@ -248,7 +248,7 @@ DenseMatrix dense_ormqr_impl(const DenseMatrix& qr_wrapper,
     ensure_same_dtype(qr_wrapper, c_wrapper, "QR factors and C dtypes must match");
     ensure_same_dtype(qr_wrapper, tau_wrapper, "QR factors and tau dtypes must match");
     const auto& qr = std::get<DenseMatrixT<Scalar>>(qr_wrapper.storage);
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(c_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(c_wrapper.storage));
     const auto& tau = std::get<Vector<Scalar>>(tau_wrapper.storage);
     Queue& queue = acquire_queue(device_name, backend);
     check_tau(qr, tau);
@@ -266,7 +266,7 @@ py::object dense_gesvd_impl(const DenseMatrix& a_wrapper,
                             bool blocked,
                             std::optional<Uplo> hermitian_uplo,
                             bool return_info = false) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     const bool compute_vectors = job != SvdVectors::None;
     const int m = out.rows();
     const int n = out.cols();
@@ -400,7 +400,7 @@ template <typename Scalar>
 py::tuple dense_gebrd_impl(const DenseMatrix& a_wrapper,
                            Backend backend,
                            const std::optional<std::string>& device_name) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     // LAPACK ?gebrd sizes: the kernel writes k = min(m, n) entries of tauq and taup per item; an
     // n - 1 buffer let item b's last scalar land in item b+1's first (and past the end for the last).
     const int k = std::min(out.rows(), out.cols());
@@ -431,7 +431,7 @@ py::tuple dense_gebrd_variant_impl(const DenseMatrix& a_wrapper,
                                    std::size_t cta_wg_size_multiplier,
                                    Backend backend,
                                    const std::optional<std::string>& device_name) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     if (out.rows() != out.cols()) {
         throw py::value_error("gebrd requires square matrices");
     }
@@ -474,7 +474,7 @@ py::object dense_gesvd_cta_impl(const DenseMatrix& a_wrapper,
                                 Backend backend,
                                 const std::optional<std::string>& device_name,
                                 std::optional<Uplo> hermitian_uplo) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     if (out.rows() != out.cols()) {
         throw py::value_error("gesvd_cta requires square matrices");
     }
@@ -553,7 +553,7 @@ DenseMatrix dense_ormbr_impl(const DenseMatrix& a_wrapper,
     ensure_same_dtype(a_wrapper, c_wrapper, "A and C dtypes must match");
     const auto& a = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage);
     const auto& tau = std::get<Vector<Scalar>>(tau_wrapper.storage);
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(c_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(c_wrapper.storage));
     Queue& queue = acquire_queue(device_name, backend);
     run_backend_with_workspace<Scalar>(
         queue,

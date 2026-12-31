@@ -7,11 +7,9 @@
 
 #include <dlfcn.h>
 
-#include <algorithm>
 #include <cstdint>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -130,26 +128,11 @@ KeptBlocks& kept_blocks() {
     return blocks;
 }
 
-// One thread reaches about half of the bus: the driver copies through its own buffer, and a new NumPy
-// array gets its pages while it is written.
 template <typename F>
-void copy(void* context, std::size_t bytes, const char* name, F&& part) {
-    constexpr std::size_t kPart = std::size_t{4} << 20;
+void copy(void* context, const char* name, F&& f) {
     const pybind11::gil_scoped_release unlocked;
-    const std::size_t count = std::clamp<std::size_t>(bytes / kPart, 1, 4);
-    const std::size_t step = (bytes / count + 4095) / 4096 * 4096;
-    std::vector<int> errors(count, 0);
-    const auto run = [&](std::size_t i) {
-        const std::size_t begin = std::min(i * step, bytes);
-        const std::size_t size = std::min(step, bytes - begin);
-        if (size > 0) errors[i] = cuda().in_context(context, [&] { return part(begin, size); });
-    };
-    std::vector<std::thread> threads;
-    for (std::size_t i = 1; i < count; ++i) threads.emplace_back(run, i);
-    run(0);
-    for (std::thread& thread : threads) thread.join();
-    for (const int error : errors) {
-        if (error) throw device_error(std::string(name) + ": the CUDA driver returned error " + std::to_string(error));
+    if (const int error = cuda().in_context(context, f)) {
+        throw device_error(std::string(name) + ": the CUDA driver returned error " + std::to_string(error));
     }
 }
 
@@ -189,18 +172,17 @@ std::shared_ptr<void> cuda_memory(void* context, std::size_t bytes) {
 }
 
 void cuda_copy_in(void* context, void* gpu, const void* host, std::size_t bytes) {
-    copy(context, bytes, "copy to the GPU", [&](std::size_t begin, std::size_t size) {
-        return cuda().copy_in(reinterpret_cast<DevicePointer>(gpu) + begin, static_cast<const char*>(host) + begin, size);
+    copy(context, "copy to the GPU", [&] {
+        const int error = cuda().copy_in(reinterpret_cast<DevicePointer>(gpu), host, bytes);
+        // The driver may return while the last bytes are still in its own buffer; a kernel on another
+        // stream would not wait for them.
+        return error ? error : cuda().ctx_synchronize();
     });
-    // The driver may return while the last bytes are still in its own buffer; a kernel on another stream
-    // would not wait for them.
-    cuda_wait(context);
 }
 
 void cuda_copy_out(void* context, void* host, const void* gpu, std::size_t bytes) {
-    copy(context, bytes, "copy from the GPU", [&](std::size_t begin, std::size_t size) {
-        return cuda().copy_out(static_cast<char*>(host) + begin, reinterpret_cast<DevicePointer>(gpu) + begin, size);
-    });
+    copy(context, "copy from the GPU",
+         [&] { return cuda().copy_out(host, reinterpret_cast<DevicePointer>(gpu), bytes); });
 }
 
 }  // namespace batchlas::python

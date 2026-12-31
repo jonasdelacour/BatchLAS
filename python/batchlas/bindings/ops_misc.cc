@@ -20,7 +20,7 @@ DenseMatrix transpose_dense_like(const Matrix<T, MF>& input) {
 
 template <typename Real>
 DenseMatrix dense_lascl_impl(const DenseMatrix& matrix_wrapper, Real cfrom, Real cto) {
-    DenseMatrixT<Real> out = std::get<DenseMatrixT<Real>>(matrix_wrapper.storage).clone();
+    DenseMatrixT<Real> out = clone_matrix(std::get<DenseMatrixT<Real>>(matrix_wrapper.storage));
     Queue& queue = acquire_queue(std::nullopt, Backend::Auto);
     batchlas::lascl(queue, out.view(), cfrom, cto);
     queue.wait();
@@ -54,7 +54,7 @@ DenseMatrix ortho_impl(const DenseMatrix& a_wrapper,
                        const py::dict& options,
                        Backend backend,
                        const std::optional<std::string>& device_name) {
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     const Transpose trans_a =
         options.contains("trans_a") ? parse_transpose(py::cast<std::string>(options["trans_a"])) : Transpose::NoTrans;
     const OrthoAlgorithm algorithm =
@@ -82,7 +82,7 @@ DenseMatrix ortho_metric_impl(const DenseMatrix& a_wrapper,
                               Backend backend,
                               const std::optional<std::string>& device_name) {
     ensure_same_dtype(a_wrapper, m_wrapper, "matrix and metric dtypes must match");
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(a_wrapper.storage));
     const auto& metric = std::get<DenseMatrixT<Scalar>>(m_wrapper.storage);
     const Transpose trans_a =
         options.contains("trans_a") ? parse_transpose(py::cast<std::string>(options["trans_a"])) : Transpose::NoTrans;
@@ -133,7 +133,7 @@ DenseMatrix iluk_apply_impl(const ILUKHandle& handle_wrapper,
                             const std::optional<std::string>& device_name) {
     ensure_same_dtype(handle_wrapper, rhs_wrapper, "ILUK preconditioner and RHS dtypes must match");
     const auto& handle = std::get<ILUKPreconditioner<Scalar>>(handle_wrapper.storage);
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(rhs_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(rhs_wrapper.storage));
     Queue& queue = acquire_queue(device_name, backend);
     run_backend_with_workspace<Scalar>(
         queue,

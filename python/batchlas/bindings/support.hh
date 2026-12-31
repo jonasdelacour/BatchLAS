@@ -736,6 +736,13 @@ inline std::string device_cache_key(const std::optional<std::string>& device_nam
     return value.empty() ? "default" : value;
 }
 
+// The queue of this thread's last call. Arrays converted without naming a device are most likely for
+// it, or from it, and are copied there; a wrong guess only costs time.
+inline Queue*& last_queue() {
+    static thread_local Queue* queue = nullptr;
+    return queue;
+}
+
 // One Queue per (device, backend), created on first use and reused thereafter.
 //
 // This is a cache rather than a fresh Queue per call for three reasons:
@@ -780,6 +787,7 @@ inline Queue& acquire_queue(const std::optional<std::string>& device_name, Backe
         // backend='auto' with device='cpu' selected CUDA on a CUDA build.
         it = cache.emplace(key, std::make_unique<Queue>(device, backend)).first;
     }
+    last_queue() = it->second.get();
     return *it->second;
 }
 
@@ -815,17 +823,17 @@ HostSide<Byte> host_side(const View& matrix) {
 }
 
 // Below this size the host loops are faster than a driver call and a kernel.
-inline constexpr std::size_t kGpuCopyBytes = std::size_t{64} << 10;
+inline constexpr std::size_t kGpuCopyBytes = std::size_t{32} << 10;
 
-// The queue and context that copy `bytes` between NumPy and `queue`'s device, or no context when the
-// host does it. Without a queue it is the default device, which holds every Matrix.
+// The queue and context that copy `bytes` for `queue`'s device, or no context when the host does it.
 struct GpuCopy {
     Queue* queue = nullptr;
     void* context = nullptr;
 
     GpuCopy(Queue* on, std::size_t bytes) {
         if (bytes < kGpuCopyBytes) return;
-        queue = on ? on : &acquire_queue(std::nullopt, Backend::Auto);
+        queue = on ? on : last_queue();
+        if (!queue) queue = &acquire_queue(std::nullopt, Backend::Auto);
         context = cuda_context(*queue);
     }
 };
@@ -876,6 +884,19 @@ void copy_from_numpy(py::array array, const MatrixView<Scalar, MatrixFormat::Den
     const HostSide<const char> from = side();
     const py::gil_scoped_release unlocked;
     copy_on_host<Scalar>(from, host_side<Scalar, char>(out), out.batch_size(), out.rows(), out.cols());
+}
+
+// Matrix::clone() copies on the host, which would fetch the pages back from the GPU.
+template <typename Scalar>
+DenseMatrixT<Scalar> clone_matrix(const DenseMatrixT<Scalar>& matrix) {
+    const std::size_t count = static_cast<std::size_t>(matrix.rows()) * matrix.cols() * matrix.batch_size();
+    const GpuCopy gpu(nullptr, count * sizeof(Scalar));
+    if (!gpu.context || matrix.is_heterogeneous()) return matrix.clone();
+    DenseMatrixT<Scalar> out(matrix.rows(), matrix.cols(), matrix.batch_size());
+    const WaitOnUnwind guard(*gpu.queue);
+    (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(*gpu.queue, out.view(), matrix.view());
+    gpu.queue->wait();
+    return out;
 }
 
 template <typename Scalar>
