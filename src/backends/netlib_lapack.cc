@@ -22,6 +22,7 @@
 
 #include <batchlas/blas/functions/ormqr.hh>
 #include <batchlas/blas/functions/syev.hh>
+#include <batchlas/blas/functions/geev.hh>
 #include <batchlas/blas/functions/sytrf.hh>
 #include <batchlas/blas/functions/sygvd.hh>
 
@@ -782,6 +783,64 @@ Event sytrs_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
     BATCHLAS_INSTANTIATE_BACKEND_OP(B, fp, sytrs_vendor)
 BATCHLAS_FOR_EACH_SCALAR_TYPE_1(NETLIB_SYTRF_OPS, Backend::NETLIB)
 #undef NETLIB_SYTRF_OPS
+
+// LAPACKE ?geev without vectors, per item. LAPACK does not promise to stop on a NaN or an infinity, so
+// such an item is not passed on; as in the native kernel it reports n, and what is not found is NaN.
+template <Backend B, typename Scalar>
+Event geev_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                  Span<std::complex<typename base_type<Scalar>::type>> eigenvalues, Span<std::byte> /*workspace*/,
+                  Span<int32_t> info_out) {
+    using Real = typename base_type<Scalar>::type;
+    const std::uint8_t* const mask = ::batchlas::detail::mask_ptr(::batchlas::detail::call_mask("geev_vendor", A));
+    const auto A_view = A;
+    const auto info = info_out;
+    std::complex<Real>* const values = eigenvalues.data();
+    const bool want_info = info.size() >= static_cast<size_t>(A.batch_size());
+    return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.geev", [=] {
+        const int n = A_view.rows(), ld = A_view.ld();
+        std::vector<Real> re(static_cast<size_t>(n)), im(static_cast<size_t>(n));
+        for (int i = 0; i < A_view.batch_size(); ++i) {
+            if (mask != nullptr && mask[i] == 0) continue;
+            Scalar* const a = A_view[i].data_ptr();
+            std::complex<Real>* const w = values + static_cast<size_t>(i) * n;
+            bool finite = true;
+            for (int c = 0; c < n; ++c)
+                for (int r = 0; r < n; ++r) {
+                    const Scalar x = a[r + static_cast<size_t>(c) * ld];
+                    finite = finite && std::isfinite(std::real(x)) && std::isfinite(std::imag(x));
+                }
+            int st = n;
+            if (finite) {
+                if constexpr (std::is_same_v<Scalar, float>)
+                    st = LAPACKE_sgeev(LAPACK_COL_MAJOR, 'N', 'N', n, a, ld, re.data(), im.data(), nullptr, 1, nullptr, 1);
+                else if constexpr (std::is_same_v<Scalar, double>)
+                    st = LAPACKE_dgeev(LAPACK_COL_MAJOR, 'N', 'N', n, a, ld, re.data(), im.data(), nullptr, 1, nullptr, 1);
+                else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+                    st = LAPACKE_cgeev(LAPACK_COL_MAJOR, 'N', 'N', n, reinterpret_cast<lapack_complex_float*>(a), ld,
+                                       reinterpret_cast<lapack_complex_float*>(w), nullptr, 1, nullptr, 1);
+                else
+                    st = LAPACKE_zgeev(LAPACK_COL_MAJOR, 'N', 'N', n, reinterpret_cast<lapack_complex_double*>(a), ld,
+                                       reinterpret_cast<lapack_complex_double*>(w), nullptr, 1, nullptr, 1);
+                if constexpr (std::is_same_v<Scalar, Real>)
+                    for (int k = 0; k < n; ++k) w[k] = {re[static_cast<size_t>(k)], im[static_cast<size_t>(k)]};
+            }
+            if (st < 0) st = n;  // LAPACKE could not allocate its workspace
+            constexpr Real nan = std::numeric_limits<Real>::quiet_NaN();
+            for (int k = 0; k < st; ++k) w[k] = {nan, nan};
+            if (want_info) info[i] = static_cast<int32_t>(st);
+        }
+    });
+}
+
+template <Backend B, typename Scalar>
+size_t geev_vendor_buffer_size(Queue& /*ctx*/, const MatrixView<Scalar, MatrixFormat::Dense>& /*A*/) {
+    return 0;
+}
+
+#define NETLIB_GEEV_OPS(B, fp) \
+    BATCHLAS_INSTANTIATE_BACKEND_OP(B, fp, geev_vendor) BATCHLAS_INSTANTIATE_BACKEND_OP(B, fp, geev_vendor_buffer_size)
+BATCHLAS_FOR_EACH_SCALAR_TYPE_1(NETLIB_GEEV_OPS, Backend::NETLIB)
+#undef NETLIB_GEEV_OPS
 
 // LAPACKE ?sygst/?hegst and ?sygvd/?hegvd per item: sygst's and sygvd's vendor families on the host.
 // evidence: docs/perf/sygvd.md#sygvd-routes

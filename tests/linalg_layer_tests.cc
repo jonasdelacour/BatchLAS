@@ -1340,6 +1340,7 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
     check("cholesky", [&](auto f) { return linalg::cholesky(q, f(S)); },
           [&](Bytes& o, const auto& r) { matrix(o, r.factor); items(o, r.info); });
     check("eigvalsh", [&](auto f) { return linalg::eigvalsh(q, f(H)); }, values);
+    check("eigvals", [&](auto f) { return linalg::eigvals(q, f(G)); }, values);
     check("eigh", [&](auto f) { return linalg::eigh(q, f(H)); }, eig);
     check("eigh, generalized", [&](auto f) { return linalg::eigh(q, H, f(S)); }, eig);
     check("eigvalsh, generalized", [&](auto f) { return linalg::eigvalsh(q, f(H), S); }, values);

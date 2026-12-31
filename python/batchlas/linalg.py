@@ -81,6 +81,7 @@ __all__ = [
     "cond",
     "divide",
     "eigh",
+    "eigvals",
     "eigvalsh",
     "gram",
     "inv",
@@ -579,6 +580,15 @@ def eigvalsh(
         values, _, count, info = _subset_call(left, subset, False)
         return EigvalshSubsetResult(values, count, info)
     return left.out(_ext._linalg_eigvalsh(left.handle, _uplo(lower), *left.queue), 1)
+
+
+@_splits()
+def eigvals(a: Any, *, backend: str = "auto", device: str | None = None) -> np.ndarray:
+    """Eigenvalues of general square ``a``, as ``numpy.linalg.eigvals`` but always complex. Their order is
+    not specified. Values that were not found, and all of an item with a NaN or an infinity, are NaN.
+    For Hermitian ``a`` use ``eigvalsh``, which is faster and more accurate."""
+    left = _Batched(a, backend, device)
+    return left.out(_ext._linalg_eigvals(left.handle, *left.queue), 1)
 
 
 @_splits("b")

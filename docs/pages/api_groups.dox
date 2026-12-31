@@ -46,7 +46,7 @@ Lower-level functions (algorithm-specific variants, workspace queries, validatio
 
 Lower-level functions (algorithm-specific variants, workspace queries, validation and helpers): @ref api_qr_lowlevel.
 
-@defgroup api_eigen Symmetric and Hermitian eigensolvers
+@defgroup api_eigen Eigensolvers
 @brief syev and its tiers, selected-range syevx, and the iterative eigensolvers.
 
 Lower-level functions (algorithm-specific variants, workspace queries, validation and helpers): @ref api_eigen_lowlevel.

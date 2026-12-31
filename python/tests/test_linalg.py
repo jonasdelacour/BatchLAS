@@ -338,6 +338,40 @@ def test_eigh_and_eigvalsh_read_one_triangle(dtype, lower):
     _close(L.eigvalsh(stored, lower=lower), want, dtype, scale=10)
 
 
+def _by_nearest(got, want):
+    """``got`` reordered to pair each value of ``want`` with the nearest one left."""
+    out, left = [], list(got)
+    for w in want:
+        out.append(left.pop(int(np.argmin(np.abs(np.asarray(left) - w)))))
+    return np.array(out)
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("shape", [(BATCH, 5, 5), (2, 3, 1, 1), (2, 5, 33, 33), (40, 40)])
+def test_eigvals(dtype, shape):
+    a = _strided(_rand(np.random.default_rng(31), shape, dtype))
+    before = a.copy()
+    got = L.eigvals(a)
+    assert got.shape == shape[:-1] and got.dtype == np.result_type(dtype, np.complex64)
+    want = np.linalg.eigvals(a.astype(np.complex128))
+    n = shape[-1]
+    for g, w in zip(got.reshape(-1, n), want.reshape(-1, n)):
+        _close(_by_nearest(g, w), w, dtype, scale=200)
+    np.testing.assert_array_equal(a, before)
+
+
+@pytest.mark.parametrize("dtype", ALL)
+def test_eigvals_of_known_and_unusable_matrices(dtype):
+    rotation = np.array([[0, -2], [2, 0]], dtype)
+    a = np.stack([rotation, np.array([[1, 5], [0, 3]], dtype), np.full((2, 2), np.nan, dtype)])
+    got = L.eigvals(a)
+    _close(_by_nearest(got[0], [2j, -2j]), [2j, -2j], dtype)
+    _close(np.sort_complex(got[1]), [1, 3], dtype)
+    assert np.isnan(got[2].real).all() and np.isnan(got[2].imag).all()
+    with pytest.raises(ValueError):
+        L.eigvals(np.ones((2, 3, 4), dtype))
+
+
 @pytest.mark.parametrize("dtype", ALL)
 def test_eigh_subset_by_index(dtype):
     rng = np.random.default_rng(14)

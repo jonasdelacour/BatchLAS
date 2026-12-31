@@ -109,6 +109,7 @@ def test_functions(stand_in, dtype, batch):
         (L.eigvalsh, (spd,), {}), (L.eigvalsh, (spd, _spd(batch + (6, 6), dtype, 3)), {}),
         (L.solve, (general, rhs), {}), (L.solve, (general, rhs[..., 0]), {}), (L.solve_spd, (spd, rhs), {}),
         (L.solve_triangular, (spd, rhs), {}), (L.inv, (general,), {}), (L.lu, (general,), {}), (L.qr, (tall,), {}), (L.slogdet, (general,), {}),
+        (L.eigvals, (general,), {}),
         (L.svd, (tall,), {}), (L.svd, (tall,), {"full_matrices": False}), (L.svd, (tall,), {"compute_uv": False}),
         (L.svd, (spd,), {"compute_uv": False, "hermitian_uplo": "lower"}),
         (L.matvec, (tall, _rand(batch + (4,), dtype, 4)), {}),
@@ -243,6 +244,10 @@ def test_library(library, dtype):
     want = np.linalg.slogdet(general)
     np.testing.assert_allclose(get(sign), want.sign, rtol=0, atol=100 * tol)
     np.testing.assert_allclose(get(logabsdet), want.logabsdet, rtol=0, atol=100 * tol)
+    values = L.eigvals(put(general))
+    assert is_there(values) and values.shape == general.shape[:-1]
+    trace = np.trace(general, axis1=-2, axis2=-1)
+    np.testing.assert_allclose(get(values).sum(-1), trace, rtol=0, atol=100 * tol)
     single = L.norm(put(a[0, 0]))
     assert is_there(single) and single.shape == ()
     np.testing.assert_allclose(get(single), np.linalg.norm(a[0, 0]), rtol=tol)

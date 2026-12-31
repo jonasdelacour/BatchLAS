@@ -125,6 +125,7 @@ or `bl.linalg`). Unlike the top-level functions:
 | `qr(a)` | `QRResult(Q, R)`, reduced; `a` with at least as many rows as columns |
 | `eigh(a, lower=)` | `EighResult(eigenvalues, eigenvectors, info)` |
 | `eigvalsh(a, lower=)` | array |
+| `eigvals(a)` | complex array, in no particular order; any square `a` |
 | `eigh`/`eigvalsh` with `subset_by_index=(il, iu)` or `subset_by_value=(vl, vu)` | `EighSubsetResult(eigenvalues, eigenvectors, count, info)` / `EigvalshSubsetResult(eigenvalues, count, info)` |
 | `svd(a, full_matrices=, compute_uv=, hermitian_uplo=, jobu=, jobvh=)` | `SVDResult(U, S, Vh, info)` |
 | `triu(a, k)`, `tril(a, k)`, `transpose(a)` | array |
