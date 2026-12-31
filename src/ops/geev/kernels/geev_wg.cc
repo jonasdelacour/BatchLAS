@@ -38,9 +38,17 @@ std::size_t shared_extent(std::size_t need, std::size_t most) {
     return std::max(need, std::min((need + step - 1) / step * step, most));
 }
 
+// Lanes per matrix. Doubles stay narrow: where they are slow, wide groups cost up to 2.3 times, and
+// where they are not, narrow ones lose what float loses, 1.4 times. evidence: docs/algorithms/geev.md#geev-timing
+template <typename Scalar> constexpr int width_for(int n) {
+    if (sizeof(typename base_type<Scalar>::type) == 8) return n <= 128 ? 32 : 64;
+    return n <= 48 ? 32 : n < 96 ? 64 : 128;
+}
+
 template <typename Scalar, device::Mem Where>
 void launch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
-            Cx<typename base_type<Scalar>::type>* w, std::int32_t* info, const std::uint8_t* mask, int wg, std::size_t extent) {
+            Cx<typename base_type<Scalar>::type>* w, std::int32_t* info, const std::uint8_t* mask, int wg,
+            std::size_t extent) {
     using D = Dev<Scalar>;
     using R = typename base_type<Scalar>::type;
     constexpr bool local = Where == device::Mem::Local;
@@ -91,7 +99,7 @@ Event geev_wg_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>
     if (A.is_heterogeneous()) throw batchlas::invalid_argument("geev_wg: heterogeneous batch is not supported");
     const int max_wg = static_cast<int>(ctx.device().get_property(DeviceProperty::MAX_WORK_GROUP_SIZE));
     if (max_wg < kGeevWgMin) throw batchlas::unsupported("geev_wg: needs a work-group of 32");
-    const int wg = std::min(max_wg / 32 * 32, n <= 64 ? 32 : n <= 128 ? 64 : 128);
+    const int wg = std::min(max_wg / 32 * 32, width_for<Scalar>(n));
     auto* const w = reinterpret_cast<Cx<R>*>(eigenvalues.data());
     std::int32_t* const st = detail::info_ptr(info, A.batch_size());
     const std::uint8_t* const mask = detail::mask_ptr(detail::call_mask("geev_wg", A));

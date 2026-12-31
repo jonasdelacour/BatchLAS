@@ -1,6 +1,6 @@
 # geev: eigenvalues of batched general matrices {#algo_geev}
 
-> **Status:** current · TIMING_STATUS
+> **Status:** current · timed on an RTX 4090 2026-12-31 (`7efbd1c`), see @ref geev-timing.
 
 `geev` finds the \f$n\f$ eigenvalues of each square matrix of a batch, symmetric or not. It is LAPACK's
 `?geev` [1] without eigenvectors: balance, reduce to Hessenberg form \f$H = Q^H A Q\f$, then run the
@@ -49,7 +49,29 @@ loop is broadcast from one lane first.
 - **Eigenvectors** are not computed. Blocked reduction and aggressive early deflation, which pay for
   large matrices, are not implemented either.
 
-TIMING_SECTION
+## geev: timing {#geev-timing}
+
+RTX 4090, one batch, milliseconds, matrices already on the GPU. PyTorch 2.16 is `torch.linalg.eigvals`
+on the same GPU, which solves one matrix after the other.
+
+| n | batch | float | PyTorch float | complex float | PyTorch complex float | double | PyTorch double |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8 | 32768 | 0.58 | 8714 | 1.11 | 8740 | 14.3 | 11422 |
+| 16 | 16384 | 0.92 | 7573 | 1.88 | 7988 | 22.5 | 9991 |
+| 32 | 8192 | 1.86 | 7300 | 5.78 | 8539 | 37.6 | 10014 |
+| 64 | 2048 | 5.52 | 3965 | 21.8 | 5497 | 58.8 | 5592 |
+| 128 | 512 | 19.4 | 5212 | 75.5 | 6986 | 62.2 | 9513 |
+| 256 | 128 | 74.9 | 3314 | 161 | 5171 | 183 | 5036 |
+
+NumPy and PyTorch on that machine's CPU were timed too, but other jobs kept it busy, so those numbers are
+not a reference: the fastest of them took 0.2 to 9.7 s for each of these batches.
+
+- **Lanes per matrix.** Float: 32 to \f$n = 48\f$, 64 below 96, then 128. At \f$n = 128\f$, 32 lanes take 1.43
+  times as long as 128. Double, which this GPU runs at 1/64 of float's rate, is the other way round: 128
+  lanes take 1.96 times as long as 32 there (complex 2.31).
+- **Local memory** makes float 1.6 to 5 times faster than the same kernel in place, at every order that fits.
+  Double on this GPU is up to 2.3 times faster in place from \f$n = 64\f$ on (complex from 48). The kernel
+  does not follow that, because it says little about GPUs with full-rate double precision.
 
 ## geev: tests {#geev-tests}
 
