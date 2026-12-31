@@ -190,26 +190,32 @@ class _GpuLibrary:
             roots = (sys.modules.get(cls.__module__.partition(".")[0]) for cls in type(array).__mro__)
             self.from_dlpack = next(m.from_dlpack for m in roots if hasattr(m, "from_dlpack"))
 
-    def load(self, load: Any, array: Any, batch_shape: tuple[int, ...]) -> Any:
-        return load(array.__dlpack__(stream=1), self.device, batch_shape)  # 1: the default CUDA stream
+    def load(self, load: Any, array: Any, queue: tuple[str, str], batch_shape: tuple[int, ...]) -> Any:
+        return load(array.__dlpack__(stream=1), *queue, batch_shape)  # 1: the default CUDA stream
 
 
 class _Batched:
     """One operand flattened to the ``(batch, m, n)`` layout the extension takes.
 
-    A GPU array without batch axes is repeated over ``batch_shape``; _share() does that for NumPy.
+    It is loaded where the call runs: on ``queue``, the extension's ``(backend, device)``. A GPU array
+    without batch axes is repeated over ``batch_shape``; _share() does that for NumPy.
     """
 
-    def __init__(self, value: Any, dtype: np.dtype | None = None, name: str = "a", batch_shape: tuple[int, ...] = ()):
+    def __init__(self, value: Any, backend: str, device: str | None, dtype: np.dtype | None = None, name: str = "a",
+                 batch_shape: tuple[int, ...] = ()):
         array = _asarray(value)
         if array.ndim < 2:
             raise ValueError(f"{name} must have at least 2 dimensions, got shape {tuple(array.shape)}")
         self.gpu = _GpuLibrary(array) if _on_gpu(array) else None
+        if self.gpu and device is not None:
+            raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
+        self.device = self.gpu.device if self.gpu else _normalize_device(device)
+        self.queue = _normalize_backend(backend, device), self.device
         if self.gpu:
             self.batch_shape = tuple(array.shape[:-2]) or batch_shape
             if 0 in self.batch_shape:
                 raise ValueError(f"{name} has an empty batch")
-            self.handle = self.gpu.load(_ext._dense_from_dlpack, array, self.batch_shape)
+            self.handle = self.gpu.load(_ext._linalg_from_dlpack, array, self.queue, self.batch_shape)
             return
         array = array.astype(dtype if dtype is not None else _dtype(array), copy=False)
         self.batch_shape = array.shape[:-2]
@@ -217,7 +223,7 @@ class _Batched:
             array = array.reshape((-1,) + array.shape[-2:])
         if array.ndim == 3 and array.shape[0] == 0:
             raise ValueError(f"{name} has an empty batch")
-        self.handle = _ext._dense_from_numpy(array)
+        self.handle = _ext._linalg_from_numpy(array, *self.queue)
 
     def out(self, value: Any, core_ndim: int) -> Any:
         if value is None:
@@ -227,14 +233,6 @@ class _Batched:
         array = np.asarray(value)
         reshaped = array.reshape(self.batch_shape + array.shape[array.ndim - core_ndim:])
         return reshaped[()] if core_ndim == 0 else reshaped
-
-    def device_arg(self, device: str | None) -> str | None:
-        if self.gpu and device is not None:
-            raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
-        return self.gpu.device if self.gpu else _normalize_device(device)
-
-    def queue_args(self, backend: str, device: str | None) -> tuple[str, str | None]:
-        return _normalize_backend(backend, device), self.device_arg(device)
 
 
 def _share(a: np.ndarray, b: np.ndarray, b_core: int = 2) -> tuple[np.ndarray, np.ndarray]:
@@ -253,28 +251,29 @@ def _any_on_gpu(a: Any, b: Any) -> bool:
     return any(on_gpu)
 
 
-def _pair(a: Any, b: Any) -> tuple[_Batched, _Batched]:
+def _pair(a: Any, b: Any, backend: str, device: str | None) -> tuple[_Batched, _Batched]:
     if _any_on_gpu(a, b):
-        left = _Batched(a, None, "a", tuple(b.shape[:-2]))
-        right = _Batched(b, None, "b", left.batch_shape)
+        left = _Batched(a, backend, device, None, "a", tuple(b.shape[:-2]))
+        right = _Batched(b, backend, device, None, "b", left.batch_shape)
         if left.batch_shape != right.batch_shape:
             raise ValueError(f"batch shapes differ: a {left.batch_shape}, b {right.batch_shape}")
         return left, right
     a_array, b_array = _share(np.asarray(a), np.asarray(b))
     dtype = _dtype(a_array, b_array)
-    left, right = _Batched(a_array, dtype, "a"), _Batched(b_array, dtype, "b")
+    left = _Batched(a_array, backend, device, dtype, "a")
+    right = _Batched(b_array, backend, device, dtype, "b")
     if left.batch_shape != right.batch_shape:
         raise ValueError(f"batch shapes differ: a {left.batch_shape}, b {right.batch_shape}")
     return left, right
 
 
-def _rhs(a: Any, b: Any) -> tuple[_Batched, _Batched, bool]:
+def _rhs(a: Any, b: Any, backend: str, device: str | None) -> tuple[_Batched, _Batched, bool]:
     """``b`` as a matrix; a vector right-hand side (1-D, or ``b.ndim == a.ndim - 1``) becomes one column."""
     a_array, b_array = _asarray(a), _asarray(b)
     vector = b_array.ndim in (1, a_array.ndim - 1)
     if vector:
         b_array = b_array[..., None]
-    left, right = _pair(a_array, b_array)
+    left, right = _pair(a_array, b_array, backend, device)
     return left, right, vector
 
 
@@ -377,10 +376,10 @@ def matmul(
     device: str | None = None,
 ) -> np.ndarray:
     """``alpha * op(a) @ op(b)`` per item; ``trans_*`` is ``"n"``, ``"t"`` or ``"c"``."""
-    left, right = _pair(a, b)
+    left, right = _pair(a, b, backend, device)
     return left.out(
         _ext._linalg_matmul(left.handle, right.handle, alpha, trans_a, trans_b, compute_precision,
-                            *left.queue_args(backend, device)),
+                            *left.queue),
         2,
     )
 
@@ -389,29 +388,29 @@ def matmul(
 def matvec(a: Any, x: Any, *, trans: str = "n", backend: str = "auto", device: str | None = None) -> np.ndarray:
     """``op(a) @ x`` per item; ``x`` has the batch shape of ``a`` plus one axis, or either has none."""
     if _any_on_gpu(a, x):
-        left = _Batched(a, None, "a", tuple(x.shape[:-1]))
+        left = _Batched(a, backend, device, None, "a", tuple(x.shape[:-1]))
         if x.ndim > 1 and tuple(x.shape[:-1]) != left.batch_shape:
             raise ValueError(f"x has shape {tuple(x.shape)}; expected batch shape {left.batch_shape} plus one axis")
-        vector = left.gpu.load(_ext._vector_from_dlpack, x, left.batch_shape)
-        return left.out(_ext._linalg_matvec(left.handle, vector, trans, *left.queue_args(backend, device)), 1)
+        vector = left.gpu.load(_ext._linalg_vector_from_dlpack, x, left.queue, left.batch_shape)
+        return left.out(_ext._linalg_matvec(left.handle, vector, trans, *left.queue), 1)
     a_array, x_array = _share(np.asarray(a), np.asarray(x), b_core=1)
     dtype = _dtype(a_array, x_array)
-    left = _Batched(a_array, dtype)
+    left = _Batched(a_array, backend, device, dtype)
     if x_array.shape[:-1] != left.batch_shape:
         raise ValueError(f"x has shape {x_array.shape}; expected batch shape {left.batch_shape} plus one axis")
     x_flat = x_array.astype(dtype, copy=False)
     if x_flat.ndim > 2:
         x_flat = x_flat.reshape(-1, x_flat.shape[-1])
     vector = _ext._vector_from_numpy(x_flat)
-    return left.out(_ext._linalg_matvec(left.handle, vector, trans, *left.queue_args(backend, device)), 1)
+    return left.out(_ext._linalg_matvec(left.handle, vector, trans, *left.queue), 1)
 
 
 @_splits()
 def gram(a: Any, *, trans: str = "c", backend: str = "auto", device: str | None = None) -> np.ndarray:
     """Gram matrix with both triangles filled: ``a^H a`` (``trans="c"`` or ``"t"``, n x n) or
     ``a a^H`` (``trans="n"``, m x m). Complex input needs the vendor ``herk``."""
-    left = _Batched(a)
-    return left.out(_ext._linalg_gram(left.handle, trans, *left.queue_args(backend, device)), 2)
+    left = _Batched(a, backend, device)
+    return left.out(_ext._linalg_gram(left.handle, trans, *left.queue), 2)
 
 
 @_splits("b")
@@ -432,10 +431,10 @@ def solve_triangular(
     Only the ``lower`` triangle of ``a`` is read. ``trans`` is ``"n"``/``"t"``/``"c"`` or SciPy's
     0/1/2. No status: a zero diagonal gives infinities in that item. A vector ``b`` is a column.
     """
-    left, right, vector = _rhs(a, b)
+    left, right, vector = _rhs(a, b, backend, device)
     x = _ext._linalg_solve_triangular(
         left.handle, right.handle, alpha, side, _uplo(lower), _trans(trans),
-        "unit" if unit_diagonal else "non_unit", *left.queue_args(backend, device),
+        "unit" if unit_diagonal else "non_unit", *left.queue,
     )
     return _squeeze_column(right.out(x, 2), vector)
 
@@ -446,8 +445,8 @@ def cholesky(a: Any, *, lower: bool = True, backend: str = "auto", device: str |
 
     ``info[b] = i > 0``: the leading minor of order ``i`` is not positive definite.
     """
-    left = _Batched(a)
-    factor, info = _ext._linalg_cholesky(left.handle, _uplo(lower), *left.queue_args(backend, device))
+    left = _Batched(a, backend, device)
+    factor, info = _ext._linalg_cholesky(left.handle, _uplo(lower), *left.queue)
     return CholeskyResult(left.out(factor, 2), left.out(info, 0))
 
 
@@ -465,9 +464,8 @@ def _subset(subset_by_index: Any, subset_by_value: Any, lower: bool) -> dict[str
     return {"select": "value", "vl": float(vl), "vu": float(vu)}
 
 
-def _subset_call(left: _Batched, subset: dict[str, Any], vectors: bool, backend: str, device: str | None):
-    values, vecs, count, info = _ext._linalg_eigh_subset(left.handle, subset, vectors,
-                                                         *left.queue_args(backend, device))
+def _subset_call(left: _Batched, subset: dict[str, Any], vectors: bool):
+    values, vecs, count, info = _ext._linalg_eigh_subset(left.handle, subset, vectors, *left.queue)
     return left.out(values, 1), left.out(vecs, 2), left.out(count, 0), left.out(info, 0)
 
 
@@ -475,9 +473,8 @@ def _eigh_generalized(a: Any, b: Any, vectors: bool, lower: bool, subset: dict[s
                       backend: str, device: str | None):
     if subset is not None:
         raise ValueError("a subset is not available for the generalized problem; leave out b or the subset")
-    left, right = _pair(a, b)
-    values, vecs, info = _ext._linalg_eigh_generalized(left.handle, right.handle, vectors, _uplo(lower),
-                                                       *left.queue_args(backend, device))
+    left, right = _pair(a, b, backend, device)
+    values, vecs, info = _ext._linalg_eigh_generalized(left.handle, right.handle, vectors, _uplo(lower), *left.queue)
     return left.out(values, 1), left.out(vecs, 2), left.out(info, 0)
 
 
@@ -506,10 +503,10 @@ def eigh(
     subset = _subset(subset_by_index, subset_by_value, lower)
     if b is not None:
         return EighResult(*_eigh_generalized(a, b, True, lower, subset, backend, device))
-    left = _Batched(a)
+    left = _Batched(a, backend, device)
     if subset is not None:
-        return EighSubsetResult(*_subset_call(left, subset, True, backend, device))
-    values, vectors, info = _ext._linalg_eigh(left.handle, _uplo(lower), *left.queue_args(backend, device))
+        return EighSubsetResult(*_subset_call(left, subset, True))
+    values, vectors, info = _ext._linalg_eigh(left.handle, _uplo(lower), *left.queue)
     return EighResult(left.out(values, 1), left.out(vectors, 2), left.out(info, 0))
 
 
@@ -530,35 +527,35 @@ def eigvalsh(
     subset = _subset(subset_by_index, subset_by_value, lower)
     if b is not None:
         return _eigh_generalized(a, b, False, lower, subset, backend, device)[0]
-    left = _Batched(a)
+    left = _Batched(a, backend, device)
     if subset is not None:
-        values, _, count, info = _subset_call(left, subset, False, backend, device)
+        values, _, count, info = _subset_call(left, subset, False)
         return EigvalshSubsetResult(values, count, info)
-    return left.out(_ext._linalg_eigvalsh(left.handle, _uplo(lower), *left.queue_args(backend, device)), 1)
+    return left.out(_ext._linalg_eigvalsh(left.handle, _uplo(lower), *left.queue), 1)
 
 
 @_splits("b")
 def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> SolveResult:
     """``x`` with ``op(a) x = b`` by LU with partial pivoting. ``info[b] = i > 0``: ``U[i-1, i-1]``
     is exactly zero and that item's ``x`` is meaningless. A vector ``b`` is a column."""
-    left, right, vector = _rhs(a, b)
-    x, info = _ext._linalg_solve(left.handle, right.handle, _trans(trans), *left.queue_args(backend, device))
+    left, right, vector = _rhs(a, b, backend, device)
+    x, info = _ext._linalg_solve(left.handle, right.handle, _trans(trans), *left.queue)
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
 
 
 @_splits("b")
 def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", device: str | None = None) -> SolveResult:
     """``x`` with ``a x = b`` for Hermitian positive-definite ``a`` by Cholesky; ``info`` as cholesky()."""
-    left, right, vector = _rhs(a, b)
-    x, info = _ext._linalg_solve_spd(left.handle, right.handle, _uplo(lower), *left.queue_args(backend, device))
+    left, right, vector = _rhs(a, b, backend, device)
+    x, info = _ext._linalg_solve_spd(left.handle, right.handle, _uplo(lower), *left.queue)
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
 
 
 @_splits()
 def inv(a: Any, *, backend: str = "auto", device: str | None = None) -> InvResult:
     """Inverse by LU (getrf + getri); ``info`` as solve()."""
-    left = _Batched(a)
-    inverse, info = _ext._linalg_inv(left.handle, *left.queue_args(backend, device))
+    left = _Batched(a, backend, device)
+    inverse, info = _ext._linalg_inv(left.handle, *left.queue)
     return InvResult(left.out(inverse, 2), left.out(info, 0))
 
 
@@ -572,8 +569,8 @@ def matrix_function(a: Any, function: str, *, lower: bool = True, backend: str =
     for ``"sqrt"``, not positive for ``"inv_sqrt"``, zero for ``"inverse"``) and are left out of the
     result. ``i > n``: the eigensolver did not converge.
     """
-    left = _Batched(a)
-    value, info = _ext._linalg_matrix_function(left.handle, function, _uplo(lower), *left.queue_args(backend, device))
+    left = _Batched(a, backend, device)
+    value, info = _ext._linalg_matrix_function(left.handle, function, _uplo(lower), *left.queue)
     return MatrixFunctionResult(left.out(value, 2), left.out(info, 0))
 
 
@@ -597,9 +594,9 @@ def svd(
     ``hermitian_uplo="lower"``/``"upper"`` treats square ``a`` as Hermitian and reads that triangle.
     """
     default = ("all" if full_matrices else "thin") if compute_uv else "none"
-    left = _Batched(a)
+    left = _Batched(a, backend, device)
     u, s, vh, info = _ext._linalg_svd(left.handle, jobu or default, jobvh or default, hermitian_uplo,
-                                     *left.queue_args(backend, device))
+                                     *left.queue)
     return SVDResult(left.out(u, 2), left.out(s, 1), left.out(vh, 2), left.out(info, 0))
 
 
@@ -607,30 +604,30 @@ def svd(
 def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     """Packed LU factors (L's unit diagonal implicit) and 1-based LAPACK pivots (int64), the
     format ``batchlas.getrs``/``getri`` take. ``info[b] = i > 0``: ``U[i-1, i-1]`` is zero."""
-    left = _Batched(a)
-    factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue_args(backend, device))
+    left = _Batched(a, backend, device)
+    factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue)
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
 
 
 @_splits()
 def triu(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     """Copy of ``a`` with everything below diagonal ``k`` zeroed (``numpy.triu``)."""
-    left = _Batched(a)
-    return left.out(_ext._linalg_triu(left.handle, int(k), left.device_arg(device)), 2)
+    left = _Batched(a, "auto", device)
+    return left.out(_ext._linalg_triu(left.handle, int(k), left.device), 2)
 
 
 @_splits()
 def tril(a: Any, k: int = 0, *, device: str | None = None) -> np.ndarray:
     """Copy of ``a`` with everything above diagonal ``k`` zeroed (``numpy.tril``)."""
-    left = _Batched(a)
-    return left.out(_ext._linalg_tril(left.handle, int(k), left.device_arg(device)), 2)
+    left = _Batched(a, "auto", device)
+    return left.out(_ext._linalg_tril(left.handle, int(k), left.device), 2)
 
 
 @_splits()
 def transpose(a: Any, *, device: str | None = None) -> np.ndarray:
     """``a^T`` per item. Real dtypes only: nothing conjugates, so complex raises NotImplementedError."""
-    left = _Batched(a)
-    return left.out(_ext._linalg_transpose(left.handle, left.device_arg(device)), 2)
+    left = _Batched(a, "auto", device)
+    return left.out(_ext._linalg_transpose(left.handle, left.device), 2)
 
 
 def _norm_name(ord: Any) -> str:
@@ -650,8 +647,8 @@ def _norm_name(ord: Any) -> str:
 @_splits()
 def norm(a: Any, ord: Any = "fro", *, device: str | None = None) -> Any:
     """Per-item matrix norm: ``"fro"``, ``1`` (max column sum), ``inf`` (max row sum), ``2`` or ``"max"``."""
-    left = _Batched(a)
-    return left.out(_ext._linalg_norm(left.handle, _norm_name(ord), left.device_arg(device)), 0)
+    left = _Batched(a, "auto", device)
+    return left.out(_ext._linalg_norm(left.handle, _norm_name(ord), left.device), 0)
 
 
 @_splits()
@@ -659,5 +656,5 @@ def cond(a: Any, ord: Any = "fro", *, backend: str = "auto", device: str | None 
     """Per-item ``||a|| * ||a^-1||`` (real dtypes). ``ord=2`` is the largest/smallest eigenvalue
     magnitude ratio of a *symmetric* ``a`` (lower triangle read), not the general 2-norm
     condition number."""
-    left = _Batched(a)
-    return left.out(_ext._linalg_cond(left.handle, _norm_name(ord), *left.queue_args(backend, device)), 0)
+    left = _Batched(a, backend, device)
+    return left.out(_ext._linalg_cond(left.handle, _norm_name(ord), *left.queue), 0)

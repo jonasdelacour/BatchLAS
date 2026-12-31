@@ -18,16 +18,8 @@ namespace batchlas::python {
 namespace {
 
 template <typename Scalar>
-const DenseMatrixT<Scalar>& typed(const DenseMatrix& wrapper) {
-    return std::get<DenseMatrixT<Scalar>>(wrapper.storage);
-}
-
-// Runs `f`, which must not touch Python, without the GIL: calls from several threads then overlap,
-// each on its own thread's queue (acquire_queue).
-template <typename F>
-auto unlocked(F&& f) {
-    const py::gil_scoped_release release;
-    return f();
+MatrixView<Scalar, MatrixFormat::Dense> typed(const DenseMatrix& wrapper) {
+    return wrapper.view<Scalar>();
 }
 
 template <typename F>
@@ -46,11 +38,11 @@ template <typename Scalar, linalg::BinaryOp Op>
 DenseMatrix elementwise_impl(const DenseMatrix& a_wrapper,
                              const DenseMatrix& b_wrapper,
                              const std::optional<std::string>& device_name) {
-    const auto& a = typed<Scalar>(a_wrapper);
-    const auto& b = typed<Scalar>(b_wrapper);
+    const auto a = typed<Scalar>(a_wrapper);
+    const auto b = typed<Scalar>(b_wrapper);
     DenseMatrixT<Scalar> c(a.rows(), a.cols(), a.batch_size());
     Queue& queue = acquire_queue(device_name, Backend::Auto);
-    (void)linalg::elementwise_into<Scalar, Op>(queue, a.view(), b.view(), c.view());
+    (void)linalg::elementwise_into<Scalar, Op>(queue, a, b, c.view());
     queue.wait();
     return wrap_dense(std::move(c));
 }
@@ -72,12 +64,12 @@ DenseMatrix axpby_impl(const DenseMatrix& a_wrapper,
                        const py::object& alpha_object,
                        const py::object& beta_object,
                        const std::optional<std::string>& device_name) {
-    const auto& a = typed<Scalar>(a_wrapper);
-    const auto& b = typed<Scalar>(b_wrapper);
+    const auto a = typed<Scalar>(a_wrapper);
+    const auto b = typed<Scalar>(b_wrapper);
     DenseMatrixT<Scalar> c(a.rows(), a.cols(), a.batch_size());
     Queue& queue = acquire_queue(device_name, Backend::Auto);
-    (void)linalg::axpby_into<Scalar>(queue, scalar_from_object<Scalar>(alpha_object), a.view(),
-                          scalar_from_object<Scalar>(beta_object), b.view(), c.view());
+    (void)linalg::axpby_into<Scalar>(queue, scalar_from_object<Scalar>(alpha_object), a,
+                          scalar_from_object<Scalar>(beta_object), b, c.view());
     queue.wait();
     return wrap_dense(std::move(c));
 }
@@ -88,15 +80,15 @@ template <typename Scalar>
 DenseMatrix scale_impl(const DenseMatrix& a_wrapper,
                        const py::object& alpha_object,
                        const std::optional<std::string>& device_name) {
-    const auto& a = typed<Scalar>(a_wrapper);
+    const auto a = typed<Scalar>(a_wrapper);
     Queue& queue = acquire_queue(device_name, Backend::Auto);
-    auto c = linalg::scaled<Scalar>(queue, a.view(), scalar_from_object<Scalar>(alpha_object));
+    auto c = linalg::scaled<Scalar>(queue, a, scalar_from_object<Scalar>(alpha_object));
     queue.wait();
     return wrap_dense(std::move(c));
 }
 
 template <typename Scalar>
-py::object svd_impl(const DenseMatrixT<Scalar>& a,
+py::object svd_impl(const MatrixView<Scalar, MatrixFormat::Dense>& a,
                     SvdVectors jobu,
                     SvdVectors jobvh,
                     std::optional<Uplo> hermitian_uplo,
@@ -107,7 +99,7 @@ py::object svd_impl(const DenseMatrixT<Scalar>& a,
     const int k = std::min(a.rows(), a.cols());
     if (jobu != SvdVectors::None || jobvh != SvdVectors::None) {
         auto r = unlocked([&] {
-            auto r = linalg::svd(queue, a.view(),
+            auto r = linalg::svd(queue, a,
                                  GesvdOptions{.jobu = jobu, .jobvh = jobvh, .hermitian_uplo = hermitian_uplo});
             queue.wait();
             return r;
@@ -126,7 +118,7 @@ py::object svd_impl(const DenseMatrixT<Scalar>& a,
     const MatrixView<Scalar, MatrixFormat::Dense> none;
     unlocked([&] {
         const WaitOnUnwind guard(queue);
-        (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(queue, work.view(), a.view());
+        (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(queue, work.view(), a);
         if (hermitian_uplo) {
             (void)work.hermitize(queue, *hermitian_uplo);
             auto lease = queue.workspace(batchlas::gesvd_buffer_size(queue, work.view(), s.to_span(), none, none,
@@ -150,6 +142,7 @@ py::object with_queue(const DenseMatrix& a, const std::string& backend_name, con
                       F&& fn) {
     Queue& queue = acquire_queue(optional_string_from_obj(device_obj), parse_backend(backend_name));
     const Results out(queue, a);
+    const WaitOnUnwind guard(queue);  // the operands' memory is used again by the next call
     return visit_dense(a, [&](auto tag, const auto&) -> py::object { return fn(tag, queue, out); });
 }
 
@@ -207,7 +200,7 @@ void init_linalg_ops(py::module_& module) {
                                                    .transB = parse_transpose(trans_b),
                                                    .precision = parse_compute_precision(precision)};
             auto c = unlocked([&] {
-                auto c = linalg::matmul(queue, typed<T>(a).view(), typed<T>(b).view(), options);
+                auto c = linalg::matmul(queue, typed<T>(a), typed<T>(b), options);
                 queue.wait();
                 return c;
             });
@@ -226,7 +219,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto y = unlocked([&] {
-                auto y = linalg::matvec(queue, typed<T>(a).view(), std::get<Vector<T>>(x.storage), op);
+                auto y = linalg::matvec(queue, typed<T>(a), std::get<Vector<T>>(x.storage), op);
                 queue.wait();
                 return y;
             });
@@ -239,7 +232,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto c = unlocked([&] {
-                auto c = linalg::gram(queue, typed<T>(a).view(), parse_transpose(trans));
+                auto c = linalg::gram(queue, typed<T>(a), parse_transpose(trans));
                 queue.wait();
                 return c;
             });
@@ -261,7 +254,7 @@ void init_linalg_ops(py::module_& module) {
                                          .trans = parse_transpose(trans),
                                          .diag = parse_diag(diag)};
             auto x = unlocked([&] {
-                auto x = linalg::solve_triangular(queue, typed<T>(a).view(), typed<T>(b).view(), options);
+                auto x = linalg::solve_triangular(queue, typed<T>(a), typed<T>(b), options);
                 queue.wait();
                 return x;
             });
@@ -274,7 +267,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto r = unlocked([&] {
-                auto r = linalg::cholesky(queue, typed<T>(a).view(), parse_uplo(uplo));
+                auto r = linalg::cholesky(queue, typed<T>(a), parse_uplo(uplo));
                 queue.wait();
                 return r;
             });
@@ -286,7 +279,7 @@ void init_linalg_ops(py::module_& module) {
                                       const py::object& device) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
-            auto w = unlocked([&] { return linalg::eigvalsh(queue, typed<T>(a).view(), parse_uplo(uplo)); });
+            auto w = unlocked([&] { return linalg::eigvalsh(queue, typed<T>(a), parse_uplo(uplo)); });
             return out.vector(std::move(w), a.rows());
         });
     });
@@ -296,7 +289,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto r = unlocked([&] {
-                auto r = linalg::eigh(queue, typed<T>(a).view(), parse_uplo(uplo));
+                auto r = linalg::eigh(queue, typed<T>(a), parse_uplo(uplo));
                 queue.wait();
                 return r;
             });
@@ -312,8 +305,8 @@ void init_linalg_ops(py::module_& module) {
         ensure_same_dtype(a, b, "matrix dtypes must match");
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
-            const auto av = typed<T>(a).view();
-            const auto bv = typed<T>(b).view();
+            const auto av = typed<T>(a);
+            const auto bv = typed<T>(b);
             if (!vectors) {
                 auto w = unlocked([&] { return linalg::eigvalsh(queue, av, bv, parse_uplo(uplo)); });
                 return py::make_tuple(out.vector(std::move(w), a.rows()), py::none(), py::none());
@@ -332,8 +325,8 @@ void init_linalg_ops(py::module_& module) {
             using T = typename decltype(tag)::type;
             const auto params = parse_syevx_params<T>(subset);
             auto r = unlocked([&] {
-                auto r = vectors ? linalg::eigh(queue, typed<T>(a).view(), params)
-                                 : linalg::eigvalsh(queue, typed<T>(a).view(), params);
+                auto r = vectors ? linalg::eigh(queue, typed<T>(a), params)
+                                 : linalg::eigvalsh(queue, typed<T>(a), params);
                 queue.wait();
                 return r;
             });
@@ -356,7 +349,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto r = unlocked([&] {
-                return linalg::solve(queue, typed<T>(a).view(), typed<T>(b).view(), parse_transpose(trans));
+                return linalg::solve(queue, typed<T>(a), typed<T>(b), parse_transpose(trans));
             });
             return py::make_tuple(out.matrix(std::move(r.x)), out.scalars(std::move(r.info)));
         });
@@ -368,7 +361,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto r = unlocked([&] {
-                return linalg::solve_spd(queue, typed<T>(a).view(), typed<T>(b).view(), parse_uplo(uplo));
+                return linalg::solve_spd(queue, typed<T>(a), typed<T>(b), parse_uplo(uplo));
             });
             return py::make_tuple(out.matrix(std::move(r.x)), out.scalars(std::move(r.info)));
         });
@@ -377,7 +370,7 @@ void init_linalg_ops(py::module_& module) {
     module.def("_linalg_inv", [](const DenseMatrix& a, const std::string& backend, const py::object& device) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
-            auto r = unlocked([&] { return linalg::inv(queue, typed<T>(a).view()); });
+            auto r = unlocked([&] { return linalg::inv(queue, typed<T>(a)); });
             return py::make_tuple(out.matrix(std::move(r.inverse)), out.scalars(std::move(r.info)));
         });
     });
@@ -393,7 +386,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto r = unlocked([&] {
-                auto r = linalg::matrix_function(queue, typed<T>(a).view(), {.kind = kind}, parse_uplo(uplo));
+                auto r = linalg::matrix_function(queue, typed<T>(a), {.kind = kind}, parse_uplo(uplo));
                 queue.wait();
                 return r;
             });
@@ -416,7 +409,7 @@ void init_linalg_ops(py::module_& module) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             auto r = unlocked([&] {
-                auto r = linalg::lu(queue, typed<T>(a).view());
+                auto r = linalg::lu(queue, typed<T>(a));
                 queue.wait();
                 return r;
             });
@@ -432,8 +425,8 @@ void init_linalg_ops(py::module_& module) {
             return with_queue(a, "auto", device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
                 using T = typename decltype(tag)::type;
                 auto c = unlocked([&] {
-                    auto c = upper ? linalg::triu(queue, typed<T>(a).view(), k)
-                                   : linalg::tril(queue, typed<T>(a).view(), k);
+                    auto c = upper ? linalg::triu(queue, typed<T>(a), k)
+                                   : linalg::tril(queue, typed<T>(a), k);
                     queue.wait();
                     return c;
                 });
@@ -447,10 +440,11 @@ void init_linalg_ops(py::module_& module) {
     module.def("_linalg_transpose", [](const DenseMatrix& a, const py::object& device) {
         Queue& queue = acquire_queue(optional_string_from_obj(device), Backend::Auto);
         const Results out(queue, a);
+        const WaitOnUnwind guard(queue);
         return visit_real_only(a, "linalg.transpose is real-only (nothing conjugates)", [&](auto tag) -> py::object {
             using T = typename decltype(tag)::type;
             auto c = unlocked([&] {
-                auto c = linalg::transpose(queue, typed<T>(a).view());
+                auto c = linalg::transpose(queue, typed<T>(a));
                 queue.wait();
                 return c;
             });
@@ -461,7 +455,7 @@ void init_linalg_ops(py::module_& module) {
     module.def("_linalg_norm", [](const DenseMatrix& a, const std::string& norm_type, const py::object& device) {
         return with_queue(a, "auto", device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
-            auto v = unlocked([&] { return linalg::norm(queue, typed<T>(a).view(), parse_norm_type(norm_type)); });
+            auto v = unlocked([&] { return linalg::norm(queue, typed<T>(a), parse_norm_type(norm_type)); });
             return out.scalars(std::move(v));
         });
     });
@@ -470,9 +464,10 @@ void init_linalg_ops(py::module_& module) {
                                   const py::object& device) {
         Queue& queue = acquire_queue(optional_string_from_obj(device), parse_backend(backend));
         const Results out(queue, a);
+        const WaitOnUnwind guard(queue);
         return visit_real_only(a, "linalg.cond is real-only", [&](auto tag) -> py::object {
             using T = typename decltype(tag)::type;
-            auto v = unlocked([&] { return linalg::cond(queue, typed<T>(a).view(), parse_norm_type(norm_type)); });
+            auto v = unlocked([&] { return linalg::cond(queue, typed<T>(a), parse_norm_type(norm_type)); });
             return out.scalars(std::move(v));
         });
     });

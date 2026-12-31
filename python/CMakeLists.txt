@@ -29,6 +29,7 @@ set(BATCHLAS_PY_EXTENSION_SOURCES
     batchlas/bindings/ops_misc.cc
     batchlas/bindings/ops_linalg.cc
     batchlas/bindings/runtime.cc
+    batchlas/bindings/cuda.cc
     batchlas/bindings/gpu_arrays.cc
 )
 

@@ -86,7 +86,7 @@ DenseMatrixT<Scalar> resolve_accumulator(const py::object& c_object,
         typed->batch_size() != fallback.batch_size()) {
         throw py::value_error(std::string(where) + ": out has the wrong shape for this operation");
     }
-    return typed->clone();
+    return clone_matrix(*typed);
 }
 
 template <typename Scalar>
@@ -365,7 +365,7 @@ DenseMatrix dense_trsm_impl(const DenseMatrix& a_wrapper,
                             const std::optional<std::string>& device_name) {
     ensure_same_dtype(a_wrapper, b_wrapper, "matrix dtypes must match");
     const auto& a = std::get<DenseMatrixT<Scalar>>(a_wrapper.storage);
-    DenseMatrixT<Scalar> out = std::get<DenseMatrixT<Scalar>>(b_wrapper.storage).clone();
+    DenseMatrixT<Scalar> out = clone_matrix(std::get<DenseMatrixT<Scalar>>(b_wrapper.storage));
     const Scalar alpha = scalar_from_object<Scalar>(alpha_object);
     Queue& queue = acquire_queue(device_name, backend);
     visit_backend<Scalar>(queue, [&](auto backend_tag) {
