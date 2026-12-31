@@ -69,6 +69,7 @@ class _Stack:
         added = np.minimum(self.shape[0] - self.rows, self.shape[1] - self.cols)
         item, step = np.nonzero(np.arange(self.shape[1]) < added[:, None])
         rows, cols = (step, step) if self.lead else (self.rows[item] + step, self.cols[item] + step)
+        values = np.minimum(values, np.finfo(self.array.dtype).max)  # an infinity would mark the item as broken
         self.array[item, rows, cols] = np.broadcast_to(values, len(self.array))[item]
 
     def diagonal(self) -> np.ndarray:

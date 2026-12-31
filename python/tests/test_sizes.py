@@ -302,6 +302,33 @@ def test_shape_and_norm_functions(dtype):
     _close(L.cond(square), [np.linalg.cond(x, "fro") for x in square], dtype, 100)
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_a_broken_item_stays_alone(dtype, bad):
+    rng = np.random.default_rng(16)
+    a = [_positive(rng, n, dtype) for n in SIZES]
+    b = [_positive(rng, n, dtype) for n in SIZES]
+    a[2][2, 1] = bad
+    for name, call in {
+        "cholesky": L.cholesky, "lu": L.lu, "inv": L.inv, "svd": L.svd, "eigh": L.eigh,
+        "function": lambda x: L.matrix_function(x, "sqrt"), "solve": lambda x: L.solve(x, b),
+        "solve_spd": lambda x: L.solve_spd(x, b), "lstsq": lambda x: L.lstsq(x, b), "two": lambda x: L.eigh(x, b),
+        "values": lambda x: (L.eigvalsh(x), None),
+    }.items():
+        *results, info = call(a)
+        if info is not None:
+            assert info[2] == -1 and np.count_nonzero(info) == 1, name
+        if name != "lstsq":
+            assert np.isnan(results[0][2]).all(), name
+        assert all(np.isfinite(x).all() for i, x in enumerate(results[0]) if i != 2), name
+
+
+def test_eigh_when_the_bound_overflows():
+    h = np.array([[1, 1], [1, -1]])
+    a = np.kron(h, h).astype(np.float32) * 1.2e38  # rows add up to more than float32 holds, eigenvalues +-2.4e38
+    assert not L.eigh([a, np.eye(5, dtype=np.float32)]).info.any()
+
+
 def test_dtypes_lists_and_equal_sizes():
     r = L.solve([[[2, 0], [0, 4]], np.eye(3, dtype=np.float32)], [[2, 4], np.ones(3, np.float32)])
     assert [x.dtype for x in r.x] == [np.float64] * 2
