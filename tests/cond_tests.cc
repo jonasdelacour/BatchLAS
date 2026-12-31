@@ -239,20 +239,23 @@ TYPED_TEST(CondTest, SpectralOfAnUnsymmetricMatrix) {
     }
 }
 
-TYPED_TEST(CondTest, SpectralOfNanIsNanForThatItemOnly) {
+TYPED_TEST(CondTest, SpectralOfNanOrInfinityIsNanForThatItemOnly) {
     using T = typename TestFixture::ScalarType;
     constexpr Backend B = TestFixture::BackendType;
     for (int n : {5, 40}) {
-        auto mat = Matrix<T, MatrixFormat::Dense>::Identity(n, 3);
+        auto mat = Matrix<T, MatrixFormat::Dense>::Identity(n, 4);
         mat.view()(0, 0, 1) = std::numeric_limits<T>::quiet_NaN();
+        mat.view()(1, 1, 3) = std::numeric_limits<T>::infinity();
         const auto conds = cond<B>(*this->ctx, mat, NormType::Spectral);
         const auto norms = norm(*this->ctx, mat, NormType::Spectral);
         for (int b : {0, 2}) {
             EXPECT_VERIFY(T, verify::Check::values, n, this->cond_error(conds[b], T(1))) << "n " << n << " item " << b;
             EXPECT_VERIFY(T, verify::Check::values, n, this->cond_error(norms[b], T(1))) << "n " << n << " item " << b;
         }
-        EXPECT_TRUE(std::isnan(conds[1])) << "n " << n;
-        EXPECT_TRUE(std::isnan(norms[1])) << "n " << n;
+        for (int b : {1, 3}) {
+            EXPECT_TRUE(std::isnan(conds[b])) << "n " << n << " item " << b;
+            EXPECT_TRUE(std::isnan(norms[b])) << "n " << n << " item " << b;
+        }
     }
 }
 

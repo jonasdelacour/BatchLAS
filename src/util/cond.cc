@@ -42,7 +42,8 @@ Event cond_spectral_impl(Queue& ctx,
                     Event copy_e = MatrixView<Scalar, MatrixFormat::Dense>::copy(ctx, A_copy, A);
                     ctx.enqueue(copy_e);
 
-                    const bool hermitian = detail::is_hermitian(ctx, A_copy);
+                    auto broken = pool.allocate<std::int32_t>(ctx, batch_size);
+                    const bool hermitian = detail::is_hermitian(ctx, A_copy, broken);
                     auto eig = pool.allocate<Real>(ctx, static_cast<size_t>(batch_size) * n);
                     auto eig_span = Span<Real>(eig.data(), eig.size());
 
@@ -60,7 +61,7 @@ Event cond_spectral_impl(Queue& ctx,
                             return;
                         }
                         const Real* ev = eig_span.data() + b * n;
-                        if (info[b] != 0 || sycl::isnan(ev[0])) {
+                        if (broken[b] != 0 || info[b] != 0) {
                             conds[b] = std::numeric_limits<Scalar>::quiet_NaN();
                             return;
                         }
@@ -145,7 +146,7 @@ size_t cond_buffer_size(Queue& ctx,
             return  BumpAllocator::allocation_size<T>(ctx, A.data().size()) +
                     BumpAllocator::allocation_size<T*>(ctx, A.batch_size()) +
                     BumpAllocator::allocation_size<Real>(ctx, eig_size) +
-                    BumpAllocator::allocation_size<std::int32_t>(ctx, A.batch_size()) +
+                    2 * BumpAllocator::allocation_size<std::int32_t>(ctx, A.batch_size()) +
                     BumpAllocator::allocation_size<std::byte>(ctx, values_ws) +
                     BumpAllocator::allocation_size<T>(ctx, A.batch_size());
         }

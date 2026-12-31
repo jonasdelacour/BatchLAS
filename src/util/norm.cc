@@ -35,7 +35,9 @@ Event norm_spectral_vendor_impl(Queue& ctx,
     const auto A_copy = A_copy_store.view().with_batch_mask(mask);
     Event copy_e = MatrixView<Scalar, MatrixFormat::Dense>::copy(ctx, A_copy, A);
     ctx.enqueue(copy_e);
-    const bool hermitian = detail::is_hermitian(ctx, A_copy);
+    UnifiedVector<std::int32_t> broken_items(static_cast<size_t>(batch_size));
+    const auto broken = broken_items.to_span();
+    const bool hermitian = detail::is_hermitian(ctx, A_copy, broken);
 
     UnifiedVector<Real> eigenvalues(static_cast<size_t>(batch_size) * n);
     auto eigen_span = eigenvalues.to_span();
@@ -59,11 +61,11 @@ Event norm_spectral_vendor_impl(Queue& ctx,
         for (int i = 0; i < n; ++i) {
             max_val = sycl::fmax(max_val, sycl::fabs(eig[i]));
         }
-        const bool failed = n > 0 && (info[b] != 0 || sycl::isnan(eig[0]));
+        const bool failed = n > 0 && (broken[b] != 0 || info[b] != 0);
         norms[b] = failed ? std::numeric_limits<Real>::quiet_NaN() : max_val;
     });
 
-    // A_copy, eigenvalues, statuses and the workspace lease die with this frame: finish before they do.
+    // A_copy, eigenvalues, both status arrays and the workspace lease die with this frame: finish before they do.
     ctx.wait();
     return ctx.get_event();
 }
