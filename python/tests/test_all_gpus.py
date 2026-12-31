@@ -55,6 +55,8 @@ CALLS = {
     "eigvalsh, subset": lambda d: la.eigvalsh(spd((7,)), subset_by_index=(1, 2), device=d),
     "inv": lambda d: la.inv(spd((2, 2, 2)), device=d),
     "singular values": lambda d: la.svd(matrices((7,)), compute_uv=False, device=d),
+    "lstsq": lambda d: la.lstsq(matrices((7,), 3), matrices((7,), 2, 1), device=d),
+    "lstsq, vectors": lambda d: la.lstsq(matrices((2, 4), 3), matrices((2, 4), 1, 1)[..., 0], device=d),
     "lu": lambda d: la.lu(matrices((7,)), device=d),
     "qr": lambda d: la.qr(matrices((7,), 3), device=d),
     "eigvals": lambda d: la.eigvals(matrices((7,)), device=d),

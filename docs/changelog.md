@@ -49,6 +49,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   when `acpp` has its CUDA runtime backend. It was a configure error.
 - `geev`, `linalg::eigvals` and Python's `linalg.eigvals(a)` find the eigenvalues of general, not only
   symmetric, square matrices in a batch, as in NumPy but without eigenvectors (@ref algo_geev, #329).
+- `linalg::lstsq` and Python's `linalg.lstsq(a, b)` solve a batch of least squares problems, such as many
+  small fits, for matrices of full rank.
 - `linalg::slogdet` and Python's `linalg.slogdet(a)` return the sign and the logarithm of every determinant in
   a batch, as in NumPy.
 - Python: `linalg.qr(a)` returns `Q` and `R` of every matrix in a batch, for NumPy and for GPU arrays.

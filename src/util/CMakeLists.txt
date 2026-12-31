@@ -19,6 +19,7 @@ set(EXTRA_SOURCES
     transpose.cc
     elementwise.cc
     slogdet.cc
+    lstsq.cc
     matrix_checks.cc
 )
 
