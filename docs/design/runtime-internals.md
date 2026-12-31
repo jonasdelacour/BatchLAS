@@ -195,7 +195,7 @@ small for them. Each thread now takes whole matrices with one BLAS thread each. 
   time through the library that holds `cblas_sgemm`, because Python loads it outside the global scope.
 - **Long items** (over \f$3 \cdot 10^6\f$ multiplications) are shared at once. Products need four rounds
   of matrices for that, because a BLAS runs one large product on all cores about as well; factorizations
-  need more than half as many matrices as threads.
+  need four, or more than half as many matrices as threads over \f$2 \cdot 10^8\f$ multiplications.
 - **Short items** start in a plain loop for 30 us, which shows what the rest will take. Under 300 us no
   thread is started, and \f$k\f$ threads are chosen to keep \f$k\f$ starts plus \f$1/k\f$ of the work shortest.
 - **When sharing loses**: OpenBLAS takes one lock of the whole process in every `potrf` and `getrf`, so tiny ones can be

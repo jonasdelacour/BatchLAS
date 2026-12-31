@@ -111,6 +111,7 @@ private:
 constexpr double kStartUs = 30.0;  // what each started thread costs the caller
 constexpr double kJoinUs = 60.0;   // what waiting for them to end costs
 constexpr double kLongWork = 3e6;  // more work than one core does in 50 us
+constexpr double kVeryLongWork = 2e8;  // from here a BLAS gets much out of many threads
 constexpr double kNever = 1e30;
 constexpr double kWorthUs = 300.0; // less work than this ends sooner without them
 
@@ -203,11 +204,14 @@ void host_batch(int batch, HostWork work, HostItem run, void* context, HostBatch
     };
 
     if (work_is_long) {
-        // Known to be worth it without timing. Whole matrices can leave threads idle in the last round, so
-        // products need enough rounds; a factorization gains little from threads of its own.
+        // Worth it without timing. Whole matrices can leave threads idle in the last round, so products need
+        // enough rounds; a factorization gains little from threads of its own unless it is very large.
         const int threads = BlasThreads::get().count();
         const std::unique_lock hold(busy, std::try_to_lock);
-        if (threads < 2 || !hold || (work.product ? batch < 4 * threads : 2 * batch <= threads)) return alone(batch);
+        const int least = work.product                             ? 4 * threads
+                          : work.multiplications > kVeryLongWork ? threads / 2 + 1
+                                                                 : std::min(4, threads / 2 + 1);
+        if (threads < 2 || !hold || batch < least) return alone(batch);
         spread_rest(threads, kNever);
         return;
     }
