@@ -481,7 +481,7 @@ TYPED_TEST(SygvdTest, BatchPastTheGridLimitIsBitIdentical) {
     UnifiedVector<int32_t> fail(batch, 0);
     fail[1] = fail[batch / 2] = fail[batch - 1] = 3;
     (void)ops::sygvd::sygvd_identity_failed<T>(this->q(), MatrixView<T, MatrixFormat::Dense>(b.data(), n, n, n, n * n, batch),
-                                               Uplo::Lower, fail.to_span(), nullptr);
+                                               Uplo::Lower, Span<const int32_t>(fail.data(), fail.size()), nullptr);
     this->q().wait();
     std::size_t wrong = 0;
     for (std::size_t e = 0; e < b.size(); ++e) {
