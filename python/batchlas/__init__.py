@@ -3,7 +3,10 @@
 # files share names: the system's libblas.so.3 on top of conda's libopenblas.so.0 crashes in either's calls.
 import numpy.linalg as _numpy_linalg
 
-from ._batchlas import __version__  # BATCHLAS_VERSION_STRING of the library it was built with
+from ._quiet import quiet_without_nvidia
+
+with quiet_without_nvidia():
+    from ._batchlas import __version__  # BATCHLAS_VERSION_STRING of the library it was built with
 from ._api import (
     ApiMisuseError,
     BatchLASError,
