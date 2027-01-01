@@ -125,6 +125,7 @@ if [ -n "$late" ]; then
     python3 "$fix" mtimes "$old_src" "$dst_src" "$work/late" /dev/null
 fi
 
+python3 "$here/build_trees.py" add "$dst_build" || true
 nchanged=$(grep -c . "$work/changed" || true)
 seed_cuda=$(cache_get "$src_build" CUDAToolkit_BIN_DIR)
 dst_cuda=$(cache_get "$dst_build" CUDAToolkit_BIN_DIR)

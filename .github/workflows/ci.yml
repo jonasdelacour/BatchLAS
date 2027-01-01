@@ -163,6 +163,8 @@ jobs:
       - name: The test selection still finds every kind of dependency
         # docs/ci.md#which-tests-run, on a small project it generates, builds and changes.
         run: python3 scripts/reachable_tests.py --self-test
+      - name: Emptying unused build trees spares everything else
+        run: python3 scripts/tests/test_build_trees.py
       - name: The release-notes extractor still reads the changelog
         # release.yml runs it only on a tag push, so a regression would surface
         # at the moment of release. The fixture pins Keep a Changelog headings,
@@ -646,6 +648,10 @@ jobs:
           sycl-ls
           scripts/agent/gpu_health.sh
 
+      - name: Empty the build trees nobody uses any more
+        # Only trees that scripts/build_trees.py listed when they were made (docs/ci.md#disk-space).
+        run: python3 scripts/build_trees.py sweep
+
       - name: Wait until nobody uses the machine (nightly)
         id: quiet
         if: github.event_name == 'schedule'
@@ -686,7 +692,7 @@ jobs:
             echo "BATCHLAS_GATE_VF_DIR=$trees/build-gate-vf"
           } >> "$GITHUB_ENV"
           export BATCHLAS_GATE_DIR="$trees/build-gate" BATCHLAS_GATE_VF_DIR="$trees/build-gate-vf"
-          export BATCHLAS_GATE_PYTHON="$trees/python/bin/python"
+          export BATCHLAS_GATE_PYTHON="$trees/python/bin/python" BATCHLAS_KEEP_TREE=1
           args=()
           [ "$BOTH_TREES" = true ] || args+=(--only full)
           [ "$(.github/ci/full_run.sh)" = all ] || args+=(--reachable)

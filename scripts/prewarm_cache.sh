@@ -75,7 +75,7 @@ if ! flock -n 7; then
     exit 0
 fi
 { printf 'pid %s user %s since %s running scripts/prewarm_cache.sh\n' "$$" "$(id -un)" "$(date '+%F %T')" > "$lock.info"; } 2>/dev/null || true
-export BATCHLAS_BUILD_LOCK_HELD=1
+export BATCHLAS_BUILD_LOCK_HELD=1 BATCHLAS_KEEP_TREE=1
 
 busy=$(pgrep -l '^(make|gmake|ninja|clang\+\+|clang-[0-9]+|icpx|acpp|ptxas|sycl-post-link|llvm-link|clang-offload-b|clang-linker-wr)$' || true)
 if [ -n "$busy" ]; then

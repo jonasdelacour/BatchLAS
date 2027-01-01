@@ -30,7 +30,7 @@ echo "perf: waiting for $lock"
 if command -v flock > /dev/null; then flock 9
 else perl -MFcntl=:flock -e 'open(my $f, "<&=", 9) or exit 2; exit(flock($f, LOCK_EX) ? 0 : 1)'; fi  # macOS, as in scripts/b
 { printf 'pid %s user %s since %s running perf_check.sh\n' "$$" "$(id -un)" "$(date '+%F %T')" > "$lock.info"; } 2>/dev/null || true
-export BATCHLAS_BUILD_LOCK_HELD=1
+export BATCHLAS_BUILD_LOCK_HELD=1 BATCHLAS_KEEP_TREE=1
 
 if [ "$os" = Darwin ]; then
     configure=(--preset acpp-metal -DCMAKE_BUILD_TYPE=Release -DBATCHLAS_BUILD_BENCHMARKS=ON)

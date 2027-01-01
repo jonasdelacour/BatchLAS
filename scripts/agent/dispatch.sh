@@ -8,7 +8,7 @@
 #   scripts/agent/dispatch.sh logs HOST NAME [N]             last N assistant messages (default 8)
 #   scripts/agent/dispatch.sh report HOST NAME               the session's .dispatch/report.md
 #   scripts/agent/dispatch.sh attach HOST NAME               the session's terminal (screen; detach C-a d)
-#   scripts/agent/dispatch.sh stop HOST NAME
+#   scripts/agent/dispatch.sh stop HOST NAME                 end the session and empty its build trees
 #   scripts/agent/dispatch.sh rm HOST NAME                   remove the worktree and local branch
 #
 # HOST: jrhnbr (2x RTX 4090, shared), tr02 (threadripper02: CPU and build work only, its GPUs
@@ -138,6 +138,7 @@ claude=\$(command -v claude || echo \$HOME/.local/bin/claude)
 \"\$claude\" --remote-control dispatch-$name -n dispatch-$name --permission-mode auto \\
     \"\$(cat .dispatch/brief.md)\" 2> .dispatch/stderr.log
 echo \$? > .dispatch/exit
+python3 scripts/build_trees.py empty . 2>> .dispatch/stderr.log
 EOF
         command -v screen >/dev/null || { echo 'no screen on this host'; exit 1; }
         screen -dmS dispatch-$name bash -i $wt/.dispatch/run.sh" ||
@@ -215,7 +216,8 @@ case "$sub" in
         else exec ssh -t "$(ssh_of "$1")" "screen -r dispatch-$2"; fi ;;
     stop) [ "$#" -ge 2 ] || die "stop HOST NAME"
         on "$1" "screen -S dispatch-$2 -X quit 2>/dev/null ||
-            pkill -P \$(cat $(repo_of "$1")/.claude/worktrees/dispatch-$2/.dispatch/pid)" ;;
+            pkill -P \$(cat $(repo_of "$1")/.claude/worktrees/dispatch-$2/.dispatch/pid)
+            sleep 2; cd $(repo_of "$1")/.claude/worktrees/dispatch-$2 && python3 scripts/build_trees.py empty ." ;;
     rm) [ "$#" -ge 2 ] || die "rm HOST NAME"
         d="$(repo_of "$1")/.claude/worktrees/dispatch-$2"
         on "$1" "[ -f $d/.dispatch/pid ] && kill -0 \$(cat $d/.dispatch/pid) 2>/dev/null && { echo 'still running; stop it first'; exit 1; }

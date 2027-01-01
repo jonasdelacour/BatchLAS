@@ -97,6 +97,9 @@ playground, scripts, cmake, CMakeLists.txt, CMakePresets.json, .github, docs), n
   that the deletions caused by restoring the item.
 - Nothing safe to remove? Open no PR; report "no dead code found" with the candidates kept.
 
-## 5. Report
+## 5. Clean up and report
+
+Also when the run stops early: `scripts/build_trees.py empty .`, and remove the worktree once the PR is
+open or there is none (commits pushed, nothing uncommitted).
 
 Finish with the PR URL (or "no PR" and why), counts removed/kept per category, and the log path.

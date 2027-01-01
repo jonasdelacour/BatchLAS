@@ -173,6 +173,23 @@ lock a campaign can share the box with a CI gate: the gate avoids busy GPUs, not
 `scripts/gate.sh` does, so never run it inside. `cat /tmp/batchlas-build.lock.info` names the last
 holder that recorded itself.
 
+### Disk space {#disk-space}
+
+What CI keeps on the workstation, in `~/.cache/batchlas-ci`, is a fixed set that is overwritten in place:
+the trees `build-gate`, `build-gate-vf` and `build-perf`, and the Python environment. Every other build tree
+is temporary. `scripts/build_trees.py` empties it: object files, libraries, programs and compiler
+temporaries go; logs, results and the configuration stay, and `scripts/b` builds it again.
+
+| | |
+| --- | --- |
+| Which trees | Those listed in `~/.cache/batchlas-trees`: `scripts/b` lists a tree that holds no object file yet, `seed_build_tree.sh` the one it makes, and `build_trees.py add TREE` any other |
+| Never | Trees built before this existed or without `scripts/b`; those of the main checkout (`~/BatchLAS`, `~/Projects/BatchLAS`) itself, which seed the others; `BATCHLAS_KEEP_TREE=1` (the CI trees); `build_trees.py keep TREE`; a tree that a process runs in or from |
+| When | Its `build_trees.py run` job ended, failed, was stopped or has vanished; 3 days without use (`BATCHLAS_TREES_DAYS`); 6 hours without use, longest unused first, while all listed trees exceed 40 GB (`BATCHLAS_TREES_MAX_GB`) |
+| Who does it | Every `scripts/b`, and every `gpu-gate` job, so at least once a day on the workstation |
+
+`scripts/b` compresses build logs older than a day. The compiler cache has its own limit, 20 GB
+(`BATCHLAS_CCACHE_MAXSIZE`).
+
 ## The performance check {#the-performance-check}
 
 `.github/workflows/perf.yml` runs `.github/ci/perf_check.sh` on the workstation every Saturday (06:43

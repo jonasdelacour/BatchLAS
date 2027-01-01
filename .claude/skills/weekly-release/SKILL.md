@@ -115,7 +115,8 @@ line. Lesser findings do not block; list them in the PR body under "Cleanliness 
 
 ## 5. Clean up and report
 
-- `dispatch.sh stop jrhnbr release-gate-<date>` and `dispatch.sh rm`; delete build trees you made.
+- `dispatch.sh stop jrhnbr release-gate-<date>` and `dispatch.sh rm`; here
+  `scripts/build_trees.py empty .`, then remove the worktree. Do it also when there is no release.
 - Report: released version and PR URL, or "no release" with the reason (no changes, nothing
   user-visible, breaking, a test failure, a review finding); the PRs in the range and how each was
   classified; test verdicts per box.

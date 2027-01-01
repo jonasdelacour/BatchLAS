@@ -158,6 +158,13 @@ Findings and before/after tables: @ref design_build_performance.
 - **New trees**: `scripts/seed_build_tree.sh SRC DST` (9 s) before editing, from a tree with the
   same preset (`--allow-dirty` for a dirty seed). `scripts/prewarm_cache.sh --print-cron` keeps
   ccache warm for origin/main. Reconfigure an existing tree rather than configuring a fresh one.
+- **Disk**: a tree is 1-3 GB and 50 forgotten ones filled the 4090 box. `scripts/b` lists every tree it
+  builds from nothing, `seed_build_tree.sh` every tree it makes, and `scripts/build_trees.py` empties a
+  listed tree (objects, libraries, programs, `.tmp`; logs and results stay) when its job ends, after 3
+  days without use, or after 6 hours once all exceed 40 GB. Start an unattended job with
+  `scripts/build_trees.py run -- CMD`: its trees go when it ends, fails or is stopped. End a task with
+  `scripts/build_trees.py empty <worktree>`. For a tree needed longer: `keep TREE`. A tree that plain
+  `cmake --build` or `ninja` fills is not listed: use `scripts/b`, or `build_trees.py add TREE`. Rules: @ref dev_ci, "Disk space".
 - **Cap at `-j8`**: heavy SYCL TUs exceed 14 GB. RAM is the only limit on concurrent builds:
   `scripts/b` admits a build while `MemAvailable` >= `BATCHLAS_ADMIT_MEM_GB` (36), staggers starts
   by `BATCHLAS_ADMIT_RAMP_S` (120 s), and below `BATCHLAS_PAUSE_MEM_GB` (10) SIGSTOPs all but the

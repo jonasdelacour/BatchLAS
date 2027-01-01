@@ -24,6 +24,8 @@ ruled-out idea; §12 conventions; §13 machines (`scripts/agent/dispatch.sh host
   is missing); read the tail of its log in `build/logs/`. A plain `cmake --build --target A B C`
   can exit 0 and skip links (§7).
 - The `.so` is the device-link unit; time a rebuild by appending a line, not `touch` (§7).
+- Disk: builds you make are temporary. Run an unattended job as `scripts/build_trees.py run -- CMD`;
+  end a task with `scripts/build_trees.py empty <worktree>`. Never `rm` a tree you did not make (§7).
 - A/B tuning constants with `BATCHLAS_TUNE_*`; edit `tuning_params.hh` once, for the winner (§10).
 - A GPU-only tree (`-DBATCHLAS_CPU_TARGET=none`) is never the gate (§7).
 
