@@ -71,6 +71,7 @@ set(BENCHMARK_TARGETS
     band_benchmark
     select_pilot_benchmark
     gtsv_benchmark
+    syev_refine_trial
 )
 
 # Benchmarks ARE part of the default ALL target. BATCHLAS_BUILD_BENCHMARKS
