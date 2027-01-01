@@ -143,6 +143,8 @@ set(EXTENSIONS_FACTORIZATION_SOURCES
     # gtsv, pttrf, pttrs: one kernel each, self-contained.
     gtsv/gtsv.cc
     pttrf/pttrf.cc
+    # geev: one kernel, self-contained; it needs no sub-group size, so a CPU queue can run it too.
+    geev/kernels/geev_wg.cc
     # gbtrf, gbtrs, pbtrf, pbtrs: self-contained, on kernels/common/band_window.hh.
     gbtrf/gbtrf.cc
     pbtrf/pbtrf.cc

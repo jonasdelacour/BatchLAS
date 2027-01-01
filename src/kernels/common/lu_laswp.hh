@@ -48,10 +48,10 @@ Event lu_laswp_launch(Queue& ctx,
         batchlas::impl::parallel_for<LuLaswpKernel<Tag, Scalar>>(h,
             sycl::range<2>(static_cast<std::size_t>(batch),
                            static_cast<std::size_t>(ncols)),
-            [=](sycl::item<2> it) {
-                const int b = static_cast<int>(it.get_id(0));
+            [=](sycl::id<2> id) {
+                const int b = static_cast<int>(id[0]);
                 if (mask != nullptr && mask[b] == 0) return;  // I3
-                const int c = static_cast<int>(it.get_id(1));
+                const int c = static_cast<int>(id[1]);
 
                 // ?LASWP on one (matrix, column); laswp never reads the extent (targets lie below).
                 const auto col = device::mat(bp + static_cast<std::ptrdiff_t>(b) * stride +

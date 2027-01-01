@@ -39,6 +39,8 @@ CALLS = {
     "eigh_subset": lambda g, h, s, x: linalg.eigh(_break(h, x), subset_by_index=(0, 1)),
     "solve": lambda g, h, s, x: linalg.solve(_break(g, x), np.ones_like(g)),
     "solve_spd": lambda g, h, s, x: linalg.solve_spd(_break(s, x), np.ones_like(g)),
+    "lu_solve": lambda g, h, s, x: (linalg.lu_solve(linalg.lu(_break(g, x)), np.ones_like(g)),),
+    "cho_solve": lambda g, h, s, x: (linalg.cho_solve(linalg.cholesky(_break(s, x)), np.ones_like(g)),),
     "inv": lambda g, h, s, x: linalg.inv(_break(g, x)),
     "slogdet": lambda g, h, s, x: linalg.slogdet(_break(g, x)),
     "cholesky": lambda g, h, s, x: linalg.cholesky(_break(s, x)),
@@ -85,6 +87,17 @@ def test_failed_items_without_a_nan_give_nan_too():
         assert np.isfinite(np.delete(result[0], BAD, axis=0)).all()
 
 
+@pytest.mark.parametrize("rhs", [0.0, 1.0])
+def test_solves_with_failed_factors_give_nan(rhs):
+    g, _, s = _inputs(5, "float64")
+    g[BAD], s[BAD] = 1, -s[BAD]
+    b = np.full_like(g, rhs)
+    for x in (linalg.lu_solve(linalg.lu(g), b), linalg.lu_solve(linalg.lu(g), b, trans="t"),
+              linalg.cho_solve(linalg.cholesky(s), b)):
+        assert np.isnan(x[BAD]).all()
+        assert np.isfinite(np.delete(x, BAD, axis=0)).all()
+
+
 def test_lu_of_a_nan_item_still_has_usable_pivots():
     g, _, _ = _inputs(5, "float64")
     singular = g.copy()
@@ -101,7 +114,8 @@ def test_a_nan_in_b_reaches_its_own_column_only():
     g, h, s = _inputs(5, "float64")
     b = np.ones((BATCH, 5, 3))
     b[BAD, 2, 1] = np.nan
-    for x in (linalg.solve(g, b).x, linalg.solve_spd(s, b).x):
+    for x in (linalg.solve(g, b).x, linalg.solve_spd(s, b).x, linalg.lu_solve(linalg.lu(g), b),
+              linalg.cho_solve(linalg.cholesky(s), b)):
         assert np.isnan(x[BAD, :, 1]).any()
         assert np.isfinite(x[BAD][:, [0, 2]]).all()
         assert np.isfinite(np.delete(x, BAD, axis=0)).all()

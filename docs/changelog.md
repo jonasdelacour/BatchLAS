@@ -47,6 +47,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   conda-forge's AdaptiveCpp ([building guide](guide/build.md#guide_build_conda)).
 - AdaptiveCpp: `-DBATCHLAS_ENABLE_CUDA=ON` builds the CUDA backend on a machine without an NVIDIA GPU
   when `acpp` has its CUDA runtime backend. It was a configure error.
+- `geev`, `linalg::eigvals` and Python's `linalg.eigvals(a)` find the eigenvalues of general, not only
+  symmetric, square matrices in a batch, as in NumPy but without eigenvectors (@ref algo_geev, #329).
 - `linalg::lstsq` and Python's `linalg.lstsq(a, b)` solve a batch of least squares problems, such as many
   small fits, for matrices of full rank.
 - `linalg::slogdet` and Python's `linalg.slogdet(a)` return the sign and the logarithm of every determinant in
@@ -59,6 +61,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Python: on Linux without an NVIDIA card, `import batchlas` no longer prints AdaptiveCpp's two warnings
   about missing GPU drivers. With a card in the computer they still appear.
 - Python: `linalg.eigh(a, b)` and `linalg.eigvalsh(a, b)` solve the generalized eigenproblem, as in SciPy.
+- Python: `linalg.lu_solve(linalg.lu(a), b)` and `linalg.cho_solve(linalg.cholesky(a), b)` solve with factors
+  computed before, so repeated solves with the same matrices factor them only once.
 - Python: `linalg.matmul`, `matvec`, `solve`, `solve_spd` and `solve_triangular` use an operand without batch
   axes for every item of the other one.
 - Python: `batchlas.linalg` takes PyTorch, JAX and CuPy arrays that are on an NVIDIA GPU and returns
@@ -68,12 +72,17 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   meshes no longer have to be padded and cut by hand. Such a list was refused before.
 - Python: `device="gpus"` in `batchlas.linalg` cuts a batch of NumPy arrays into equal parts and runs one on
   every GPU of the same model.
+- Python: a batch of NumPy arrays too large for the GPU's free memory runs in parts in `batchlas.linalg`,
+  one after another, and gives one result. It crashed, or took up to 30 times as long as the parts.
 - Python: `batchlas.linalg` calls from several threads run at the same time. A call from a second thread
   used to fail with `ApiMisuseError` once another thread had used the same device.
 - `linalg::copy_strided_into` copies a batch of matrices of any memory layout, such as a row-major array.
 
 ### Changed {#changelog-unreleased-changed}
 
+- On the CPU, a batch is shared between the processor cores, where LAPACK and BLAS took one matrix after another.
+  As many threads run as your BLAS would use, so `OMP_NUM_THREADS=1` keeps it to one
+  ([how it decides](design/runtime-internals.md#runtime-internals-host-batches)).
 - Python: NumPy arrays from 32 KB on go to an NVIDIA GPU and back with a driver copy and a kernel instead
   of element by element on one processor core, and `batchlas.linalg` keeps its operands in the GPU's own
   memory. The module holds on to at most 256 MB of GPU memory between calls for this.
@@ -81,6 +90,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   tables. The first tens of calls of a new shape run different kernels, wait for the queue, and can
   differ in the last bits. Winners are kept in `~/.cache/batchlas`. Set `BATCHLAS_SELECT=rules` for a
   choice that never varies. CPU queues take the fixed rules.
+- Faster at odd and prime sizes on NVIDIA GPUs: eigenvectors of 105 x 105 matrices take about half the
+  time. Some kernels ran one thread per work-group there, which also slowed `sygvd`, `orgqr` and `getri`.
 - \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,
   `posv`, `potrs`, `potri` and `trsm` threw; `sytrf`, `sysv`, `sygvd` and `syfn` left `info` unwritten;
   on the CPU `potrf`, `getrf`, `syev` and `syevx` reported a negative `info`, because LAPACK refuses a
@@ -97,6 +108,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- `inv`, the native `getri` and the generalized eigensolver `sygvd` run more than 65535 matrices in one call on
+  a CUDA device. From some sizes on (seen at \f$n = 32\f$ and 64) such a call crashed the process.
 - Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
   not positive definite, is NaN in every result. It used to keep zeros, the right-hand side or old memory,
   and on a GPU often believable numbers with `info` 0. The other items are unaffected.

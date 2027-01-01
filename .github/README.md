@@ -46,7 +46,7 @@ A vendor-free build (`-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF`) runs native kernels on
 | Factorizations and solvers | `potrf`, `posv`, `getrf`, `getrs`, `getri`, `gesv`, `inv`, `geqrf`, `orgqr`, `ormqr` |
 | Tridiagonal solvers | `gtsv`, `pttrf`, `pttrs` |
 | Band solvers | `gbtrf`, `gbtrs`, `pbtrf`, `pbtrs` |
-| Eigenvalues | `syev`, `syevx` (selected range: direct, filtered, LOBPCG), `lanczos`, `ritz_values` |
+| Eigenvalues | `geev` (general matrices, no vectors), `syev`, `syevx` (selected range: direct, filtered, LOBPCG), `lanczos`, `ritz_values` |
 | SVD | `gesvd` (one-sided Jacobi and blocked), `gebrd`, `bdsqr`, `bdsdc`, `ormbr` |
 | Tridiagonal and band reduction | `sytrd`, `steqr`, `stedc`, `stebz`, `stein`, `tridiagonal_solver` |
 | Sparse | `spmm` (CSR), `iluk` |

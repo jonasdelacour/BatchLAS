@@ -8,6 +8,7 @@
 #include <src/ops/getri/getri_native.hh>
 #include <src/kernels/common/launch.hh>
 
+#include <src/select/grid_chunk.hh>
 #include <src/sycl/device_scalar.hh>
 #include <src/queue.hh>
 #include <src/util/batch_mask.hh>
@@ -49,10 +50,10 @@ Event getri_zero_c_launch(Queue& ctx, Scalar* c_ptr, int ldc, int stride_c,
     ctx->submit([&](sycl::handler& h) {
         batchlas::impl::parallel_for<GetriZeroKernel<Scalar>>(h,
             sycl::range<2>(static_cast<std::size_t>(batch), elems),
-            [=](sycl::item<2> it) {
-                const int b = static_cast<int>(it.get_id(0));
+            [=](sycl::id<2> id) {
+                const int b = static_cast<int>(id[0]);
                 if (mask != nullptr && mask[b] == 0) return;  // I3
-                const std::size_t e = it.get_id(1);
+                const std::size_t e = id[1];
                 const int r = static_cast<int>(e % static_cast<std::size_t>(n));
                 const int c = static_cast<int>(e / static_cast<std::size_t>(n));
                 cp[static_cast<std::ptrdiff_t>(b) * stride_c +
@@ -183,7 +184,12 @@ Event getri_blocked_dispatch(Queue& ctx,
 
     // Inactive items keep C and info untouched; the solves take the masked A and C.
     const std::uint8_t* const mask = batchlas::detail::mask_ptr(batchlas::detail::call_mask("getri_blocked", A, C));
-    (void)getri_zero_c_launch<Scalar>(ctx, C.data_ptr(), C.ld(), C.stride(), n, batch, mask);
+    // A plain range with the batch in front: past the grid the launch fails (known-defects #21).
+    const int part = select::grid_capped_chunk(ctx, batch, batch);
+    for (int first = 0; first < batch; first += part) {
+        (void)getri_zero_c_launch<Scalar>(ctx, C.data_ptr() + static_cast<std::ptrdiff_t>(first) * C.stride(), C.ld(),
+                                          C.stride(), n, std::min(part, batch - first), mask ? mask + first : nullptr);
+    }
     // In-order queues give the ordering for free; an out-of-order one does not.
     if (!ctx.in_order()) ctx.wait();
 

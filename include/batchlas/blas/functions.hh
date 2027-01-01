@@ -11,6 +11,7 @@
 /// @brief All positional dense entry points (`blas/functions/*.hh`) plus their option-struct spellings.
 /// @ingroup api_reference
 
+#include <batchlas/blas/functions/geev.hh>
 #include <batchlas/blas/functions/gemm.hh>
 #include <batchlas/blas/functions/gemv.hh>
 #include <batchlas/blas/functions/geqrf.hh>

@@ -17,8 +17,8 @@ returns NumPy arrays. Conventions:
 - **Matrices of different sizes.** Give a list of them, and a list for the second operand:
   ``solve([a3, a5], [b3, b5])``. Each result is then a list too, one array per matrix;
   ``info`` and the other per-item numbers stay one array. Matrices of similar size are padded and
-  share a call, so the results can differ from separate calls in the last digits. ``cond`` and
-  ``subset_by_value`` make one call per size. A list of equal sizes gives one stacked array, as always.
+  share a call, so the results can differ from separate calls in the last digits. ``cond``,
+  ``eigvals`` and ``subset_by_value`` make one call per size. A list of equal sizes gives one stacked array, as always.
   NumPy arrays only, and not for the elementwise functions.
 - **dtypes.** float32, float64, complex64, complex128. Integer and bool input is
   promoted to float64; two operands are promoted to their common dtype.
@@ -28,13 +28,20 @@ returns NumPy arrays. Conventions:
   than raising: one bad item does not discard the rest of the batch. Check it, e.g.
   ``np.all(result.info == 0)``. An item that failed, for example because its matrix holds a NaN
   or is singular, is NaN in every result. ``qr`` cannot fail and has no ``info``; ``slogdet``
-  gives sign 0 for a singular item.
+  gives sign 0 for a singular item. ``lu_solve`` and ``cho_solve`` return ``x`` alone: ``info``
+  came with the factors.
+- **Many solves with the same matrices.** Factor them once with ``lu`` or ``cholesky``, then call
+  ``lu_solve`` or ``cho_solve`` for every new right-hand side. On a GPU, give ``lu`` or ``cholesky`` a
+  PyTorch, JAX or CuPy array, so that the factors stay there; NumPy ones are copied for every call.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
 - **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
   every GPU of the same model as the first, and returns the results in the usual order. It pays off
   when one GPU needs several milliseconds for the batch; below that ``"gpu"`` can be faster. For
   NumPy arrays, and not for the elementwise functions.
+- **Batches larger than the GPU's memory.** NumPy arrays that need more than the free memory of an NVIDIA GPU
+  are cut into parts that run one after another; the results are the same. Arrays already on a GPU, and the
+  elementwise functions, are not cut.
 - **Threads.** Calls from several Python threads run at the same time. Each thread keeps its own
   workspace memory on the device.
 
@@ -47,6 +54,7 @@ from __future__ import annotations
 import functools
 import inspect
 import itertools
+import math
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -72,6 +80,7 @@ from ._sizes import (
     Determinant,
     Eigh,
     Exact,
+    FromLU,
     Function,
     Identity,
     Lstsq,
@@ -95,15 +104,18 @@ __all__ = [
     "SolveResult",
     "add",
     "axpby",
+    "cho_solve",
     "cholesky",
     "cond",
     "divide",
     "eigh",
+    "eigvals",
     "eigvalsh",
     "gram",
     "inv",
     "lstsq",
     "lu",
+    "lu_solve",
     "matmul",
     "matrix_function",
     "matvec",
@@ -375,52 +387,120 @@ class _SharedResults:
         return joined.reshape(batch_shape + joined.shape[1:])
 
 
-def _split_over(gpus: list[str], function: Any, operands: list[Any], cores: list[int], options: dict[str, Any]) -> Any:
-    """``function`` on equal parts of the batch, one per GPU. ``cores``: the matrix or vector axes of each operand."""
+# A call that needs less than this much GPU memory by the estimate below runs whole, without asking how much is free.
+_ALWAYS_FITS = 256 << 20
+# GPU bytes that a call takes at most for each byte of its operands (and of results larger than those): copies,
+# results and workspace. Measured: at most 12.5, svd at n = 1024. Too high only means more parts, and
+# parts of 0.2 GB already run at full speed.
+_ROOM = 16
+
+
+def _larger_result(name: str, shapes: list[tuple[int, ...]], options: dict[str, Any]) -> int:
+    """Elements per item of the results that can be much larger than the operands."""
+    rows, cols = shapes[0]
+    if name == "matmul":
+        left = cols if _transposed(options.get("trans_a", "n")) else rows
+        return left * shapes[1][0 if _transposed(options.get("trans_b", "n")) else 1]
+    if name == "gram":
+        return (cols if _transposed(options.get("trans", "c")) else rows) ** 2
+    if name == "lstsq":
+        return cols * math.prod(shapes[1][1:])
+    if name == "svd":
+        default = "all" if options.get("full_matrices", True) and options.get("compute_uv", True) else "none"
+        return sum(size**2 for size, job in ((rows, "jobu"), (cols, "jobvh")) if (options.get(job) or default) == "all")
+    return 0
+
+
+def _transposed(trans: Any) -> bool:
+    return not str(trans).lower().startswith("n")
+
+
+def _items_that_fit(item_bytes: int, count: int, backend: str, device: str | None) -> int:
+    """How many of ``count`` items one call on ``device`` can take without running out of GPU memory."""
+    if count * item_bytes * _ROOM <= _ALWAYS_FITS:
+        return count
+    queue = _normalize_backend(backend, device), _normalize_device(device)
+    free = _ext._free_gpu_memory(*queue, False)
+    if free is None or count * item_bytes * _ROOM <= free:
+        return count
+    return min(count, max(1, _ext._free_gpu_memory(*queue, True) // (item_bytes * _ROOM)))
+
+
+def _split_over(devices: list[str | None], function: Any, operands: list[Any], cores: list[int],
+                options: dict[str, Any]) -> Any:
+    """``function`` on equal parts of the batch, one per device, each cut again where it does not fit in the
+    GPU's memory. ``cores``: the matrix or vector axes of each operand."""
     arrays = [np.asarray(operand) for operand in operands]
     batches = {array.shape[:array.ndim - core] for array, core in zip(arrays, cores)} - {()}
     count = int(np.prod(next(iter(batches), (1,))))
-    parts = min(len(gpus), count)
-    if parts < 2 or len(batches) > 1 or any(array.ndim < core for array, core in zip(arrays, cores)):
-        return function(*operands, device="gpu", **options)  # which also reports what is wrong with the operands
+    if count < 2 or len(batches) > 1 or any(array.ndim < core for array, core in zip(arrays, cores)):
+        return function(*operands, device=devices[0], **options)  # which also reports what is wrong with the operands
+    core_shapes = [array.shape[array.ndim - core:] for array, core in zip(arrays, cores)]
+    elements = sum(map(math.prod, core_shapes)) + _larger_result(function.__name__, core_shapes, options)
+    item_bytes = _dtype(*arrays).itemsize * elements
+    fitting = functools.partial(_items_that_fit, item_bytes, backend=options.get("backend", "auto"))
+    if len(devices) == 1 and fitting(count, device=devices[0]) >= count:
+        return function(*operands, device=devices[0], **options)
+
     batch_shape = batches.pop()
-    flat = []
-    for array, core in zip(arrays, cores):
-        core_shape = array.shape[array.ndim - core:]
-        shape = (count,) + core_shape
-        flat.append(np.broadcast_to(array, shape) if array.ndim == core else array.reshape(shape))
-    cuts = [count * part // parts for part in range(parts + 1)]
+    flat = [
+        np.broadcast_to(array, (count,) + shape) if array.ndim == core else array.reshape((count,) + shape)
+        for array, core, shape in zip(arrays, cores, core_shapes)
+    ]
     shared = _SharedResults(count)
-    results = _run_parts([
-        functools.partial(shared.run, function, flat, start, stop, {**options, "device": gpu})
-        for gpu, start, stop in zip(gpus, cuts, cuts[1:])
-    ])
+
+    def run(device: str | None, start: int, stop: int) -> list[Any]:
+        step = fitting(stop - start, device=device)
+        return [shared.run(function, flat, first, min(first + step, stop), {**options, "device": device})
+                for first in range(start, stop, step)]
+
+    parts = min(len(devices), count)
+    cuts = [count * part // parts for part in range(parts + 1)]
+    jobs = [functools.partial(run, *job) for job in zip(devices, cuts, cuts[1:])]
+    results = list(itertools.chain.from_iterable(_run_parts(jobs) if parts > 1 else [jobs[0]()]))
     if isinstance(results[0], tuple):
         return type(results[0])(*(shared.join(list(field), batch_shape) for field in zip(*results)))
     return shared.join(results, batch_shape)
 
 
-def _splits(second: str | None = None) -> Any:
-    """Gives a function ``device="gpus"``. ``second`` names its other operand, if it has one."""
+def _may_be_large(values: Any) -> bool:
+    """A quick upper bound on what _split_over() estimates, so that small calls skip the rest."""
+    arrays = [value for value in values if isinstance(value, np.ndarray) and value.ndim]
+    vectors = len(arrays) > 1 and min(array.ndim for array in arrays) < 3  # perhaps, one for each item
+    count = max((math.prod(array.shape[:-1 if vectors else -2]) for array in arrays), default=0)
+    side = sum(sum(array.shape[-2:]) for array in arrays)  # no operand or result has more elements than its square
+    return count * _ROOM * 2 * side**2 * max((8, *(array.itemsize for array in arrays))) > _ALWAYS_FITS
+
+
+def _splits(*others: str) -> Any:
+    """Gives a function ``device="gpus"``, and cuts a batch that does not fit in the GPU's memory. ``others``
+    names its operands besides ``a``."""
 
     def decorate(function: Any) -> Any:
         signature = inspect.signature(function)
 
         @functools.wraps(function)
         def call(*args: Any, **kwargs: Any) -> Any:
-            if kwargs.get("device") != "gpus":
+            device = kwargs.get("device")
+            if device != "gpus" and not _may_be_large(itertools.chain(args, kwargs.values())):
                 return function(*args, **kwargs)
             options = signature.bind(*args, **kwargs).arguments
-            del options["device"]
-            names = [name for name in ("a", second) if options.get(name) is not None]
+            options.pop("device", None)
+            names = [name for name in ("a", *others) if options.get(name) is not None]
             operands = [options.pop(name) for name in names]
             if any(map(_on_gpu, operands)):
+                if device != "gpus":
+                    return function(*args, **kwargs)
                 raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
-            cores = [2] * len(operands)
-            if second == "x" or (function.__name__.startswith(("solve", "lstsq"))
-                                 and np.ndim(operands[1]) in (1, np.ndim(operands[0]) - 1)):
-                cores[1] = 1
-            return _split_over(_ext._equal_gpus(), function, operands, cores, options)
+            cores = [1 if name in ("x", "pivots") else 2 for name in names]
+            solves = function.__name__.startswith(("solve", "lstsq", "_lu_solve", "_cho_solve"))
+            if solves and len(operands) > 1 and np.ndim(operands[-1]) in (1, np.ndim(operands[0]) - 1):
+                cores[-1] = 1
+            devices = [device]
+            if device == "gpus":
+                gpus = _ext._equal_gpus()
+                devices = gpus if len(gpus) > 1 else ["gpu"]
+            return _split_over(devices, function, operands, cores, options)
 
         return call
 
@@ -621,6 +701,16 @@ def eigvalsh(
     return left.out(_ext._linalg_eigvalsh(left.handle, _uplo(lower), *left.queue), 1)
 
 
+@takes_sizes(Exact(vector=True))
+@_splits()
+def eigvals(a: Any, *, backend: str = "auto", device: str | None = None) -> np.ndarray:
+    """Eigenvalues of general square ``a``, as ``numpy.linalg.eigvals`` but always complex. Their order is
+    not specified. Values that were not found, and all of an item with a NaN or an infinity, are NaN.
+    For Hermitian ``a`` use ``eigvalsh``, which is faster and more accurate."""
+    left = _Batched(a, backend, device)
+    return left.out(_ext._linalg_eigvals(left.handle, *left.queue), 1)
+
+
 @takes_sizes(Identity(second=True), "b")
 @_splits("b")
 def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> SolveResult:
@@ -717,6 +807,57 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     left = _Batched(a, backend, device)
     factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue)
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
+
+
+@takes_sizes(FromLU(), "b")
+@_splits("pivots", "b")
+def _lu_solve(a: Any, pivots: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> Any:
+    on_gpu = _any_on_gpu(a, pivots)
+    left, right, vector = _rhs(a, b, backend, device)
+    expected = tuple(_asarray(a).shape[:-1])
+    rows = _ext._linalg_integers_from_dlpack(pivots.__dlpack__(stream=1), *left.queue) if on_gpu else np.asarray(pivots)
+    if rows.shape != expected:
+        raise ValueError(f"pivots have shape {rows.shape}; expected {expected}, one per row of every factor")
+    if rows.dtype.kind not in "iu":
+        raise TypeError(f"pivots must be integers, got {rows.dtype}")
+    rows = np.broadcast_to(rows, left.batch_shape + expected[-1:]).reshape(math.prod(left.batch_shape), expected[-1])
+    x = _ext._linalg_lu_solve(left.handle, rows, right.handle, _trans(trans), *left.queue)
+    return _squeeze_column(right.out(x, 2), vector)
+
+
+def lu_solve(factors: LUResult | tuple[Any, Any], b: Any, *, trans: Any = "n", backend: str = "auto",
+             device: str | None = None) -> np.ndarray:
+    """``x`` with ``op(a) x = b`` from ``factors = lu(a)``, without factoring ``a`` again.
+
+    ``factors`` can also be the pair ``(lu, pivots)``; SciPy's 0-based pivots need ``+ 1``. ``b`` and
+    ``trans`` as solve(). ``x`` is NaN for an item that ``lu`` reported in ``info``.
+    """
+    if not isinstance(factors, tuple) or len(factors) < 2:
+        raise TypeError("factors must be what lu() returned, or the pair (lu, pivots)")
+    return _lu_solve(factors[0], factors[1], b, trans=trans, backend=backend, device=device)
+
+
+@takes_sizes(Identity(status=False, second=True), "b")
+@_splits("b")
+def _cho_solve(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", device: str | None = None) -> Any:
+    left, right, vector = _rhs(a, b, backend, device)
+    x = _ext._linalg_cho_solve(left.handle, right.handle, _uplo(lower), *left.queue)
+    return _squeeze_column(right.out(x, 2), vector)
+
+
+def cho_solve(factor: CholeskyResult | Any, b: Any, *, lower: bool = True, backend: str = "auto",
+              device: str | None = None) -> np.ndarray:
+    """``x`` with ``a x = b`` from ``factor = cholesky(a)``, without factoring ``a`` again.
+
+    ``factor`` can also be the triangular array alone. Give the same ``lower`` as to cholesky(): only
+    that triangle is read, so the other value gives a wrong ``x`` without an error. ``b`` as solve_spd().
+    ``x`` is NaN for an item that ``cholesky`` reported in ``info``.
+    """
+    if isinstance(factor, CholeskyResult):
+        factor = factor.factor
+    elif isinstance(factor, tuple):
+        raise TypeError("factor must be what cholesky() returned or its array; give lower= separately")
+    return _cho_solve(factor, b, lower=lower, backend=backend, device=device)
 
 
 @takes_sizes(Determinant())

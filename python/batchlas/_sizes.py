@@ -52,6 +52,7 @@ class _Stack:
         self.rows, self.cols = np.array([item.shape for item in items], np.int32).T
         self.shape = int(self.rows.max()), int(self.cols.max())
         self.lead = lead
+        self.group: list[int] = []  # where the items stand in the caller's list
         self.vector = False  # vectors given as one column each
         self.array = np.zeros((len(items),) + self.shape, dtype)
         for shape in {item.shape for item in items}:
@@ -158,13 +159,16 @@ class Zeros(Rule):
 
 
 class Exact(Rule):
-    """Functions whose answer any padding would change."""
+    """Functions whose answer any padding would change, or whose real values it would hide."""
+
+    def __init__(self, vector: bool = False):
+        self.vector_result = vector
 
     def together(self, options):
         return "exact"
 
     def solve(self, call, a, b, options):
-        return call(a.array, **options), [None]
+        return call(a.array, **options), [(_first(a.rows),) if self.vector_result else None]
 
 
 class Identity(Rule):
@@ -184,6 +188,32 @@ class Identity(Rule):
         operands, like = ([a.array], a) if b is None else ([a.array, b.array], b)
         cuts = [(_first(like.rows), [0] * len(like.rows) if like.vector else _first(like.cols))]
         return call(*operands, **options), cuts + [None] * self.status
+
+
+class FromLU(Identity):
+    """lu_solve: the added rows stay where they are, so each is its own pivot."""
+
+    def __init__(self):
+        super().__init__(status=False, second=True)
+
+    def solve(self, call, a, b, options):
+        options = dict(options)
+        pivots = options.pop("pivots")
+        if not _differ(pivots):
+            pivots = np.asarray(pivots)
+            if pivots.ndim == 1:
+                pivots = [pivots] * (max(a.group) + 1)
+        rows = np.tile(np.arange(1, a.shape[0] + 1), (len(a.group), 1))
+        for row, index, size in zip(rows, a.group, a.rows):
+            own = np.asarray(pivots[index]) if index < len(pivots) else np.empty(0, int)
+            if own.shape != (size,):
+                raise ValueError(f"item {index}: pivots have shape {own.shape}; expected {(int(size),)}")
+            if own.dtype.kind not in "iu":
+                raise TypeError(f"pivots must be integers, got {own.dtype}")
+            if size and not 1 <= own.min() <= own.max() <= size:
+                raise ValueError(f"item {index}: pivots must lie between 1 and {size}")
+            row[:size] = own
+        return super().solve(lambda a, b, **rest: call(a, rows, b, **rest), a, b, options)
 
 
 class Determinant(Identity):
@@ -423,6 +453,7 @@ def _solve(function: Any, rule: Rule, a: Any, b: Any, differs: tuple[bool, bool]
         with np.errstate(all="ignore"):
             left = _Stack([a_items[index] for index in group], dtype, rule.lead)
             right = _Stack([b_items[index] for index in group], dtype) if b_items else None
+            left.group = group
             if right:
                 right.vector = vector
             result, cuts = rule.solve(function, left, right, options)

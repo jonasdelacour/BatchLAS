@@ -240,6 +240,48 @@ def test_lu(dtype):
 
 
 @pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("trans", ["n", "c"])
+def test_solving_from_factors(dtype, trans):
+    rng = np.random.default_rng(17)
+    a = [_rand(rng, (n, n), dtype) for n in SIZES]
+    spd = [_positive(rng, n, dtype) for n in SIZES]
+    b = [_rand(rng, (n, 1 + i % 3), dtype) for i, n in enumerate(SIZES)]
+    factors, upper = L.lu(a), L.cholesky(spd, lower=False)
+    for x, y, got, vector in zip(a, b, L.lu_solve(factors, b, trans=trans),
+                                 L.lu_solve(factors[:2], [y[:, 0] for y in b], trans=trans), strict=True):
+        _close(_op(x, trans) @ got, y, dtype, 1000)
+        _close(_op(x, trans) @ vector, y[:, 0], dtype, 1000)
+    for x, y, got in zip(spd, b, L.cho_solve(upper, b, lower=False), strict=True):
+        _close(x @ got, y, dtype, 100)
+    one = L.lu(a[1])
+    sides = [_rand(rng, (9, k), dtype) for k in (1, 4)]
+    for y, got in zip(sides, L.lu_solve(one, sides), strict=True):
+        _close(a[1] @ got, y, dtype, 1000)
+
+
+def test_wrong_pivots_are_refused():
+    factors, pivots, _ = L.lu([2 * np.eye(3), np.eye(4)])
+    b = [np.ones(3), np.ones(4)]
+    for wrong, message in [([pivots[0] + 1, pivots[1]], "item 0: pivots must lie between 1 and 3"),
+                           (pivots[::-1], "item [01]: pivots have shape"), (pivots[:1], "item 1: pivots have shape")]:
+        with pytest.raises(ValueError, match=message):
+            L.lu_solve((factors, wrong), b)
+    with pytest.raises(TypeError, match="integers"):
+        L.lu_solve((factors, [p.astype(float) for p in pivots]), b)
+
+
+@pytest.mark.parametrize("dtype", ALL)
+def test_eigvals(dtype):
+    rng = np.random.default_rng(18)
+    a = [_rand(rng, (n, n), dtype) for n in SIZES]
+    for x, got in zip(a, L.eigvals(a), strict=True):
+        want = np.linalg.eigvals(x)
+        assert got.shape == want.shape
+        distance = np.abs(got[:, None] - want)
+        assert max(distance.min(0).max(), distance.min(1).max()) < 100 * _tol(dtype) * max(1, np.linalg.norm(x, 2))
+
+
+@pytest.mark.parametrize("dtype", ALL)
 def test_lstsq(dtype):
     rng = np.random.default_rng(15)
     shapes = [(9, 3), (4, 4), (8, 5), (3, 7), (5, 6), (6, 4), (1, 1), (9, 9), (2, 5)]
