@@ -60,6 +60,9 @@ if [ ! -f "$build/CMakeCache.txt" ]; then
     exit 64
 fi
 build=$(cd "$build" && pwd)
+# Empties the trees that are due; never a reason to refuse a build. CI's trees gained 100 MB of logs a day.
+python3 "$(dirname "$0")/build_trees.py" use "$build" || true
+[ ! -d "$build/logs" ] || find "$build/logs" -name '*.log' -type f -mtime +1 -exec gzip -q {} + || true
 
 case ${LIBRARY_PATH:-} in
     *hpc_sdk*|*nvhpc*)
