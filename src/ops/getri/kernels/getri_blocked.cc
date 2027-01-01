@@ -8,6 +8,7 @@
 #include <src/ops/getri/getri_native.hh>
 #include <src/kernels/common/launch.hh>
 
+#include <src/select/grid_chunk.hh>
 #include <src/sycl/device_scalar.hh>
 #include <src/queue.hh>
 #include <src/util/batch_mask.hh>
@@ -183,7 +184,12 @@ Event getri_blocked_dispatch(Queue& ctx,
 
     // Inactive items keep C and info untouched; the solves take the masked A and C.
     const std::uint8_t* const mask = batchlas::detail::mask_ptr(batchlas::detail::call_mask("getri_blocked", A, C));
-    (void)getri_zero_c_launch<Scalar>(ctx, C.data_ptr(), C.ld(), C.stride(), n, batch, mask);
+    // A plain range with the batch in front: past the grid the launch fails (known-defects #21).
+    const int part = select::grid_capped_chunk(ctx, batch, batch);
+    for (int first = 0; first < batch; first += part) {
+        (void)getri_zero_c_launch<Scalar>(ctx, C.data_ptr() + static_cast<std::ptrdiff_t>(first) * C.stride(), C.ld(),
+                                          C.stride(), n, std::min(part, batch - first), mask ? mask + first : nullptr);
+    }
     // In-order queues give the ordering for free; an out-of-order one does not.
     if (!ctx.in_order()) ctx.wait();
 
