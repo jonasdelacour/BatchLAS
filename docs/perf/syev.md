@@ -311,6 +311,34 @@ condition \f$10^6\f$, mostly padded ld/stride with a poisoned unnamed triangle; 
 **Still to time:** vendor-free `blocked` against `two_stage` for `jobz=V` at \f$480 \le n \le 1600\f$, batch \f$\ge 128\f$ and the
 fullerene batches, and the parts at C120 against one oversubscribed call.
 
+## syev: plain ranges at prime sizes {#syev-prime-ranges}
+
+A kernel launched over a plain `sycl::range` leaves the work-group to the runtime. DPC++'s CUDA adapter
+takes a divisor of the range, and **one work-item per group** when the best divisor is prime. A launch over
+\f$(\mathrm{batch}, m^2)\f$ with \f$m\f$ prime then uses 1 of 32 lanes. `blocked` walks \f$m = n - 8k\f$, so most
+odd \f$n\f$ met it: cfloat \f$n = 105\f$, batch 256, `sytrd`'s trailing update in microseconds per launch (`8bced00d`):
+
+| \f$m\f$ | 97 | 89 | 81 | 73 | 65 | 57 | 49 | 41 | 33 |
+|---|---|---|---|---|---|---|---|---|---|
+| µs | **771** | **647** | 37 | **432** | 28 | 23 | 26 | **128** | 13 |
+
+`impl::parallel_for` (`src/sycl/impl.hh`) now launches every 2- and 3-D range as an `nd_range` of up to 256
+items with a guarded, rounded-up global size. One-dimensional ranges are rounded by the DPC++ headers.
+Before is `85abb0b`, after `17e863d`, both vendor-free, RTX 4090, race settled, two passes each:
+
+| call | shape | before ms | after ms | ratio |
+|---|---|---|---|---|
+| `syev` V cfloat | \f$n = 105\f$, batch 760 | 9.84 | 4.68 | 0.48 |
+| `syev` V cfloat | \f$n = 97\f$, batch 891 | 8.56 | 4.61 | 0.54 |
+| `syev` V float | \f$n = 105\f$, batch 1024 | 6.35 | 3.76 | 0.59 |
+| `orgqr` float | 73 x 73, batch 512 | 0.407 | 0.218 | 0.54 |
+| `getri` float | \f$n = 47\f$, batch 1024 | 0.146 | 0.086 | 0.59 |
+| `sygvd` float | \f$n = 97\f$, batch 256 | 2.39 | 1.63 | 0.68 |
+
+`syev` at \f$n\f$ = 48, 64, 96 and 128 is unchanged to 4% faster, none of 152 fixed shapes is more than about 1%
+slower, and 275 random shapes over all ops average 0.987. Two tiny random shapes got slower by 1 to 3 µs:
+`getrs` float \f$n = 3\f$ with 105 right-hand sides (15.8 to 19.1 µs) and `gesvd` cfloat 3 x 2 (11.4 to 12.8 µs).
+
 ## syev: open debts and unmeasured items
 
 **Workspace footprint (open defect).** `syev_cta` \f$n = 32\f$ with vectors needs 1.5–2.2 MiB per matrix (about 500×

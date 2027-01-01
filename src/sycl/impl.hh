@@ -226,15 +226,74 @@ template <int D, typename... Rest>
 void parallel_for(sycl::handler& h, const sycl::nd_range<D>& r, Rest&&... rest) {
     if (!skip_empty_launch(h, r.get_global_range().size())) h.parallel_for(r, std::forward<Rest>(rest)...);
 }
-// A plain range has no local size, so an empty one is already a no-op on both runtimes
-// (docs/design/sycl-implementations.md): forwarded unchanged, one launch spelling for every kernel.
-template <typename Name, int D, typename... Rest>
-void parallel_for(sycl::handler& h, const sycl::range<D>& r, Rest&&... rest) {
-    h.parallel_for<Name>(r, std::forward<Rest>(rest)...);
+// The nd_range that covers a 2- or 3-D range (batch, ..., fastest) in groups of up to 256 items, tiny
+// matrices sharing a group. Global sizes are rounded up: the kernel must skip ids outside r.
+// Dimension 0 holds at most 65535 groups and, in 3-D, 64 items per group (CUDA gridDim, blockDim.z).
+template <int D>
+sycl::nd_range<D> grouped_range(const sycl::range<D>& r) {
+    static_assert(D == 2 || D == 3);
+    constexpr std::size_t kItems = 256, kMaxGroups0 = 65535;
+    const auto up = [](std::size_t x, std::size_t q) { return (x + q - 1) / q * q; };
+    const auto pow2 = [](std::size_t x, std::size_t cap) {
+        std::size_t p = 1;
+        while (p < cap && p < x) p *= 2;
+        return p;
+    };
+    sycl::range<D> local = r;
+    if constexpr (D == 2) {
+        local[1] = r[1] <= 32 ? pow2(r[1], 32) : std::min(kItems, up(r[1], 32));
+        local[0] = kItems / local[1];
+    } else {
+        local[2] = pow2(r[2], 32);
+        local[1] = pow2(r[1], kItems / local[2]);
+        local[0] = std::min<std::size_t>(64, kItems / (local[1] * local[2]));
+    }
+    // A huge batch: more items of dimension 0 per group, taken from the other dimensions.
+    for (int d = 1; d < D; ++d) {
+        while (local[d] > 1 && (r[0] + local[0] - 1) / local[0] > kMaxGroups0 && local[0] < 64) {
+            local[d] = (local[d] + 1) / 2;
+            local[0] *= 2;
+        }
+    }
+    sycl::range<D> global = r;
+    for (int d = 0; d < D; ++d) global[d] = up(r[d], local[d]);
+    return {global, local};
 }
-template <int D, typename... Rest>
-void parallel_for(sycl::handler& h, const sycl::range<D>& r, Rest&&... rest) {
-    h.parallel_for(r, std::forward<Rest>(rest)...);
+
+template <int D, typename F>
+struct GroupedRangeKernel {
+    F f;
+    sycl::range<D> r;
+    void operator()(sycl::nd_item<D> it) const {
+        const sycl::id<D> i = it.get_global_id();
+        for (int d = 0; d < D; ++d)
+            if (i[d] >= r[d]) return;
+        f(i);
+    }
+};
+
+// A plain range. A 2- or 3-D one is launched through grouped_range on DPC++, whose CUDA adapter
+// takes a divisor of the range as the group and falls back to ONE item per group when the best
+// divisor is prime (n = 73: 15x slower). A 1-D one is rounded by the DPC++ headers already, and
+// acpp chooses its own group. An empty one is a no-op on both runtimes.
+// evidence: docs/perf/syev.md#syev-prime-ranges
+template <int D>
+inline constexpr bool kGroupsPlainRange = D > 1 && BATCHLAS_SYCL_IMPL_DPCPP;
+template <typename Name, int D, typename F>
+void parallel_for(sycl::handler& h, const sycl::range<D>& r, const F& f) {
+    if constexpr (kGroupsPlainRange<D>) {
+        if (!skip_empty_launch(h, r.size())) h.parallel_for<Name>(grouped_range(r), GroupedRangeKernel<D, F>{f, r});
+    } else {
+        h.parallel_for<Name>(r, f);
+    }
+}
+template <int D, typename F>
+void parallel_for(sycl::handler& h, const sycl::range<D>& r, const F& f) {
+    if constexpr (kGroupsPlainRange<D>) {
+        if (!skip_empty_launch(h, r.size())) h.parallel_for(grouped_range(r), GroupedRangeKernel<D, F>{f, r});
+    } else {
+        h.parallel_for(r, f);
+    }
 }
 
 #if BATCHLAS_SYCL_IMPL_ACPP

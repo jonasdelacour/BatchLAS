@@ -44,11 +44,11 @@ Event sygvd_identity_failed(Queue& ctx, const MatrixView<Scalar, MatrixFormat::D
         const std::size_t first = static_cast<std::size_t>(start);
         const std::size_t count = static_cast<std::size_t>(std::min(part, batch - start));
         ctx->submit([&](sycl::handler& h) {
-            batchlas::impl::parallel_for<SygvdIdentityFailedKernel<Scalar>>(h, sycl::range<2>(count, elems), [=](sycl::item<2> it) {
-                const std::size_t b = first + it.get_id(0);
+            batchlas::impl::parallel_for<SygvdIdentityFailedKernel<Scalar>>(h, sycl::range<2>(count, elems), [=](sycl::id<2> id) {
+                const std::size_t b = first + id[0];
                 if (mask && !mask[b]) return;  // I3
                 if (fail[b] == 0) return;
-                const std::size_t e = it.get_id(1);
+                const std::size_t e = id[1];
                 const int r = static_cast<int>(e % static_cast<std::size_t>(n));
                 const int c = static_cast<int>(e / static_cast<std::size_t>(n));
                 if (lower ? r < c : r > c) return;
