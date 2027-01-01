@@ -14,7 +14,7 @@ import pytest
 import batchlas as bl
 from batchlas import _batchlas as ext
 from batchlas import _sizes
-from test_linalg import ALL, REAL, _close, _h, _op, _poison, _rand, _tol
+from test_linalg import ALL, REAL, _backward_stable, _banded, _close, _h, _op, _poison, _rand, _tol
 
 L = bl.linalg
 SIZES = [3, 9, 4, 1, 9, 5, 2, 6]
@@ -100,6 +100,24 @@ def test_solvers_and_status(dtype):
             _close(a[i] @ solved.x[i], b[i], dtype, 100)
             _close(a[i] @ L.solve(a, v).x[i], v[i], dtype, 100)
             _close(a[i] @ inverse.inverse[i], np.eye(n), dtype, 100)
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("l_and_u", [(1, 1), (2, 1), (0, 3)])
+def test_banded(dtype, l_and_u):
+    rng = np.random.default_rng(17)
+    a, ab = zip(*(_banded(rng, *l_and_u, n, dtype) for n in SIZES))
+    b = [_rand(rng, (n, 1 + i % 3), dtype) for i, n in enumerate(SIZES)]
+    ab[2][l_and_u[1]:, 0], ab[4][l_and_u[1], 1] = 0, np.nan
+    r, v = L.solve_banded(l_and_u, list(ab), b), L.solve_banded(l_and_u, ab, [x[:, 0] for x in b])
+    assert list(r.info) == list(v.info) == [0, 0, 1, 0, -1, 0, 0, 0]
+    assert _shapes(v.x) == [(n,) for n in SIZES]
+    for i in range(len(SIZES)):
+        if i in (2, 4):
+            assert np.isnan(r.x[i]).all()
+            continue
+        _backward_stable(a[i], r.x[i], b[i], dtype)
+        _backward_stable(a[i], v.x[i][:, None], b[i][:, :1], dtype)
 
 
 @pytest.mark.parametrize("dtype", ALL)
@@ -425,6 +443,10 @@ def test_gpu_arrays_are_refused():
     (lambda a: L.qr([a[0], np.ones((2, 4))]), "item 1: qr needs at least as many rows as columns"),
     (lambda a: L.solve(a, [np.ones(3), np.ones(4)]), "item 1: b does not fit a"),
     (lambda a: L.solve(a, [np.ones(5), np.ones(3)]), "item 0: b does not fit a"),
+    (lambda a: L.solve_banded((1, 1), [np.ones((3, 3)), np.ones((4, 5))], [np.ones(3), np.ones(5)]),
+     "item 1: ab needs one row"),
+    (lambda a: L.solve_banded((1, 1), [np.ones((3, 3)), np.ones((3, 5))], [np.ones(3), np.ones(4)]),
+     "item 1: b does not fit ab"),
     (lambda a: L.lstsq(a, [np.ones(3), np.ones(4)]), "item 1: b does not fit a"),
     (lambda a: L.matmul(a, [np.ones((5, 2)), np.ones((3, 2))]), "item 0: the inner dimensions differ"),
     (lambda a: L.eigh(a, a[::-1]), "item 0: b does not fit a"),

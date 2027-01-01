@@ -55,6 +55,7 @@ import functools
 import inspect
 import itertools
 import math
+import operator
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -77,6 +78,7 @@ from ._sizes import (
     LU,
     QR,
     SVD,
+    Banded,
     Determinant,
     Eigh,
     Exact,
@@ -125,6 +127,7 @@ __all__ = [
     "scale",
     "slogdet",
     "solve",
+    "solve_banded",
     "solve_spd",
     "solve_triangular",
     "subtract",
@@ -493,7 +496,7 @@ def _splits(*others: str) -> Any:
                     return function(*args, **kwargs)
                 raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
             cores = [1 if name in ("x", "pivots") else 2 for name in names]
-            solves = function.__name__.startswith(("solve", "lstsq", "_lu_solve", "_cho_solve"))
+            solves = function.__name__.startswith(("solve", "lstsq", "_lu_solve", "_cho_solve", "_solve_banded"))
             if solves and len(operands) > 1 and np.ndim(operands[-1]) in (1, np.ndim(operands[0]) - 1):
                 cores[-1] = 1
             devices = [device]
@@ -728,6 +731,28 @@ def solve_spd(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", devi
     left, right, vector = _rhs(a, b, backend, device)
     x, info = _ext._linalg_solve_spd(left.handle, right.handle, _uplo(lower), *left.queue)
     return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
+
+
+@takes_sizes(Banded(), "b")
+@_splits("b")
+def _solve_banded(a: Any, b: Any, *, kl: int, ku: int, backend: str = "auto", device: str | None = None) -> SolveResult:
+    left, right, vector = _rhs(a, b, backend, device)
+    x, info = _ext._linalg_solve_banded(left.handle, right.handle, kl, ku, *left.queue)
+    return SolveResult(_squeeze_column(right.out(x, 2), vector), left.out(info, 0))
+
+
+def solve_banded(l_and_u: tuple[int, int], ab: Any, b: Any, *, backend: str = "auto",
+                 device: str | None = None) -> SolveResult:
+    """``x`` with ``a x = b`` for banded ``a``, given by its diagonals as in SciPy's ``solve_banded``.
+
+    ``l_and_u = (l, u)`` counts the diagonals below and above the main one; ``(1, 1)`` is tridiagonal and has
+    a faster solver. ``ab`` is ``(..., l + u + 1, n)``, the highest diagonal first: ``ab[u + i - j, j] == a[i, j]``.
+    The unused corners of ``ab`` are not read. Partial pivoting; ``info`` and a vector ``b`` as solve().
+    """
+    lower, upper = map(operator.index, l_and_u)
+    if min(lower, upper) < 0:
+        raise ValueError(f"l_and_u must not be negative, got {(lower, upper)}")
+    return _solve_banded(ab, b, kl=lower, ku=upper, backend=backend, device=device)
 
 
 @takes_sizes(Lstsq(), "b")

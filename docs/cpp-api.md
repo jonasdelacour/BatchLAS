@@ -528,6 +528,8 @@ ctx.wait();                           // before reading any of them
 - Solvers by structure: `solve` (general), `solve_spd`, `solve_symmetric`, `solve_triangular`.
   `eigh(ctx, A, B)` solves the generalized problem, and
   `matrix_function(ctx, A, SyfnFunction<float>::inv_sqrt())` gives \f$A^{-1/2}\f$.
+- `solve_banded(ctx, AB, kl, ku, B)` solves tridiagonal and other band systems from their diagonals, one per row of
+  `AB` as in SciPy; it blocks.
 - A [batch mask](design/masked-batches.md) on an operand applies to the whole call; an inactive item reads 0 in every result.
 - `multiply` is elementwise; `matmul` is the matrix product, and its options have no `beta`.
 - `eigvals` gives the eigenvalues of general square matrices, complex and in no particular order; it blocks too.
