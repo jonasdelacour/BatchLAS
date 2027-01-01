@@ -52,6 +52,12 @@ bool can_run(const GetriChoice& c, const select::Device& d, const MV<Scalar>& A)
             return select::natives_run_on(d) && d.has_sg32 && (B != Backend::NETLIB || select::kHostNative) &&
                    A.rows() == A.cols() && A.rows() >= 1 && A.batch_size() >= 1 && !A.is_heterogeneous();
         },
+        [&](Fused) {
+            return select::natives_run_on(d) && d.has_sg32 && (B != Backend::NETLIB || select::kHostNative) &&
+                   A.rows() == A.cols() && A.batch_size() >= 1 && !A.is_heterogeneous() &&
+                   ops::getri::getri_fused_fits<Scalar>(
+                       A.rows(), static_cast<std::size_t>(d.slm_budget_for(ops::getri::getri_fused_wg(A.rows()))), d.max_wg);
+        },
         [&](Vendor) {
             return select::factorization_vendor_available<B> && !A.is_heterogeneous() && (!masked || B == Backend::NETLIB);
         },
@@ -69,6 +75,7 @@ Event launch(Queue& q, const GetriChoice& c, const MV<Scalar>& A, const MV<Scala
                    Transpose ttrans,
                    Diag tdiag) { return trsm<B, Scalar>(c2, ta, tb, talpha, tside, tuplo, ttrans, tdiag); });
         },
+        [&](Fused) { return ops::getri::getri_fused_dispatch<Scalar>(q, A, C, pivots, info); },
         [&](Vendor) -> Event {
             if constexpr (select::has_library<B>(spec.vendor))
                 return backend::getri_vendor<B, Scalar>(q, A, C, pivots, ws, info);
@@ -82,6 +89,7 @@ template <Backend B, typename Scalar>
 std::size_t workspace(Queue& q, const GetriChoice& c, const MV<Scalar>& A) {
     return std::visit(overloaded{
         [&](Blocked) { return ops::getri::getri_blocked_buffer_size<Scalar>(q, A); },
+        [&](Fused) -> std::size_t { return 0; },
         [&](Vendor) -> std::size_t {
             if constexpr (select::has_library<B>(spec.vendor))
                 return backend::getri_vendor_buffer_size<B, Scalar>(q, A);

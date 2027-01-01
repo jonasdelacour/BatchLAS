@@ -179,10 +179,29 @@ protected:
         if (!this->ctx->device().supports_sub_group_size(32)) GTEST_SKIP() << "no sub-group size 32";
     }
 
-    // ---- the limit oracle: getri_blocked_dispatch's own checks, not getri.cc's can_run ----
-    static bool expect_runs(const C& c, int rows, int cols, int batch, bool het = false) {
+    // ---- the limit oracle: the drivers' own checks, not getri.cc's can_run ----
+    bool expect_runs(const C& c, int rows, int cols, int batch, bool het = false) const {
         if (std::holds_alternative<gi::Vendor>(c)) return kVendor;
+        if (std::holds_alternative<gi::Fused>(c) && !fused_holds(rows)) return false;
         return rows == cols && rows >= 1 && batch >= 1 && !het;
+    }
+    // Fused's local memory in bytes: two n-wide tiles and the reciprocal diagonal, rows padded to the
+    // register strip, and n + 2 ints.
+    static std::size_t fused_bytes(int n) {
+        const int strip = sizeof(RealOf<T>) == 4 ? 8 : 4;
+        return std::size_t((n + strip - 1) / strip * strip) * (2 * n + 1) * sizeof(T) + (n + 2) * sizeof(int);
+    }
+    bool fused_holds(int n) const {
+        const auto d = select::device_of<B>(*this->ctx);
+        const int wg = (n + 31) / 32 * 32;
+        std::size_t need = fused_bytes(n);
+        if (need > 47104 && need <= 49664) need = 49920;  // the CUDA launch hole
+        return n <= 256 && wg <= d.max_wg && need <= std::size_t(d.slm_budget_for(wg));
+    }
+    int fused_ceiling() const {
+        int n = 1;
+        while (fused_holds(n + 1)) ++n;
+        return n;
     }
     static bool vendor_word_falls_back(const C& c) { return std::holds_alternative<gi::Vendor>(c) && !kVendor; }
 
@@ -241,6 +260,8 @@ protected:
                     [](Queue& c2, const MV& ta, const MV& tb, T al, Side sd, Uplo ul, Transpose tr, Diag dg) {
                         return trsm<B, T>(c2, ta, tb, al, sd, ul, tr, dg);
                     });
+            } else if (std::holds_alternative<gi::Fused>(c)) {
+                (void)ops::getri::getri_fused_dispatch<T>(q, p.A(), p.Cv(), p.piv.to_span(), p.info.to_span());
             } else {
                 if constexpr (kVendor) {
                     UnifiedVector<std::byte> ws(
@@ -320,6 +341,7 @@ TYPED_TEST(GetriCandidates, PinnedRunIsTheDirectKernelBitForBit) {
     for (const C& c : gi::candidates<T>()) {
         if (this->vendor_word_falls_back(c)) continue;
         for (int n : {5, 40, 129}) {
+            if (!this->expect_runs(c, n, n, 3)) continue;
             const Spec s{n, 3, 0, 91u + unsigned(n)};
             auto a = this->make(s);
             auto b = this->make(s);
@@ -338,7 +360,8 @@ TYPED_TEST(GetriCandidates, SaturatingBatchIsBitIdenticalToItsRepresentative) {
     using T = typename TestFixture::T;
     for (const C& c : gi::candidates<T>()) {
         if (this->vendor_word_falls_back(c)) continue;
-        for (int n : {16, 129}) {
+        for (int n : {16, 50, 129}) {
+            if (!this->expect_runs(c, n, n, 1024)) continue;
             const Spec s{n, 1024, 1, 5u};
             auto p = this->make(s);
             this->run_pinned(c, p);
@@ -353,8 +376,11 @@ TYPED_TEST(GetriCandidates, BatchPastTheGridLimitIsBitIdentical) {
     if (sizeof(typename TestFixture::T) > sizeof(float)) GTEST_SKIP() << "one type is enough for a batch of 0.6 GB";
     const Spec s{32, 65536, 1, 5u};  // n * n fills a work-group, so each item takes one of its own
     auto p = this->make(s);
-    this->run_pinned(gi::Blocked{}, p);
-    this->expect_inverted(p, name(gi::Blocked{}, s));
+    for (const C& c : {C{gi::Blocked{}}, C{gi::Fused{}}}) {
+        std::fill(p.info.begin(), p.info.end(), -12345);
+        this->run_pinned(c, p);
+        this->expect_inverted(p, name(c, s));
+    }
 }
 
 // §8.2 (R3): a pin is accepted exactly when the family's own driver launches.
@@ -404,11 +430,12 @@ TYPED_TEST(GetriCandidates, ExactWorkspaceInAPoisonedArena) {
     for (const C& c : gi::candidates<T>()) {
         if (this->vendor_word_falls_back(c)) continue;
         for (int n : {12, 130}) {
+            if (!this->expect_runs(c, n, n, 4)) continue;
             const Spec s{n, 4, 0, 13u};
             auto p = this->make(s);
             const Pin pin("getri", c);
             const std::size_t need = getri_buffer_size<B, T>(*this->ctx, p.A());
-            if (std::holds_alternative<gi::Blocked>(c)) EXPECT_EQ(need, 0u) << name(c, s);
+            if (!std::holds_alternative<gi::Vendor>(c)) EXPECT_EQ(need, 0u) << name(c, s);
             if constexpr (TestFixture::kVendor)
                 if (std::holds_alternative<gi::Vendor>(c))
                     EXPECT_EQ(need, (backend::getri_vendor_buffer_size<B, T>)(*this->ctx, p.A())) << name(c, s);
@@ -433,6 +460,7 @@ TYPED_TEST(GetriCandidates, SizingReadsMetadataOnly) {
         const auto A = meta_view<T>(n, n, 4096);
         EXPECT_NO_THROW((void)(getri_buffer_size<B, T>)(*this->ctx, A)) << n;
         for (const C& c : gi::candidates<T>()) {
+            if (!this->expect_runs(c, n, n, 4096) && !this->vendor_word_falls_back(c)) continue;
             const Pin pin("getri", c);
             EXPECT_NO_THROW((void)(getri_buffer_size<B, T>)(*this->ctx, A)) << select::to_string(c) << " " << n;
         }
@@ -445,7 +473,7 @@ TYPED_TEST(GetriCandidates, UnknownPinsThrow) {
     static constexpr Backend B = TestFixture::B;
     const auto A = meta_view<T>(64, 64, 8);
     for (const char* word : {"bogus", "blocked:1", "blocked:nb=32", "native:vendor", "cta", "native:cta", "tiny",
-                             "native:tiny", "vendor:auto",
+                             "native:tiny", "vendor:auto", "fused:1",
                              // removed aliases (phase 5): each must stay an error
                              "native:blocked"}) {
         const Pin pin("getri", std::string_view(word));
@@ -461,8 +489,9 @@ TYPED_TEST(GetriCandidates, UnknownPinsThrow) {
 TYPED_TEST(GetriCandidates, CanRunFalsePinsThrow) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
-    for (const auto& [r, c, batch] : {std::tuple{64, 1024, 4}}) {
-        const Pin pin("getri", C{gi::Blocked{}});
+    for (const auto& [r, c, batch, family] : {std::tuple{64, 1024, 4, C{gi::Blocked{}}}, std::tuple{16, 24, 4, C{gi::Fused{}}},
+                                              std::tuple{this->fused_ceiling() + 1, this->fused_ceiling() + 1, 4, C{gi::Fused{}}}}) {
+        const Pin pin("getri", family);
         try {
             (void)getri_buffer_size<B, T>(*this->ctx, meta_view<T>(r, c, batch));
             ADD_FAILURE() << r << "x" << c << " batch " << batch << " was accepted";
@@ -486,6 +515,7 @@ TYPED_TEST(GetriCandidates, HeterogeneousBatchHasNoNativeRoute) {
     const auto het = A.with_active_dims(act.to_span(), act.to_span());
     ASSERT_TRUE(het.is_heterogeneous());
     EXPECT_FALSE(this->pin_accepted(C{gi::Blocked{}}, het));
+    EXPECT_FALSE(this->pin_accepted(C{gi::Fused{}}, het));
     const ScopedEnvVar clear("BATCHLAS_GETRI_ROUTE", nullptr);
     if constexpr (TestFixture::kVendor) {
         EXPECT_NO_RUNNABLE_KERNEL((void)(getri_buffer_size<B, T>)(*this->ctx, het));
@@ -549,11 +579,20 @@ TYPED_TEST(GetriCandidates, ClassWordsAndSpellings) {
         auto p = this->make(s);
         auto_pick = traced_choice([&] { this->run(p); });
     }
-    ASSERT_TRUE(auto_pick == "blocked" || auto_pick == "vendor") << auto_pick;
+    ASSERT_TRUE(auto_pick == "blocked" || auto_pick == "fused" || auto_pick == "vendor") << auto_pick;
+    std::string native_pick = "blocked";  // a queue without rules: the last resort's native entry
+    if (const auto d = select::device_of<TestFixture::B>(*this->ctx); test_utils::has_rules("getri", d))
+        native_pick = test_utils::shipped_rule_pick<C>("getri", select::dtype_name<T>(), d,
+                                                       select::Key{{"n", s.n}, {"batch", s.batch}},
+                                                       [&] {
+                                                           auto p = this->make(s);
+                                                           this->run(p);
+                                                       },
+                                                       true);
     const std::string vendor_pick = TestFixture::kVendor ? "vendor" : auto_pick;
     const std::pair<const char*, std::string> expect[] = {
         {"BLOCKED", "blocked"}, {"blocked", "blocked"}, {"Blocked", "blocked"},
-        {"native", "blocked"},         {"vendor", vendor_pick},       {"auto", auto_pick}};
+        {"fused", "fused"},   {"native", native_pick}, {"vendor", vendor_pick},       {"auto", auto_pick}};
     for (const auto& [word, spelling] : expect)
         for (bool via_env : {false, true}) {
             auto p = this->make(s);
@@ -599,7 +638,7 @@ TYPED_TEST(GetriCandidates, ScopedPinBeatsTheEnvironment) {
 
 // Auto against the shipped rules (shipped_rule_pick.hh): both sides of each old
 // window edge, on and off the grid, at batch 2 and 3 (inverse_tests' extents, below the grid) and
-// 300. Vendor-free that is Blocked everywhere.
+// 300. Vendor-free that is always a native family.
 TYPED_TEST(GetriCandidates, AutoFollowsTheRules) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
@@ -616,7 +655,7 @@ TYPED_TEST(GetriCandidates, AutoFollowsTheRules) {
                 auto q = this->make(s);
                 this->run(q);
             });
-        if (!TestFixture::kVendor) EXPECT_EQ(want, "blocked") << label(s);
+        if (!TestFixture::kVendor) EXPECT_NE(want, "vendor") << label(s);
         EXPECT_EQ(traced_choice([&] { this->run(p); }), want) << label(s);
         this->expect_inverted(p, "auto " + label(s));
     }
@@ -679,11 +718,84 @@ TYPED_TEST(GetriCandidates, VendorFreeLastResortIsBlocked) {
 // contract across two independently pinned ops.
 TYPED_TEST(GetriCandidates, PinsAreIndependentOfGetrf) {
     if (!TestFixture::kVendor) GTEST_SKIP() << "no vendor getri";
-    const std::pair<const char*, C> pairs[] = {{"native", C{gi::Vendor{}}}, {"vendor", C{gi::Blocked{}}}};
+    const std::pair<const char*, C> pairs[] = {{"native", C{gi::Vendor{}}}, {"vendor", C{gi::Blocked{}}},
+                                              {"vendor", C{gi::Fused{}}}};
     for (const auto& [getrf_pin, getri_pin] : pairs) {
         auto p = this->make(Spec{48, 3, 0, 37u}, getrf_pin);
         this->run_pinned(getri_pin, p);
         this->expect_inverted(p, std::string("getrf ") + getrf_pin + ", getri " + select::to_string(getri_pin));
+    }
+}
+
+// Fused at its local-memory ceiling and at every order whose request falls in the CUDA launch hole,
+// at a batch that fills the device: a launch that fails there is silent until it runs.
+TYPED_TEST(GetriCandidates, FusedRunsAtItsCeilingAndAcrossTheLaunchHole) {
+    const int top = this->fused_ceiling();
+    std::vector<int> orders{top};
+    for (int n = 1; n < top; ++n)
+        if (const auto bytes = this->fused_bytes(n); bytes > 46000 && bytes <= 50000) orders.push_back(n);
+    ASSERT_GE(orders.size(), 2u) << "no order near the hole: the case checks nothing";
+    for (int n : orders) {
+        const Spec s{n, 300, 2, 61u};
+        auto p = this->make(s);
+        this->run_pinned(C{gi::Fused{}}, p);
+        this->expect_inverted(p, name(C{gi::Fused{}}, s));
+    }
+}
+
+// A diagonal set by hand: info is the first exact zero, 1-based, per item; a tiny but nonzero
+// U(i,i), whose reciprocal overflows, is no failure and still gives the finite inverse 1/u * c.
+TYPED_TEST(GetriCandidates, FusedReportsZerosAndDividesByTinyPivots) {
+    using T = typename TestFixture::T;
+    using R = RealOf<T>;
+    const int n = 37;
+    const R tiny = std::numeric_limits<R>::min() / R(8);  // subnormal: 1 / tiny overflows
+    for (const bool divides : {false, true}) {
+        // Apple GPUs flush subnormals: there tiny is a zero.
+        if (divides && select::device_of<TestFixture::B>(*this->ctx).family == "apple") continue;
+        auto p = this->make(Spec{n, 3, 0, 71u});
+        for (int it = 0; it < 3; ++it)
+            for (int j = 0; j < n; ++j) {
+                p.piv[it * n + j] = j + 1;
+                for (int i = 0; i < n; ++i) p.mem[p.ai(it, i, j)] = i == j ? T(2) : T(0);
+            }
+        if (divides) {
+            p.mem[p.ai(1, 20, 20)] = T(tiny);
+            p.mem[p.ai(1, 20, 21)] = T(tiny);  // X(20,21) = -(u x) / u = -1/2: finite only when dividing
+        } else {
+            p.mem[p.ai(1, 35, 35)] = p.mem[p.ai(1, 9, 9)] = T(0);
+            p.mem[p.ai(2, 36, 36)] = T(0);
+        }
+        this->run_pinned(C{gi::Fused{}}, p);
+        if (divides) {
+            EXPECT_EQ(p.info[1], 0);
+            EXPECT_EQ(p.mem[p.ci(1, 20, 21)], T(R(-0.5)));
+        } else {
+            EXPECT_EQ(p.info[0], 0);
+            EXPECT_EQ(p.info[1], 10);
+            EXPECT_EQ(p.info[2], 37);
+        }
+        EXPECT_EQ(p.mem[p.ci(0, 5, 5)], T(R(0.5))) << "a neighbour of the special item";
+    }
+}
+
+// Masked items keep C, its padding and info bit for bit; the others equal an unmasked run.
+TYPED_TEST(GetriCandidates, FusedHonoursTheMask) {
+    using T = typename TestFixture::T;
+    const Spec s{21, 6, 0, 83u};
+    auto p = this->make(s), q = this->make(s);
+    UnifiedVector<std::uint8_t> active(s.batch);
+    for (int it = 0; it < s.batch; ++it) active[it] = it % 3 != 1;
+    (void)ops::getri::getri_fused_dispatch<T>(*this->ctx, p.A().with_batch_mask(active.to_span()), p.Cv(),
+                                              p.piv.to_span(), p.info.to_span());
+    (void)ops::getri::getri_fused_dispatch<T>(*this->ctx, q.A(), q.Cv(), q.piv.to_span(), q.info.to_span());
+    this->ctx->wait();
+    for (int it = 0; it < s.batch; ++it) {
+        EXPECT_EQ(p.info[it], active[it] ? 0 : -12345) << it;
+        for (int j = 0; j < s.n; ++j)
+            for (int i = 0; i < s.n; ++i)
+                ASSERT_TRUE(same_bits(p.mem[p.ci(it, i, j)], active[it] ? q.mem[q.ci(it, i, j)] : p.mem0[p.ci(it, i, j)]))
+                    << "item " << it << " (" << i << "," << j << ")";
     }
 }
 
@@ -699,6 +811,10 @@ TYPED_TEST(GetriCandidates, CoverageRowCarriesBackendKeyAndNativeFlags) {
             auto p = this->make(Spec{16, 2, 0, 3u});
             this->run_pinned(C{gi::Blocked{}}, p);
         }
+        {
+            auto p = this->make(Spec{24, 2, 0, 5u});
+            this->run_pinned(C{gi::Fused{}}, p);
+        }
         if constexpr (TestFixture::kVendor) {
             auto p = this->make(Spec{48, 2, 0, 4u});
             this->run_pinned(C{gi::Vendor{}}, p);
@@ -711,13 +827,13 @@ TYPED_TEST(GetriCandidates, CoverageRowCarriesBackendKeyAndNativeFlags) {
         ASSERT_GE(f.size(), 14u) << line;
         rows[f[5] + " " + f[6] + " " + f[7]] = f;
     }
-    ASSERT_EQ(rows.size(), TestFixture::kVendor ? 2u : 1u);
+    ASSERT_EQ(rows.size(), TestFixture::kVendor ? 3u : 2u);
     const std::string backend = B == Backend::CUDA   ? "CUDA"
                                 : B == Backend::ROCM ? "ROCM"
                                 : B == Backend::SYCL ? "SYCL"
                                 : B == Backend::NETLIB ? "NETLIB"  // a vendor-free host
                                                      : "?";
-    std::vector<std::pair<std::string, std::string>> want{{"16 16 16", "blocked"}};
+    std::vector<std::pair<std::string, std::string>> want{{"16 16 16", "blocked"}, {"24 24 24", "fused"}};
     if (TestFixture::kVendor) want.emplace_back("48 48 48", "vendor");
     for (const auto& [key, algo] : want) {
         ASSERT_TRUE(rows.count(key)) << "no " << key << " row";
