@@ -101,12 +101,9 @@ constexpr std::array getrf{
 };
 
 constexpr std::array getri{
-    Rule{"n>48 batch<=192", "blocked vendor"},
-    Rule{"n>48 bytes>8 n<=64", "blocked vendor"},
-    Rule{"batch<=128 bytes<=8 n<=16", "blocked vendor"},
-    Rule{"batch>8192 n<=8", "vendor"},
-    Rule{"complex n<=96", "vendor blocked"},
-    Rule{"", "blocked vendor"},
+    Rule{"complex bytes<=8 n>56 n<=110 batch>192", "vendor fused blocked"},
+    Rule{"bytes<=4 n>77 n<=100 batch>192 batch<=2048", "blocked fused vendor"},
+    Rule{"", "fused blocked vendor"},
 };
 
 constexpr std::array getrs{

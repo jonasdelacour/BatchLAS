@@ -146,23 +146,7 @@ Event getri_blocked_dispatch(Queue& ctx,
     const auto dev = native::require_launchable(ctx, "getri_blocked", A, {.square = true}, C);
 
     // Not in can_run: getri's choice is a function of A alone, so C is checked here.
-    if (C.rows() != n || C.cols() != n) {
-        throw batchlas::invalid_argument("getri_blocked: C must be square of A's order");
-    }
-    if (C.batch_size() != A.batch_size()) {
-        throw batchlas::invalid_argument("getri_blocked: A and C must agree on batch size");
-    }
-    if (C.data_ptr() == A.data_ptr()) {
-        // Aliasing is fatal, not merely unsupported: C is zeroed before the solves
-        // read A's triangles.
-        throw batchlas::invalid_argument(
-            "getri_blocked: in-place (C aliasing A) is not supported, as it is not by "
-            "cublas<t>getriBatched");
-    }
-
-    if (pivots.size() < static_cast<std::size_t>(n) * static_cast<std::size_t>(batch)) {
-        throw batchlas::invalid_argument("getri_blocked: pivot span is shorter than n * batch");
-    }
+    getri_check_operands<Scalar>("getri_blocked", A, C, pivots);
     if (!solve_trsm) {
         throw batchlas::invalid_argument(
             "getri_blocked: the solve seam is empty. Inject the public batchlas::trsm "
