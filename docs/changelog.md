@@ -106,6 +106,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- Python: a program whose first BatchLAS calls come from several threads, as with `device="gpus"`, no longer
+  hangs when the package was built with pybind11 2.11 (the version in Ubuntu 24.04).
 - `inv`, the native `getri` and the generalized eigensolver `sygvd` run more than 65535 matrices in one call on
   a CUDA device. From some sizes on (seen at \f$n = 32\f$ and 64) such a call crashed the process.
 - Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
