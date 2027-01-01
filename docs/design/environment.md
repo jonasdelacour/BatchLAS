@@ -51,7 +51,7 @@ and set-but-empty stay distinct.
 | `BATCHLAS_SYEVX_FILTER_DEGREE_AUTO` | `atoi` nonzero (off) | [evidence](../perf/syevx.md#syevx-automatic-chebyshev-filter-degree) |
 | `BATCHLAS_SYEVX_INSTR_HOST`, `BATCHLAS_SYEVX_PROJECTED_VENDOR` | on / off (off) | The latter changes the workspace size. |
 | `BATCHLAS_SYEVX_SOFT_LOCK` | on / off (off) | |
-| `BATCHLAS_SYTRD_FORCE_LOCAL_SMALL` | on / off (off) | Cannot force an unschedulable launch. |
+| `BATCHLAS_SYTRD_FORCE_LOCAL_SMALL` | on / off (on for a GPU where the matrix fits) | Cannot force an unschedulable launch. |
 | `BATCHLAS_SYTRD_FUSE_PANEL_UPDATE` | on / off (tuning rule) | |
 | `BATCHLAS_SYTRD_TRAILING_UPDATE` | `gemm`, `syr2k`, `her2k`, `rank2k`, either case (unset) | `syr2k` and `her2k` are one route. |
 

@@ -214,18 +214,21 @@ TYPED_TEST(DeviceApiSyevWidthTest, SaturatingBatchIsBitIdenticalAtEveryWidth) {
 // ForWidth<T, 256> is the configuration the default tier already uses, so Blocked<32> and
 // Blocked<32, ForWidth<T, 256>> instantiate the same code. The global workspace has no W term;
 // the local one is the default's for a 32 x 32 preset and no larger for a 16-wide one, and
-// sytrd's is smaller by exactly the stage difference.
+// sytrd's is smaller by exactly the stage difference. Only 256 items hold a small matrix whole in
+// local memory, so at those n the default's local workspace is that matrix's instead.
 template <class T, JobType J, int W> void expect_width_plan(int n, const dv::WorkspaceSize& ref) {
     using C = dv::l3::cfg::ForWidth<T, W>;
     const auto ws = dv::buffer_size<dv::routine::syev<J, Uplo::Lower>, TierW<T, W>, T>(n);
     EXPECT_EQ(ws.global_bytes, ref.global_bytes) << "n=" << n << " W=" << W;
-    if constexpr (C::TileM == 32 && C::TileN == 32) EXPECT_EQ(ws, ref) << "n=" << n << " W=" << W;
+    const bool whole = dv::detail::sytrd_resident_slots(n) * sizeof(T) <= dv::detail::kSytrdResidentBytes;
+    if (whole) EXPECT_GE(ref.local_bytes, dv::detail::sytrd_resident_slots(n) * sizeof(T)) << "n=" << n;
+    else if constexpr (C::TileM == 32 && C::TileN == 32) EXPECT_EQ(ws, ref) << "n=" << n << " W=" << W;
     else EXPECT_LE(ws.local_bytes, ref.local_bytes) << "n=" << n << " W=" << W;
     const auto sy = dv::buffer_size<dv::routine::sytrd<Uplo::Lower>, TierW<T, W>, T>(n);
     const auto sy_ref = dv::buffer_size<dv::routine::sytrd<Uplo::Lower>, dv::tier::Blocked<32>, T>(n);
     const std::size_t stage = std::size_t(C::Stages) * ((C::TileM + 1) * C::TileK + (C::TileK + 1) * C::TileN);
     EXPECT_EQ(sy.global_bytes, sy_ref.global_bytes) << "n=" << n << " W=" << W;
-    EXPECT_EQ(sy_ref.local_bytes - sy.local_bytes, (552 - stage) * sizeof(T)) << "n=" << n << " W=" << W;
+    if (!whole) EXPECT_EQ(sy_ref.local_bytes - sy.local_bytes, (552 - stage) * sizeof(T)) << "n=" << n << " W=" << W;
 }
 template <class T, JobType J> void expect_width_plans() {
     using R = dv::routine::syev<J, Uplo::Lower>;
@@ -238,7 +241,7 @@ template <class T, JobType J> void expect_width_plans() {
     static_assert(dv::tier_info<dv::routine::sytrd<Uplo::Lower>, TierW<T, 128>, T>::wg_size == 128);
     static_assert(dv::tier_info<St, dv::tier::Blocked<1, dv::l3::cfg::ForWidth<T, 32>>, real_of<T>>::wg_size == 32);
     static_assert(dv::tier_info<St, dv::tier::Blocked<1>, real_of<T>>::wg_size == 256);
-    for (int n : {1, 33, 1000}) {
+    for (int n : {1, 33, 110, 1000}) {
         const auto ref = dv::buffer_size<R, Default, T>(n);
         expect_width_plan<T, J, 32>(n, ref);
         expect_width_plan<T, J, 64>(n, ref);

@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <stdexcept>
 #include <type_traits>
@@ -312,6 +313,14 @@ Event sytrd_lower_local_small_legacy(Queue& q,
 }
 
 // The whole reduction in one launch, each matrix in local memory (device::sytrd's own small-n path).
+// evidence: docs/perf/syev.md#syev-resident-reduction
+template <typename Scalar>
+bool sytrd_resident_fits(const Queue& q, int n) {
+    const std::size_t bytes = device::detail::sytrd_resident_slots(n) * sizeof(Scalar);
+    return q.device().type == DeviceType::GPU && q.device().supports_sub_group_size(32) &&
+           q.device().get_property(DeviceProperty::MAX_WORK_GROUP_SIZE) >= 256 &&
+           bytes <= std::min(device::detail::kSytrdResidentBytes, batchlas::device::local_mem_bytes(q->get_device(), 256));
+}
 template <typename Scalar> class SytrdResidentKernel;
 template <typename Scalar>
 Event sytrd_resident(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& a, const VectorView<Scalar>& d, const VectorView<Scalar>& e,
@@ -472,15 +481,14 @@ Event sytrd_blocked_impl(Queue& ctx,
         }
     }
 
-    if (ctx.device().type == DeviceType::GPU && ctx.device().supports_sub_group_size(32) && batchlas::settings().selection.sytrd_force_local_small &&
-        device::detail::sytrd_resident_slots(n) * sizeof(Scalar) <= device::detail::kSytrdResidentBytes &&
-        device::detail::sytrd_resident_slots(n) * sizeof(Scalar) <= ctx.device().get_property(DeviceProperty::LOCAL_MEM_SIZE)) {
+    const std::optional<bool> local_small = batchlas::settings().selection.sytrd_force_local_small;
+    if (local_small.value_or(true) && sytrd_resident_fits<Scalar>(ctx, n)) {
         BATCHLAS_KERNEL_TRACE_SCOPE("sytrd_blocked.resident");
         return sytrd_resident<Scalar>(ctx, A, D, E, TAU, mask_p);
     }
 
     if (n <= 64) {
-        const bool force_local = batchlas::settings().selection.sytrd_force_local_small;
+        const bool force_local = local_small.value_or(false);
         const bool debug_small = batchlas::settings().diagnostics.debug_sytrd_small;
 
         const size_t local_mem_bytes = ctx.device().get_property(DeviceProperty::LOCAL_MEM_SIZE);

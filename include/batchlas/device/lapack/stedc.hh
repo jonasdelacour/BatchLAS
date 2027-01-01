@@ -379,7 +379,7 @@ BATCHLAS_DEVICE_HELPER int dc_run(const Ex& ex, const D& d, const E& e, const W&
     sync(ex, Mem::Global);
 
     // The leaves, leaf_slots sub-groups at a time, each in its own slice of the local staging.
-    int bad = 0;
+    int bad = amax >= abs_bits(std::numeric_limits<Real>::infinity()) ? 1 : 0;  // inf or NaN in (d, e)
     const auto sg = ex.it.get_sub_group();
     const int sg_id = static_cast<int>(sg.get_group_linear_id());
     if (sg_id < leaf_slots<Real>) {
@@ -465,7 +465,8 @@ template <JobType J, class Real> struct tier_info<routine::stedc<J>, tier::Block
 /// @param      ws    this matrix's slices of `buffer_size<routine::stedc<J>, Tier, T>(n)`
 /// @param[in]  opts  the secular iteration cap
 /// @retval 0  success
-/// @retval 1  a secular root ran out of `opts.max_sec_iter`, or a leaf did not converge (xSTEDC's info)
+/// @retval 1  a secular root ran out of `opts.max_sec_iter`, a leaf did not converge (xSTEDC's info),
+///            or d or e holds a NaN or an infinity
 /// @return    The value is uniform over the executor.
 /// @ingroup api_device_lapack_eig
 template <JobType J, class Tier, class Ex, class D, class E, class W, class Z, class Real>

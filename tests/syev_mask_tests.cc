@@ -361,11 +361,13 @@ TYPED_TEST(SyevMask, SytrdCompositesLeaveInactiveItemsUntouched) {
     const int batch = 10;
     const Uplo u = Uplo::Lower;  // the only triangle the three composites implement
     // The tuned default fuses the trailing update into the latrd panel at these n; "0" runs
-    // sytrd_blocked's own update kernel.
-    for (const char* fuse : {"", "0"})
+    // sytrd_blocked's own update kernel. "resident" is the reduction in local memory, where n fits.
+    for (const char* fuse : {"", "0", "resident"})
     for (const int n : {45, 70}) {
         {
-            const ScopedEnvVar fuse_env("BATCHLAS_SYTRD_FUSE_PANEL_UPDATE", *fuse ? fuse : nullptr);
+            const bool resident = std::string(fuse) == "resident";
+            const ScopedEnvVar local("BATCHLAS_SYTRD_FORCE_LOCAL_SMALL", resident ? "1" : "0");
+            const ScopedEnvVar fuse_env("BATCHLAS_SYTRD_FUSE_PANEL_UPDATE", *fuse && !resident ? fuse : nullptr);
             SCOPED_TRACE("sytrd_blocked n " + std::to_string(n) + " " + ts::uplo_name(u) + " fuse " + fuse);
             Matrix<T> A = ts::padded<T>(n, n, batch);
             PaddedVec<T> d(n, batch), e(n - 1, batch), tau(n - 1, batch);

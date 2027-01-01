@@ -220,9 +220,10 @@ struct SelectionSettings {
     /// `BATCHLAS_SYEVX_SOFT_LOCK` (env_flag, default off): soft locking of converged LOBPCG columns.
     EnvValue syevx_soft_lock{};
 
-    /// `BATCHLAS_SYTRD_FORCE_LOCAL_SMALL` (env_truthy): forces the local-memory small-n path past
-    /// the tuning heuristic. It cannot force an unschedulable launch; the device gate still applies.
-    bool sytrd_force_local_small = false;
+    /// `BATCHLAS_SYTRD_FORCE_LOCAL_SMALL`: the reduction of a small matrix held in local memory, forced
+    /// on (env_truthy), forced off (env_falsy), or `std::nullopt` for the default. It cannot force an
+    /// unschedulable launch; the device gate still applies.
+    std::optional<bool> sytrd_force_local_small{};
 
     /// `BATCHLAS_SYTRD_FUSE_PANEL_UPDATE`: forced on (env_truthy), forced off (env_falsy), or
     /// `std::nullopt` to let the tuned default decide. A value that is neither reads as nullopt.

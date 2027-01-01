@@ -549,7 +549,11 @@ template <class Scalar, class Alg = alg::Default> using blocked_cfg = typename s
 // small n. Each step splits its m x m block over 2^k rows times P columns-mod-P, so the items stay busy as m
 // shrinks, and sums through local memory (a group reduction costs more than the step's arithmetic).
 // Leaves a, d, e and tau as sytrd_blocked_run does. t: sytrd_resident_slots elements of local memory.
-inline constexpr std::size_t kSytrdResidentBytes = 47 * 1024;  // under sm_89's 48 KB
+#if BATCHLAS_SYCL_IMPL_ACPP
+inline constexpr std::size_t kSytrdResidentBytes = 28 * 1024;  // Metal: 32 KB, 2 KB of it the launch's own
+#else
+inline constexpr std::size_t kSytrdResidentBytes = 46 * 1024;  // sm_89 refuses some launches just above
+#endif
 constexpr std::size_t sytrd_resident_slots(int n) { return static_cast<std::size_t>(n) * (n + 2) + 256; }
 template <class Scalar, class DV, class EV, class TV, class Loc>
 BATCHLAS_DEVICE_INLINE void sytrd_resident_run(const WorkGroup<256>& ex, const l3::Global<Scalar>& a, const DV& d, const EV& e, const TV& tau,
