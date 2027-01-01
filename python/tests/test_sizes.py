@@ -21,6 +21,12 @@ SIZES = [3, 9, 4, 1, 9, 5, 2, 6]
 SHAPES = [(3, 5), (9, 4), (4, 4), (1, 3), (6, 8), (9, 4), (2, 1), (7, 2), (8, 3)]
 
 
+@pytest.fixture(autouse=True)
+def more_padding(monkeypatch):
+    """A wider limit than the default, so that these small sizes share calls and get padded a lot."""
+    monkeypatch.setattr(_sizes, "_SPREAD", 2)
+
+
 def _hermitian(rng, n, dtype, scale=1.0):
     a = _rand(rng, (n, n), dtype)
     return ((a + _h(a)) * scale / 2).astype(dtype)
@@ -51,6 +57,20 @@ def test_products(dtype, trans_a, trans_b):
     v = [_rand(rng, (n,), dtype) for _, n in SHAPES]
     for x, y, got in zip(a, v, L.matvec(a, v, trans=trans_a), strict=True):
         _close(got, _op(x, trans_a) @ y, dtype, 10)
+
+
+def test_which_sizes_share_a_call(monkeypatch):
+    monkeypatch.undo()
+    calls = []
+
+    @_sizes.takes_sizes(_sizes.Identity(status=False))
+    def record(a):
+        calls.append(a.shape)
+        return a
+
+    for n, got in zip((8, 40, 32, 10, 31), record([np.eye(n) for n in (8, 40, 32, 10, 31)]), strict=True):
+        np.testing.assert_array_equal(got, np.eye(n))
+    assert sorted(calls) == [(1, 31, 31), (2, 10, 10), (2, 40, 40)]
 
 
 def test_one_matrix_for_every_item():

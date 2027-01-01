@@ -14,8 +14,9 @@ from typing import Any, Callable, Iterable
 
 import numpy as np
 
-# A padded group holds sizes down to 1 / _SPREAD of its largest one, on every axis.
-_SPREAD = 2
+# A padded group holds sizes down to 1 / _SPREAD of its largest one, on every axis. On an RTX 4090 1.25
+# beat 1, 1.5, 2, 4 and no limit in 7 of 10 mixes of sizes; the worst of the other three lost 17% to 1.
+_SPREAD = 1.25
 
 
 def _differ(value: Any) -> bool:
