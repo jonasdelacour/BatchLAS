@@ -347,6 +347,16 @@ TYPED_TEST(GetriCandidates, SaturatingBatchIsBitIdenticalToItsRepresentative) {
     }
 }
 
+// Past CUDA's 65535 work-groups in the batch's grid dimension the zeroing launch of C was refused.
+TYPED_TEST(GetriCandidates, BatchPastTheGridLimitIsBitIdentical) {
+    if (this->ctx->device().type != DeviceType::GPU) GTEST_SKIP() << "the grid ceiling is a GPU limit";
+    if (sizeof(typename TestFixture::T) > sizeof(float)) GTEST_SKIP() << "one type is enough for a batch of 0.6 GB";
+    const Spec s{32, 65536, 1, 5u};  // n * n fills a work-group, so each item takes one of its own
+    auto p = this->make(s);
+    this->run_pinned(gi::Blocked{}, p);
+    this->expect_inverted(p, name(gi::Blocked{}, s));
+}
+
 // §8.2 (R3): a pin is accepted exactly when the family's own driver launches.
 TYPED_TEST(GetriCandidates, CanRunEqualsLaunch) {
     using T = typename TestFixture::T;

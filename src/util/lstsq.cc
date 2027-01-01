@@ -64,7 +64,6 @@ void find_dependent_column(Queue& q, const View<Scalar>& R, int columns, Span<st
                            Span<const std::uint8_t> mask) {
     using Real = typename base_type<Scalar>::type;
     const std::ptrdiff_t ld = R.ld(), stride = R.stride();
-    const int rows = R.rows();
     const Scalar* r = R.data_ptr();
     std::int32_t* out = info.data();
     const Real tolerance = std::numeric_limits<Real>::epsilon() * static_cast<Real>(R.rows());
@@ -79,10 +78,7 @@ void find_dependent_column(Queue& q, const View<Scalar>& R, int columns, Span<st
             // Against its own column, so that columns of very different scale are no false alarm.
             Real largest(0);
             for (int i = 0; i <= j; ++i) largest = sycl::fmax(largest, magnitude(column[i]));
-            bool usable = magnitude(column[j]) > tolerance * largest;
-            // LAPACKE leaves a matrix with a NaN unfactored and says nothing, so look for it below R too.
-            for (int i = 0; i < rows; ++i) usable = usable && !sycl::isnan(magnitude(column[i]));
-            if (!usable) found = j + 1;
+            if (!(magnitude(column[j]) > tolerance * largest)) found = j + 1;
         }
         out[b] = found;
     });
@@ -147,6 +143,7 @@ Lstsq<Scalar> lstsq(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A
             else adjoint_into<Scalar>(q, A, F, mask);
             (void)geqrf(q, F, tau.to_span());
             find_dependent_column<Scalar>(q, F, small, info.to_span(), mask);
+            (void)flag_broken<Scalar>(q, A, info.to_span());
         }
         if (small > 0 && nrhs > 0) {
             const auto R = F(Slice(0, small), Slice()), top = C(Slice(0, small), Slice());

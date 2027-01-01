@@ -66,6 +66,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   on a GPU were refused before; a JAX one was copied to the CPU and came back as a NumPy array.
 - Python: `device="gpus"` in `batchlas.linalg` cuts a batch of NumPy arrays into equal parts and runs one on
   every GPU of the same model.
+- Python: a batch of NumPy arrays too large for the GPU's free memory runs in parts in `batchlas.linalg`,
+  one after another, and gives one result. It crashed, or took up to 30 times as long as the parts.
 - Python: `batchlas.linalg` calls from several threads run at the same time. A call from a second thread
   used to fail with `ApiMisuseError` once another thread had used the same device.
 - `linalg::copy_strided_into` copies a batch of matrices of any memory layout, such as a row-major array.
@@ -97,6 +99,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- `inv`, the native `getri` and the generalized eigensolver `sygvd` run more than 65535 matrices in one call on
+  a CUDA device. From some sizes on (seen at \f$n = 32\f$ and 64) such a call crashed the process.
 - Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
   not positive definite, is NaN in every result. It used to keep zeros, the right-hand side or old memory,
   and on a GPU often believable numbers with `info` 0. The other items are unaffected.
