@@ -59,6 +59,7 @@ CALLS = {
     "lstsq, vectors": lambda d: la.lstsq(matrices((2, 4), 3), matrices((2, 4), 1, 1)[..., 0], device=d),
     "lu": lambda d: la.lu(matrices((7,)), device=d),
     "qr": lambda d: la.qr(matrices((7,), 3), device=d),
+    "eigvals": lambda d: la.eigvals(matrices((7,)), device=d),
     "slogdet": lambda d: la.slogdet(matrices((7,)), device=d),
     "tril": lambda d: la.tril(matrices((7,)), -1, device=d),
     "norm": lambda d: la.norm(matrices((2, 4)), 1, device=d),

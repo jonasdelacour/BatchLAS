@@ -2,7 +2,7 @@
 
 > **Status:** current · checked 2026-12-28
 
-Each op that reads `BATCHLAS_<OP>_ROUTE` (29 ops, one `src/ops/<op>/choice.hh` each) chooses its
+Each op that reads `BATCHLAS_<OP>_ROUTE` (30 ops, one `src/ops/<op>/choice.hh` each) chooses its
 kernel in one place: `select::choose()` in `src/select/`, called from the op's own file. A choice is
 a value from a `std::variant` of kernel families; `can_run` decides correctness, and the op's rules
 and race rank the candidates for speed (@ref design_rules_and_race). Every op's families are in its

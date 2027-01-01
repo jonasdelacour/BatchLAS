@@ -187,7 +187,7 @@ target_sources(batchlas_selection_obj PRIVATE ops/potrs/kernels/potrs_trsm.cc op
 target_sources(batchlas_selection_obj PRIVATE ops/gesv/gesv.cc)
 target_sources(batchlas_selection_obj PRIVATE ops/gesvd/gesvd.cc)
 target_sources(batchlas_selection_obj PRIVATE ops/spmm/spmm.cc)
-target_sources(batchlas_selection_obj PRIVATE ops/syev/syev.cc)
+target_sources(batchlas_selection_obj PRIVATE ops/syev/syev.cc ops/geev/geev.cc)
 # The level-3 seven carry their own native kernels, and with a host netlib every native arm's
 # can_run needs a GPU (select::natives_run_on), so they build GPU-only (BATCHLAS_NO_CPU_OBJECT_LIBS)
 # in a library of their own: their CPU images were 590 of the backends link's 713 CPU-seconds and

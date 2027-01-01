@@ -335,6 +335,14 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
+    module.def("_linalg_eigvals", [](const DenseMatrix& a, const std::string& backend, const py::object& device) {
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            auto w = unlocked([&] { return linalg::eigvals(queue, typed<T>(a)); });
+            return out.vector(std::move(w), a.rows());
+        });
+    });
+
     module.def("_linalg_eigh", [](const DenseMatrix& a, const std::string& uplo, const std::string& backend,
                                   const py::object& device) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {

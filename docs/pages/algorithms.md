@@ -21,6 +21,7 @@ Derivations and pseudo-algorithms for the implemented methods. Performance: @ref
 | @subpage algo_stebz_stein "stebz, stein: bisection and inverse iteration" | Sturm-count bisection for eigenvalues, inverse iteration for eigenvectors. |
 | **Drivers** | |
 | @subpage algo_syev "syev: symmetric and Hermitian eigensolver drivers" | How reduction, tridiagonal solve and back-transform compose. |
+| @subpage algo_geev "geev: eigenvalues of general matrices" | Balancing, Hessenberg reduction and shifted QR in one work-group per matrix. |
 | @subpage algo_syevd "syevd: the in-kernel divide-and-conquer eigensolver" | sytrd, an in-group level-synchronous stedc and ormqr in one work-group. |
 | @subpage algo_sygvd "sygvd: generalized symmetric-definite eigenproblem" | Reduction to standard form via Cholesky and back-transform. |
 | @subpage algo_syevx "syevx: partial eigensolvers by Rayleigh-Ritz projection" | Subspace selection, projection and Ritz extraction. |

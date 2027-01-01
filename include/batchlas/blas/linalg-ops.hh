@@ -52,7 +52,7 @@
  * Every function here **enqueues and returns without waiting**, including the
  * value-returning ones: a returned matrix is readable only after `ctx.wait()`.
  * The exceptions are norm(), cond(), svd(), solve(), solve_spd(), solve_symmetric(),
- * inv(), qr(), slogdet(), lstsq(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
+ * inv(), qr(), slogdet(), lstsq(), eigvals(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
  * wait because they free local scratch on return. A
  * wrapper with more than one launch orders them itself, so an out-of-order Queue
  * is safe. Factorisations and solves return a per-item `info`, which is -1 for an item whose
@@ -615,6 +615,32 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
         return q.get_event();
     });
     detail::nan_where_failed(W, info);
+    return W;
+}
+
+/// @brief Returns the eigenvalues of a general (non-symmetric) A, in no particular order; A is not modified.
+///
+/// **Blocks** before returning (its internal copy of A must outlive the kernels). Eigenvalues that the
+/// iteration did not find are NaN, as are all those of an item with a NaN or an infinity in it.
+/// @param[in] ctx  queue; supplies the backend and the arena
+/// @param[in] A    batch of \f$n \times n\f$ matrices
+/// @return         complex vector of `n * batch_size` values, item \f$b\f$ at offset `b * n`
+/// @throws batchlas::invalid_argument if `A` is not square
+template <typename Scalar>
+inline UnifiedVector<std::complex<typename base_type<Scalar>::type>> eigvals(
+        Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A) {
+    ::batchlas::detail::require_square("eigvals", "A", A);
+    const auto mask = A.batch_mask();
+    auto W = detail::per_item<std::complex<typename base_type<Scalar>::type>>(
+        static_cast<size_t>(A.rows()) * static_cast<size_t>(A.batch_size()), mask);
+    auto work = detail::like(A);
+    (void)detail::ordered(ctx, [&](Queue& q) {
+        const auto work_v = work.view().with_batch_mask(mask);
+        (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, work_v, A);
+        (void)geev(q, work_v, W.to_span());
+        q.wait();  // ~Matrix frees `work` without waiting
+        return q.get_event();
+    });
     return W;
 }
 
