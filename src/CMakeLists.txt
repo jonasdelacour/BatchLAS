@@ -465,6 +465,7 @@ if(BATCHLAS_HAS_HOST_BACKEND AND BATCHLAS_HAS_LAPACKE AND BATCHLAS_HAS_CBLAS)
     target_link_libraries(${_batchlas_backends_lib}
         PRIVATE
         ${BATCHLAS_NETLIB_LINK_LIBRARIES}
+        ${CMAKE_DL_LIBS}
     )
 endif()
 

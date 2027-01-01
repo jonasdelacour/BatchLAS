@@ -12,6 +12,7 @@ set(BACKEND_ROCM_SOURCES)
 # definitions live in src/ops/, so dropping a vendor TU drops none of them.
 if(BATCHLAS_HAS_LAPACKE AND BATCHLAS_HAS_CBLAS)
     list(APPEND BACKEND_HOST_SOURCES
+        host_batch.cc
         netlib_lapack.cc
     )
 endif()

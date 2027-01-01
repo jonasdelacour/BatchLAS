@@ -238,6 +238,9 @@ set(CPU_SYCL_DEPENDENT_TESTS
     minibench_cli_tests
 )
 
+if(BATCHLAS_HAS_LAPACKE AND BATCHLAS_HAS_CBLAS)
+    list(APPEND TEST_TARGETS host_batch_tests)
+endif()
 # Add CPU SYCL-dependent tests only if CPU kernels will be compiled
 if(BATCHLAS_HAS_CPU_TARGET)
     list(APPEND TEST_TARGETS ${CPU_SYCL_DEPENDENT_TESTS})
@@ -672,6 +675,10 @@ function(batchlas_add_test_target test_name)
         # auto-detected kernel. OpenBLAS picks the kernel in its library
         # constructor, before main(), so this has to come from the environment.
         list(APPEND _env "OPENBLAS_CORETYPE=${BATCHLAS_OPENBLAS_CORETYPE}")
+    endif()
+    if(test_name STREQUAL "host_batch_tests")
+        # CI runs every test on one thread, and this one is about several.
+        list(APPEND _env "OMP_NUM_THREADS=4" "OPENBLAS_NUM_THREADS=4")
     endif()
     foreach(_entry IN LISTS _entries)
         if(_host_only_idx EQUAL -1)
