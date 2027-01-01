@@ -27,7 +27,11 @@ returns NumPy arrays. Conventions:
   than raising: one bad item does not discard the rest of the batch. Check it, e.g.
   ``np.all(result.info == 0)``. An item that failed, for example because its matrix holds a NaN
   or is singular, is NaN in every result. ``qr`` cannot fail and has no ``info``; ``slogdet``
-  gives sign 0 for a singular item.
+  gives sign 0 for a singular item. ``lu_solve`` and ``cho_solve`` return ``x`` alone: ``info``
+  came with the factors.
+- **Many solves with the same matrices.** Factor them once with ``lu`` or ``cholesky``, then call
+  ``lu_solve`` or ``cho_solve`` for every new right-hand side. On a GPU, give ``lu`` or ``cholesky`` a
+  PyTorch, JAX or CuPy array, so that the factors stay there; NumPy ones are copied for every call.
 - **Triangles.** ``lower=True`` (the default) reads the lower triangle.
 - ``backend=`` and ``device=`` mean what they mean everywhere else in ``batchlas``.
 - **All graphics cards at once.** ``device="gpus"`` cuts the batch into equal parts, runs one on
@@ -84,6 +88,7 @@ __all__ = [
     "SolveResult",
     "add",
     "axpby",
+    "cho_solve",
     "cholesky",
     "cond",
     "divide",
@@ -94,6 +99,7 @@ __all__ = [
     "inv",
     "lstsq",
     "lu",
+    "lu_solve",
     "matmul",
     "matrix_function",
     "matvec",
@@ -450,9 +456,9 @@ def _may_be_large(values: Any) -> bool:
     return count * _ROOM * 2 * side**2 * max((8, *(array.itemsize for array in arrays))) > _ALWAYS_FITS
 
 
-def _splits(second: str | None = None) -> Any:
-    """Gives a function ``device="gpus"``, and cuts a batch that does not fit in the GPU's memory. ``second``
-    names its other operand, if it has one."""
+def _splits(*others: str) -> Any:
+    """Gives a function ``device="gpus"``, and cuts a batch that does not fit in the GPU's memory. ``others``
+    names its operands besides ``a``."""
 
     def decorate(function: Any) -> Any:
         signature = inspect.signature(function)
@@ -464,16 +470,16 @@ def _splits(second: str | None = None) -> Any:
                 return function(*args, **kwargs)
             options = signature.bind(*args, **kwargs).arguments
             options.pop("device", None)
-            names = [name for name in ("a", second) if options.get(name) is not None]
+            names = [name for name in ("a", *others) if options.get(name) is not None]
             operands = [options.pop(name) for name in names]
             if any(map(_on_gpu, operands)):
                 if device != "gpus":
                     return function(*args, **kwargs)
                 raise ValueError("a call on a GPU array runs on that GPU; leave out device=")
-            cores = [2] * len(operands)
-            if second == "x" or (function.__name__.startswith(("solve", "lstsq")) and len(operands) > 1
-                                 and np.ndim(operands[1]) in (1, np.ndim(operands[0]) - 1)):
-                cores[1] = 1
+            cores = [1 if name in ("x", "pivots") else 2 for name in names]
+            solves = function.__name__.startswith(("solve", "lstsq", "_lu_solve", "_cho_solve"))
+            if solves and len(operands) > 1 and np.ndim(operands[-1]) in (1, np.ndim(operands[0]) - 1):
+                cores[-1] = 1
             devices = [device]
             if device == "gpus":
                 gpus = _ext._equal_gpus()
@@ -762,6 +768,55 @@ def lu(a: Any, *, backend: str = "auto", device: str | None = None) -> LUResult:
     left = _Batched(a, backend, device)
     factors, pivots, info = _ext._linalg_lu(left.handle, *left.queue)
     return LUResult(left.out(factors, 2), left.out(pivots, 1), left.out(info, 0))
+
+
+@_splits("pivots", "b")
+def _lu_solve(a: Any, pivots: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> Any:
+    on_gpu = _any_on_gpu(a, pivots)
+    left, right, vector = _rhs(a, b, backend, device)
+    expected = tuple(_asarray(a).shape[:-1])
+    rows = _ext._linalg_integers_from_dlpack(pivots.__dlpack__(stream=1), *left.queue) if on_gpu else np.asarray(pivots)
+    if rows.shape != expected:
+        raise ValueError(f"pivots have shape {rows.shape}; expected {expected}, one per row of every factor")
+    if rows.dtype.kind not in "iu":
+        raise TypeError(f"pivots must be integers, got {rows.dtype}")
+    rows = np.broadcast_to(rows, left.batch_shape + expected[-1:]).reshape(math.prod(left.batch_shape), expected[-1])
+    x = _ext._linalg_lu_solve(left.handle, rows, right.handle, _trans(trans), *left.queue)
+    return _squeeze_column(right.out(x, 2), vector)
+
+
+def lu_solve(factors: LUResult | tuple[Any, Any], b: Any, *, trans: Any = "n", backend: str = "auto",
+             device: str | None = None) -> np.ndarray:
+    """``x`` with ``op(a) x = b`` from ``factors = lu(a)``, without factoring ``a`` again.
+
+    ``factors`` can also be the pair ``(lu, pivots)``; SciPy's 0-based pivots need ``+ 1``. ``b`` and
+    ``trans`` as solve(). ``x`` is NaN for an item that ``lu`` reported in ``info``.
+    """
+    if not isinstance(factors, tuple) or len(factors) < 2:
+        raise TypeError("factors must be what lu() returned, or the pair (lu, pivots)")
+    return _lu_solve(factors[0], factors[1], b, trans=trans, backend=backend, device=device)
+
+
+@_splits("b")
+def _cho_solve(a: Any, b: Any, *, lower: bool = True, backend: str = "auto", device: str | None = None) -> Any:
+    left, right, vector = _rhs(a, b, backend, device)
+    x = _ext._linalg_cho_solve(left.handle, right.handle, _uplo(lower), *left.queue)
+    return _squeeze_column(right.out(x, 2), vector)
+
+
+def cho_solve(factor: CholeskyResult | Any, b: Any, *, lower: bool = True, backend: str = "auto",
+              device: str | None = None) -> np.ndarray:
+    """``x`` with ``a x = b`` from ``factor = cholesky(a)``, without factoring ``a`` again.
+
+    ``factor`` can also be the triangular array alone. Give the same ``lower`` as to cholesky(): only
+    that triangle is read, so the other value gives a wrong ``x`` without an error. ``b`` as solve_spd().
+    ``x`` is NaN for an item that ``cholesky`` reported in ``info``.
+    """
+    if isinstance(factor, CholeskyResult):
+        factor = factor.factor
+    elif isinstance(factor, tuple):
+        raise TypeError("factor must be what cholesky() returned or its array; give lower= separately")
+    return _cho_solve(factor, b, lower=lower, backend=backend, device=device)
 
 
 @_splits()

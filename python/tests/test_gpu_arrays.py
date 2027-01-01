@@ -132,6 +132,39 @@ def test_subset(stand_in, dtype):
         _same(L.eigvalsh(stand_in(a), **options), L.eigvalsh(a, **options, device="cpu"))
 
 
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("batch", [(), (3,), (2, 3)])
+def test_solves_with_factors(stand_in, dtype, batch):
+    general, spd = _rand(batch + (6, 6), dtype), _spd(batch + (6, 6), dtype)
+    f, c = L.lu(general, device="cpu"), L.cholesky(spd, device="cpu")
+    given = L.LUResult(*map(stand_in, f))
+    for rhs in (_rand(batch + (6, 2), dtype, 2), _rand(batch + (6,), dtype, 2), _rand((6,), dtype, 2)):
+        for trans in "ntc":
+            _same(L.lu_solve(given, stand_in(rhs), trans=trans), L.lu_solve(f, rhs, trans=trans, device="cpu"))
+        _same(L.cho_solve(L.CholeskyResult(*map(stand_in, c)), stand_in(rhs)), L.cho_solve(c, rhs, device="cpu"))
+    want = L.lu_solve(f, rhs, device="cpu")
+    for pivots in _layouts(f.pivots):
+        for dtype_of_pivots in (np.int32, np.int64):
+            pair = stand_in(f.lu), stand_in(pivots.astype(dtype_of_pivots, copy=False))
+            _same(L.lu_solve(pair, stand_in(rhs)), want)
+
+
+def test_solves_with_factors_refuse_bad_pivots(stand_in):
+    f = L.lu(_rand((3, 4, 4), np.float64), device="cpu")
+    b = stand_in(np.ones((3, 4)))
+    for bad in (0, 5):
+        pivots = f.pivots.copy()
+        pivots[2, 1] = bad
+        with pytest.raises(ValueError, match="pivots must be 1-based"):
+            L.lu_solve((stand_in(f.lu), stand_in(pivots)), b)
+    with pytest.raises(ValueError, match="pivots have shape"):
+        L.lu_solve((stand_in(f.lu), stand_in(f.pivots[:2])), b)
+    with pytest.raises(TypeError, match="int32 or int64"):
+        L.lu_solve((stand_in(f.lu), stand_in(f.pivots.astype(np.float64))), b)
+    with pytest.raises(ValueError, match="one operand is on a GPU"):
+        L.lu_solve((stand_in(f.lu), f.pivots), b)
+
+
 def test_one_against_a_batch(stand_in):
     one, many = _spd((4, 4), np.float64), _rand((2, 3, 4, 4), np.float64)
     vector = _rand((4,), np.float64)
@@ -237,6 +270,16 @@ def test_library(library, dtype):
     x = get(L.solve(put(general), put(b)).x)
     np.testing.assert_allclose(general @ x, b, rtol=0, atol=100 * tol)
     np.testing.assert_allclose(get(L.matmul(put(general), put(b[0, 0]))), general @ b[0, 0], rtol=0, atol=tol)
+    f, c = L.lu(put(general)), L.cholesky(put(a))
+    for rhs in (b, b[..., 0], b[0, 0, :, 0]):  # matrices, vectors, and one vector for all
+        x, y = L.lu_solve(f, put(rhs)), L.cho_solve(c, put(rhs))
+        assert is_there(x) and is_there(y)
+        column = rhs if rhs is b else rhs[..., None]
+        x, y = (get(z) if rhs is b else get(z)[..., None] for z in (x, y))
+        np.testing.assert_allclose(general @ x, np.broadcast_to(column, x.shape), rtol=0, atol=100 * tol)
+        np.testing.assert_allclose(a @ y, np.broadcast_to(column, y.shape), rtol=0, atol=100 * tol)
+    part = L.lu_solve((f.lu[1, ::2], f.pivots[1, ::2]), put(b[1, ::2].copy()))  # pivots with gaps in memory
+    np.testing.assert_allclose(general[1, ::2] @ get(part), b[1, ::2], rtol=0, atol=100 * tol)
     q, r = L.qr(put(general))
     assert is_there(q) and is_there(r)
     np.testing.assert_allclose(get(q) @ get(r), general, rtol=0, atol=tol)

@@ -61,6 +61,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Python: on Linux without an NVIDIA card, `import batchlas` no longer prints AdaptiveCpp's two warnings
   about missing GPU drivers. With a card in the computer they still appear.
 - Python: `linalg.eigh(a, b)` and `linalg.eigvalsh(a, b)` solve the generalized eigenproblem, as in SciPy.
+- Python: `linalg.lu_solve(linalg.lu(a), b)` and `linalg.cho_solve(linalg.cholesky(a), b)` solve with factors
+  computed before, so repeated solves with the same matrices factor them only once.
 - Python: `linalg.matmul`, `matvec`, `solve`, `solve_spd` and `solve_triangular` use an operand without batch
   axes for every item of the other one.
 - Python: `batchlas.linalg` takes PyTorch, JAX and CuPy arrays that are on an NVIDIA GPU and returns
