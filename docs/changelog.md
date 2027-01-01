@@ -60,6 +60,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   different sizes in one call, and checks it against SciPy.
 - Python: on Linux without an NVIDIA card, `import batchlas` no longer prints AdaptiveCpp's two warnings
   about missing GPU drivers. With a card in the computer they still appear.
+- Python: `python -m batchlas` checks an installation. It solves a small batch on every device and, if no
+  GPU is used, says why.
 - Python: `linalg.eigh(a, b)` and `linalg.eigvalsh(a, b)` solve the generalized eigenproblem, as in SciPy.
 - Python: `linalg.lu_solve(linalg.lu(a), b)` and `linalg.cho_solve(linalg.cholesky(a), b)` solve with factors
   computed before, so repeated solves with the same matrices factor them only once.
@@ -108,6 +110,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- Python: a program whose first BatchLAS calls come from several threads, as with `device="gpus"`, no longer
+  hangs when the package was built with pybind11 2.11 (the version in Ubuntu 24.04).
 - `inv`, the native `getri` and the generalized eigensolver `sygvd` run more than 65535 matrices in one call on
   a CUDA device. From some sizes on (seen at \f$n = 32\f$ and 64) such a call crashed the process.
 - Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
