@@ -5,6 +5,7 @@
 #include <batchlas/blas/extensions.hh>
 #include <batchlas/blas/functions.hh>
 #include <batchlas/blas/matrix.hh>
+#include <batchlas/device/lapack/sytrd.hh>
 #include <batchlas/util/env.hh>
 #include <batchlas/util/sycl-device-queue.hh>
 #include <batchlas/util/sycl-span.hh>
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include <batchlas/backend_config.h>
+#include <src/queue.hh>
 #include <src/select/vendor.hh>
 #include <tests/test_utils.hh>
 #include <tests/eigen_verify.hh>
@@ -91,6 +93,14 @@ void expect_spectrum(const MatrixView<Scalar, MatrixFormat::Dense>& A0, Vector<S
                      std::optional<verify::Slack> slack = std::nullopt, std::span<const int> items = {}) {
     expect_values_err<Scalar>(A0.rows(), spectrum_error(A0, d, e, items), slack);
 }
+
+// Pins sytrd_blocked's path: "resident" the local-memory reduction, else a latrd panel implementation.
+struct SytrdRoute {
+    ScopedEnvVar local, latrd;
+    explicit SytrdRoute(const std::string& r)
+        : local("BATCHLAS_SYTRD_FORCE_LOCAL_SMALL", r == "resident" ? "1" : "0"),
+          latrd("BATCHLAS_LATRD_IMPL", r == "resident" ? nullptr : r.c_str()) {}
+};
 
 template <typename Real, Backend B>
 struct SytrdBlockedConfig {
@@ -215,10 +225,138 @@ TYPED_TEST(SytrdBlockedTest, RandomSymmetricLower33) {
 }
 #endif
 
+#if BATCHLAS_HAS_CUDA_BACKEND || BATCHLAS_HAS_ROCM_BACKEND || BATCHLAS_HAS_SYCL_BACKEND
+namespace {
+#if BATCHLAS_HAS_CUDA_BACKEND
+constexpr Backend kGpu = Backend::CUDA;
+#elif BATCHLAS_HAS_ROCM_BACKEND
+constexpr Backend kGpu = Backend::ROCM;
+#else
+constexpr Backend kGpu = Backend::SYCL;
+#endif
+
+// max |A - Q T Q^H| / (n ||A||_max eps) of item b, from the packed reflectors, in double.
+template <typename Scalar>
+double reduction_error(const MatrixView<Scalar, MatrixFormat::Dense>& A0, const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                       Vector<Scalar>& d, Vector<Scalar>& e, Vector<Scalar>& tau, int b) {
+    using C = std::complex<double>;
+    const int n = A0.rows();
+    const auto at = [&](const auto& M, int r, int c) { return C(M.data_ptr()[std::size_t(b) * M.stride() + std::size_t(c) * M.ld() + r]); };
+    std::vector<C> M(std::size_t(n) * n), v(n);
+    for (int i = 0; i < n; ++i) M[i + i * n] = C(d(i, b));
+    for (int i = 0; i + 1 < n; ++i) M[i + 1 + i * n] = C(e(i, b)), M[i + (i + 1) * n] = std::conj(C(e(i, b)));
+    for (int i = n - 2; i >= 0; --i) {
+        std::fill(v.begin(), v.end(), C(0));
+        v[i + 1] = 1;
+        for (int r = i + 2; r < n; ++r) v[r] = at(A, r, i);
+        const C t(tau(i, b));
+        for (int c = 0; c < n; ++c) {
+            C s = 0;
+            for (int r = 0; r < n; ++r) s += std::conj(v[r]) * M[r + c * n];
+            for (int r = 0; r < n; ++r) M[r + c * n] -= t * v[r] * s;
+        }
+        for (int r = 0; r < n; ++r) {
+            C s = 0;
+            for (int c = 0; c < n; ++c) s += M[r + c * n] * v[c];
+            for (int c = 0; c < n; ++c) M[r + c * n] -= std::conj(t) * s * std::conj(v[c]);
+        }
+    }
+    double err = 0, scale = 0;
+    for (int c = 0; c < n; ++c)
+        for (int r = c; r < n; ++r) {
+            const C x = r == c ? C(at(A0, r, c).real()) : at(A0, r, c);
+            err = verify::nanmax(err, std::abs(M[r + c * n] - x));
+            scale = std::max(scale, std::abs(x));
+        }
+    return err / (n * scale * verify::eps<Scalar>());
+}
+
+// The largest order the local-memory reduction holds.
+template <typename Scalar>
+int resident_ceiling(const Queue& q) {
+    const std::size_t cap = std::min(device::detail::kSytrdResidentBytes, batchlas::device::local_mem_bytes(q->get_device(), 256));
+    int n = 1;
+    while (device::detail::sytrd_resident_slots(n + 1) * sizeof(Scalar) <= cap) ++n;
+    return n;
+}
+
+// The default route at n: graded items, padded storage, the unread triangle NaN. Only the blocked
+// path writes the workspace, so its fill says which one ran. `copies`: every item is item 0.
+template <typename Scalar>
+void expect_resident(Queue& q, int n, int batch, bool resident, bool copies = false) {
+    SCOPED_TRACE(::testing::Message() << "n=" << n << " batch=" << batch << " bytes=" << sizeof(Scalar));
+    using Real = typename base_type<Scalar>::type;
+    const int distinct = copies ? 1 : batch;
+    const auto R = Matrix<Scalar, MatrixFormat::Dense>::Random(n, n, /*hermitian=*/true, distinct, /*seed=*/20270101 + n);
+    auto A0 = test_support::padded<Scalar>(n, n, distinct);
+    auto A = test_support::padded<Scalar>(n, n, batch);
+    const Scalar nan = Scalar(std::numeric_limits<Real>::quiet_NaN());
+    for (int b = 0; b < batch; ++b)
+        for (int c = 0; c < n; ++c)
+            for (int r = 0; r < n; ++r) {
+                const int s = copies ? 0 : b;
+                const Scalar x = R.data_ptr()[std::size_t(s) * R.stride() + std::size_t(c) * R.ld() + r] *
+                                 Real(std::pow(10.0, -3.0 * (r + c) / (2.0 * n)) * (s + 1));
+                A.data_ptr()[std::size_t(b) * A.stride() + std::size_t(c) * A.ld() + r] = r >= c ? x : nan;
+                if (b < distinct) A0.data_ptr()[std::size_t(b) * A0.stride() + std::size_t(c) * A0.ld() + r] = r >= c ? x : nan;
+            }
+    Vector<Scalar> d(n, batch), e(n - 1, batch), tau(n - 1, batch);
+    constexpr std::byte kFill{0x7f};
+    UnifiedVector<std::byte> ws(sytrd_blocked_buffer_size<kGpu, Scalar>(q, A, d, e, tau, Uplo::Lower, 32), kFill);
+    sytrd_blocked<kGpu, Scalar>(q, A, d, e, tau, Uplo::Lower, ws.to_span(), 32).wait();
+    EXPECT_EQ(std::all_of(ws.begin(), ws.end(), [&](std::byte x) { return x == kFill; }), resident) << "which path ran";
+    for (int b = 0; b < distinct; ++b) EXPECT_LT(reduction_error<Scalar>(A0, A, d, e, tau, b), 2.0) << "item " << b;
+    int differ = 0, pads = 0;
+    for (int b = 0; b < batch; ++b) {
+        const Scalar* const item = A.data_ptr() + std::size_t(b) * A.stride();
+        for (int c = 0; c < n; ++c)
+            for (int r = n; r < A.ld(); ++r) pads += !test_support::same_bits(item[std::size_t(c) * A.ld() + r], test_support::poison<Scalar>());
+        if (!copies) continue;
+        for (int i = 0; i < n; ++i)
+            differ += !test_support::same_bits(d(i, b), d(i, 0)) ||
+                      (i + 1 < n && !(test_support::same_bits(e(i, b), e(i, 0)) && test_support::same_bits(tau(i, b), tau(i, 0))));
+    }
+    EXPECT_EQ(pads, 0) << "elements written past the n rows";
+    EXPECT_EQ(differ, 0) << "copies of one matrix reduced differently";
+}
+}  // namespace
+
+template <typename T>
+class SytrdResidentTest : public ::testing::Test {};
+#if BATCHLAS_HAS_DEVICE_FP64
+using SytrdResidentTypes = ::testing::Types<float, double, std::complex<float>, std::complex<double>>;
+#else
+using SytrdResidentTypes = ::testing::Types<float, std::complex<float>>;
+#endif
+TYPED_TEST_SUITE(SytrdResidentTest, SytrdResidentTypes);
+
+// The local-memory reduction is the default from n = 33 to the largest matrix that fits, and the
+// blocked path takes over one past it.
+TYPED_TEST(SytrdResidentTest, ReducesUpToItsCeiling) {
+    if (Queue probe; probe.device().type != DeviceType::GPU) GTEST_SKIP() << "GPU only";
+    Queue q(Device("gpu"), true);
+    const int top = resident_ceiling<TypeParam>(q);
+    ASSERT_GT(top, 33);
+    for (int n : {33, 37, top}) expect_resident<TypeParam>(q, n, 5, true);
+    expect_resident<TypeParam>(q, top + 1, 5, false);
+    // fp64 goes back to the blocked path past batch 128.
+    expect_resident<TypeParam>(q, 33, 128, true);
+    expect_resident<TypeParam>(q, 33, 129, sizeof(typename base_type<TypeParam>::type) < 8);
+}
+
+TYPED_TEST(SytrdResidentTest, CopiesInASaturatingBatchAreBitIdentical) {
+    if (Queue probe; probe.device().type != DeviceType::GPU) GTEST_SKIP() << "GPU only";
+    Queue q(Device("gpu"), true);
+    const ScopedEnvVar pin("BATCHLAS_SYTRD_FORCE_LOCAL_SMALL", "1");
+    expect_resident<TypeParam>(q, 35, 1100, true, /*copies=*/true);
+}
+#endif
+
 // The latrd panel's ||x|| when the squares of the entries leave the float range: the same
 // Hermitian matrix at 2^0 (control), 2^-70 and 2^-76 (squares near 2^-140 and 2^-152, subnormal
 // or zero; double 2^-520 and 2^-830), padded storage. Both latrd paths pinned: legacy (the panel body latrd_lower_run) and
-// grid (3 work-groups at n = 96 on CUDA; Metal and the host never take it and run legacy).
+// grid (3 work-groups at n = 96 on CUDA; Metal and the host never take it and run legacy). "resident"
+// is the local-memory reduction (float at n = 96; double does not fit and repeats the default panel).
 // BREAK (2026-11-21, apple_m5_max, Backend::SYCL float): latrd_lower_run's unscaled sum of
 // squares gives spectrum error 0.82 relative at both 2^-70 and 2^-76 (Metal flushes the
 // subnormal squares); the power-of-two scaled norm passes all three. BREAK (2026-11-21, RTX 4090,
@@ -230,9 +368,9 @@ TYPED_TEST(SytrdBlockedTest, LatrdPanelNormSurvivesSquaresBelowTheNormalRange) {
     const Matrix<Real, MatrixFormat::Dense> R =
         Matrix<Real, MatrixFormat::Dense>::Random(n, n, /*hermitian=*/true, batch, /*seed=*/20261121);
     const std::array<int, 3> exps = std::is_same_v<Real, float> ? std::array{0, -70, -76} : std::array{0, -520, -830};
-    for (const char* latrd : {"legacy", "grid"})
+    for (const char* latrd : {"legacy", "grid", "resident"})
     for (int scale_exp : exps) {
-        ScopedEnvVar impl("BATCHLAS_LATRD_IMPL", latrd);
+        const SytrdRoute pin(latrd);
         SCOPED_TRACE(::testing::Message() << "latrd " << latrd << ", entries scaled by 2^" << scale_exp);
         Matrix<Real, MatrixFormat::Dense> A0 = test_support::padded<Real>(n, n, batch);
         Matrix<Real, MatrixFormat::Dense> A = test_support::padded<Real>(n, n, batch);
@@ -262,8 +400,8 @@ TYPED_TEST(SytrdBlockedTest, RankOneNoiseDecaysThroughSubnormals) {
     using Real = typename TestFixture::ScalarType;
     constexpr Backend B = TestFixture::BackendType;
     const int n = 64, batch = 4, nb = 8;
-    for (const char* latrd : {"legacy", "grid"}) {
-        ScopedEnvVar impl("BATCHLAS_LATRD_IMPL", latrd);
+    for (const char* latrd : {"legacy", "grid", "resident"}) {
+        const SytrdRoute pin(latrd);
         SCOPED_TRACE(::testing::Message() << "latrd " << latrd);
         Matrix<Real, MatrixFormat::Dense> A0 = test_support::padded<Real>(n, n, batch);
         Matrix<Real, MatrixFormat::Dense> A = test_support::padded<Real>(n, n, batch);
@@ -378,7 +516,7 @@ void run_latrd_grid_case(int n, int batch, int nb, const char* impl) {
     UnifiedVector<std::byte> ws(ws_bytes, std::byte{0});
 
     {
-        ScopedEnvVar latrd_impl("BATCHLAS_LATRD_IMPL", impl);
+        const SytrdRoute pin(impl);
         sytrd_blocked<B, Scalar>(*ctx, A, d, e, tau, Uplo::Lower, ws.to_span(), nb).wait();
     }
     ctx->wait();

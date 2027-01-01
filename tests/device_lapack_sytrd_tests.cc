@@ -603,9 +603,11 @@ template <class Scalar> void expect_blocked_size(int n) {
     const std::size_t dots = 256 + 2 * kNB, symv = 9 * std::size_t(n);  // the panel's, after vip and wip
     const std::size_t cap = (batchlas::device::Arith<Scalar>::is_complex ? 24 : 16) * 1024;
     const std::size_t panel = 2 * kNB + ((2 * kNB + symv) * s <= cap ? std::max(dots, symv) : dots);
+    const std::size_t whole = std::size_t(n) * (n + 2) + 256;  // the matrix in local memory, v, w and the partial sums
+    const std::size_t tile = whole * s <= batchlas::device::detail::kSytrdResidentBytes ? whole : stage;
     const auto got = batchlas::device::buffer_size<batchlas::device::routine::sytrd<Uplo::Lower>, BlockedTier, Scalar>(n);
     EXPECT_EQ(got.global_bytes, r16(wc + n * s)) << "n=" << n;
-    EXPECT_EQ(got.local_bytes, r16(std::max(stage, panel) * s)) << "n=" << n;
+    EXPECT_EQ(got.local_bytes, r16(std::max(tile, panel) * s)) << "n=" << n;
 }
 TEST(DeviceApiSytrdTier, BlockedBufferSizeIsWvwAndStage) {
     expect_blocked_size<float>(33);

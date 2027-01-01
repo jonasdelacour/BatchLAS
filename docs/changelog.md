@@ -90,6 +90,11 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   tables. The first tens of calls of a new shape run different kernels, wait for the queue, and can
   differ in the last bits. Winners are kept in `~/.cache/batchlas`. Set `BATCHLAS_SELECT=rules` for a
   choice that never varies. CPU queues take the fixed rules.
+- Faster `syev` (`eigh`, `eigvalsh`) on GPUs for float matrices of order 33 to 106 and complex float to 74:
+  the reduction to tridiagonal form runs in local memory. On an RTX 4090 at batch 128 eigenvectors take about
+  0.7 and eigenvalues alone 0.5 of the time, and the gain shrinks as the batch grows. Results differ in the
+  last bits ([measurements](perf/syev.md#syev-resident-reduction)).
+- `device::stedc` and `device::syevd` return 1 whenever the tridiagonal holds a NaN or an infinity.
 - Faster at odd and prime sizes on NVIDIA GPUs: eigenvectors of 105 x 105 matrices take about half the
   time. Some kernels ran one thread per work-group there, which also slowed `sygvd`, `orgqr` and `getri`.
 - \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,

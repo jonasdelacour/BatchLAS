@@ -339,6 +339,32 @@ Before is `85abb0b`, after `17e863d`, both vendor-free, RTX 4090, race settled, 
 slower, and 275 random shapes over all ops average 0.987. Two tiny random shapes got slower by 1 to 3 µs:
 `getrs` float \f$n = 3\f$ with 105 right-hand sides (15.8 to 19.1 µs) and `gesvd` cfloat 3 x 2 (11.4 to 12.8 µs).
 
+## syev: the reduction in local memory {#syev-resident-reduction}
+
+For \f$n > 32\f$ `blocked` reduced to tridiagonal form in about 70 launches, most of a small call's time. Where the whole
+matrix fits in local memory, `sytrd_blocked` now runs one kernel, one matrix per 256-item work-group
+(`detail::sytrd_resident_run` in `device/lapack/sytrd.hh`, which `device::sytrd`, `device::syev` and `device::syevd`
+share). Each step spreads the trailing block over \f$2^k\f$ rows times \f$256 / 2^k\f$ column classes and sums through local
+memory, because a group reduction costs more than the step's arithmetic.
+
+It fits to \f$n\f$ = 106 (float), 74 (cfloat and double) and 50 (cdouble) at 46 KB, above which sm_89 refuses some
+launches. AdaptiveCpp takes 28 KB, for Metal's 32. `BATCHLAS_SYTRD_FORCE_LOCAL_SMALL` = 0 or 1 pins it off or on.
+
+Time of `syev` with it over without (`9f661eaa`, vendor-free, `blocked`, second pass). Each cell spans \f$n\f$ = 33 to the limit:
+
+| device, call | batch 128 | 512 | 2048 | 8192 |
+|---|---|---|---|---|
+| RTX 4090, float V | 0.68-0.72 | 0.78-0.82 | 0.87-0.94 | 0.85-0.91 |
+| RTX 4090, float N | 0.45-0.50 | 0.50-0.62 | 0.71-0.83 | 0.62-0.79 |
+| RTX 4090, cfloat V | 0.63-0.68 | 0.76-0.83 | 0.89-1.00 | 0.89-0.98 |
+| RTX 4090, cfloat N | 0.43-0.49 | 0.58-0.69 | 0.79-1.01 | 0.76-0.96 |
+| M5 Max, float and cfloat V | 0.61-0.86 | 0.56-0.91 | 0.90-0.94 | |
+| M5 Max, float and cfloat N | 0.45-0.61 | 0.71-0.79 | 0.76-0.85 | |
+
+Batches 1 and 16 on the 4090 lie in the range of 128. It updates both triangles, twice the blocked path's arithmetic, so
+fp64 on the 4090 (1:64) gains at batch 128 (0.85-0.94) and loses at 512 (up to 1.08 double, 1.26 cdouble): past batch 128
+double and cdouble keep the blocked path. A GPU with full-rate fp64 is unmeasured.
+
 ## syev: open debts and unmeasured items
 
 **Workspace footprint (open defect).** `syev_cta` \f$n = 32\f$ with vectors needs 1.5–2.2 MiB per matrix (about 500×

@@ -119,9 +119,9 @@ void load_selection(SelectionSettings& s) {
     set_if_present(s.select_mode, "BATCHLAS_SELECT");
     set_if_present(s.race_cache, "BATCHLAS_RACE_CACHE");
 
-    set_if_present(s.sytrd_force_local_small, "BATCHLAS_SYTRD_FORCE_LOCAL_SMALL", truthy);
-
     // Tri-state: a spelling that is neither on nor off resets it to the tuned default.
+    set_if_present(s.sytrd_force_local_small, "BATCHLAS_SYTRD_FORCE_LOCAL_SMALL",
+                   [](const char* name) { return env_flag(std::getenv(name)); });
     set_if_present(s.sytrd_fuse_panel_update, "BATCHLAS_SYTRD_FUSE_PANEL_UPDATE",
                    [](const char* name) { return env_flag(std::getenv(name)); });
 }

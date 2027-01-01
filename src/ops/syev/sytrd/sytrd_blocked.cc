@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <batchlas/device.hh>
+#include <batchlas/device/lapack/sytrd.hh>
 #include <batchlas/util/group-collectives.hh>
 #include <src/select/vendor.hh>
 #include <batchlas/blas/extensions.hh>
@@ -24,6 +25,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <stdexcept>
 #include <type_traits>
@@ -310,6 +312,36 @@ Event sytrd_lower_local_small_legacy(Queue& q,
     return q.get_event();
 }
 
+// The whole reduction in one launch, each matrix in local memory (device::sytrd's own small-n path).
+// evidence: docs/perf/syev.md#syev-resident-reduction
+template <typename Scalar>
+bool sytrd_resident_fits(const Queue& q, int n) {
+    const std::size_t bytes = device::sytrd_resident_elems<Scalar>(n) * sizeof(Scalar);
+    return bytes > 0 && q.device().type == DeviceType::GPU && q.device().supports_sub_group_size(32) &&
+           q.device().get_property(DeviceProperty::MAX_WORK_GROUP_SIZE) >= 256 &&
+           bytes <= device::local_mem_bytes(q->get_device(), 256);
+}
+template <typename Scalar> class SytrdResidentKernel;
+template <typename Scalar>
+Event sytrd_resident(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& a, const VectorView<Scalar>& d, const VectorView<Scalar>& e,
+                     const VectorView<Scalar>& tau, const std::uint8_t* mask) {
+    const int n = a.rows(), batch = a.batch_size(), ld = a.ld();
+    const std::ptrdiff_t stride = a.stride();
+    Scalar* const ap = a.data_ptr();
+    (void)q->submit([&](sycl::handler& h) {
+        sycl::local_accessor<Scalar, 1> tile(sycl::range<1>(device::sytrd_resident_elems<Scalar>(n)), h);
+        batchlas::impl::parallel_for<SytrdResidentKernel<Scalar>>(
+            h, sycl::nd_range<1>(static_cast<std::size_t>(batch) * 256, 256), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(32) {
+                const int b = static_cast<int>(it.get_group_linear_id());
+                if (mask != nullptr && mask[b] == 0) return;  // I1: before the first barrier
+                device::detail::sytrd_resident_run(device::WorkGroup<256>{it}, device::l3::Global<Scalar>{ap + b * stride, ld, n, n},
+                                                   device::item(d, b), device::item(e, b), device::item(tau, b),
+                                                   tile.template get_multi_ptr<sycl::access::decorated::yes>().get());
+            });
+    });
+    return q.get_event();
+}
+
 // ---------------------------------------------------------------------------
 // restore_tridiag_lower
 // ---------------------------------------------------------------------------
@@ -449,8 +481,17 @@ Event sytrd_blocked_impl(Queue& ctx,
         }
     }
 
+    const std::optional<bool> local_small = batchlas::settings().selection.sytrd_force_local_small;
+    // It updates both triangles: twice the arithmetic of the blocked path, which loses once a batch of
+    // fp64 items is bound by arithmetic (measured on a 1:64 GPU only).
+    const bool resident_default = sizeof(typename base_type<Scalar>::type) < 8 || batch <= 128;
+    if (local_small.value_or(resident_default) && sytrd_resident_fits<Scalar>(ctx, n)) {
+        BATCHLAS_KERNEL_TRACE_SCOPE("sytrd_blocked.resident");
+        return sytrd_resident<Scalar>(ctx, A, D, E, TAU, mask_p);
+    }
+
     if (n <= 64) {
-        const bool force_local = batchlas::settings().selection.sytrd_force_local_small;
+        const bool force_local = local_small.value_or(false);
         const bool debug_small = batchlas::settings().diagnostics.debug_sytrd_small;
 
         const size_t local_mem_bytes = ctx.device().get_property(DeviceProperty::LOCAL_MEM_SIZE);

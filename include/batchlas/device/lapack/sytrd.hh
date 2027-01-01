@@ -545,6 +545,140 @@ template <class Scalar, l3::Config Alg> struct sytrd_cfg_of<Scalar, Alg> {
 };
 template <class Scalar, class Alg = alg::Default> using blocked_cfg = typename sytrd_cfg_of<Scalar, Alg>::type;
 
+// xSYTD2 UPLO = 'L' with the whole matrix in local memory, 256 items: the Blocked tier's path for a
+// small n. Each step splits its m x m block over 2^k rows times P columns-mod-P, so the items stay busy as m
+// shrinks, and sums through local memory (a group reduction costs more than the step's arithmetic).
+// Leaves a, d, e and tau as sytrd_blocked_run does. t: sytrd_resident_slots elements of local memory.
+#if BATCHLAS_SYCL_IMPL_ACPP
+inline constexpr std::size_t kSytrdResidentBytes = 28 * 1024;  // Metal: 32 KB, 2 KB of it the launch's own
+#else
+inline constexpr std::size_t kSytrdResidentBytes = 46 * 1024;  // sm_89 refuses some launches just above
+#endif
+constexpr std::size_t sytrd_resident_slots(int n) { return static_cast<std::size_t>(n) * (n + 2) + 256; }
+template <class Scalar, class DV, class EV, class TV, class Loc>
+BATCHLAS_DEVICE_INLINE void sytrd_resident_run(const WorkGroup<256>& ex, const l3::Global<Scalar>& a, const DV& d, const EV& e, const TV& tau,
+                                            const Loc& t) {
+    using Ar = Arith<Scalar>;
+    using R = real_t<Scalar>;
+    const int n = a.m, lid = ex.lid();
+    const Loc v = t + n * n, w = v + n, part = w + n;
+    const auto rows_log2 = [](int m) BATCHLAS_DEVICE_BODY {  // 2^k >= m, 16 <= 2^k <= 256
+        int k = 4;
+        while ((1 << k) < m) ++k;
+        return k;
+    };
+    {
+        const int k = rows_log2(n), r = lid & ((1 << k) - 1), P = 256 >> k;
+        if (r < n)
+            for (int c = lid >> k; c < n; c += P) {
+                const Scalar x = r >= c ? a(r, c) : Ar::conj(a(c, r));
+                t[r + c * n] = r == c ? Ar::make(Ar::re(x), R(0)) : x;
+            }
+    }
+    ex.barrier(Mem::Local);
+    constexpr int G = 8;  // the items that sum one dot product
+    const auto sum_parts = [&]() BATCHLAS_DEVICE_BODY {
+        ex.barrier(Mem::Local);
+        Scalar acc = part[0];
+        for (int g = 1; g < G; ++g) acc += part[g];
+        return acc;
+    };
+    for (int i = 0; i < n - 1; ++i) {
+        const int s = i + 1, m = n - s;
+        const Loc x = t + s + i * n, blk = t + s + s * n;
+        const auto norm2 = [&, m](R sc) BATCHLAS_DEVICE_BODY {
+            if (lid < G) {
+                R acc = R(0);
+                for (int k = 1 + lid; k < m; k += G) {
+                    const Scalar xk = x[k];
+                    const R re = Ar::re(xk) * sc, im = Ar::im(xk) * sc;
+                    acc += Ar::is_complex ? re * re + im * im : re * re;
+                }
+                part[lid] = Ar::make(acc, R(0));
+            }
+            return Ar::re(sum_parts());
+        };
+        // ||x||; only a sum near under- or overflow (or 0) takes larfg_lanes' scaling by 2^-e.
+        using L = std::numeric_limits<R>;
+        constexpr R lo = L::min() / (L::epsilon() * L::epsilon()), hi = L::max() * L::epsilon();
+        const R ssq = norm2(R(1));
+        R xnorm;
+        if (ssq > lo && ssq < hi) {
+            xnorm = sycl::sqrt(ssq);
+        } else {
+            ex.barrier(Mem::Local);
+            if (lid < G) {
+                R mag = R(0);
+                for (int k = 1 + lid; k < m; k += G) mag = sycl::fmax(mag, sycl::fmax(sycl::fabs(Ar::re(x[k])), sycl::fabs(Ar::im(x[k]))));
+                part[lid] = Ar::make(mag, R(0));
+            }
+            ex.barrier(Mem::Local);
+            R xmax = R(0);
+            for (int g = 0; g < G; ++g) xmax = sycl::fmax(xmax, Ar::re(part[g]));
+            const int xexp = pow2_exponent(xmax);
+            ex.barrier(Mem::Local);
+            xnorm = sycl::sqrt(norm2(sycl::ldexp(R(1), -xexp))) * sycl::ldexp(R(1), xexp);
+        }
+        const Scalar alpha = x[0];
+        const auto h = larfg_scalars<alg::PhaseN1>(alpha, xnorm, m);
+        const bool live = !(h.tau == Scalar(0));
+        ex.barrier(Mem::Local);
+        if (lid == 0) {
+            e(i) = h.beta;
+            tau(i) = h.tau;
+            v[0] = Scalar(1);
+        } else if (lid < m) {
+            const Scalar vk = live ? Ar::mul(x[lid], h.scale) : Scalar(x[lid]);
+            v[lid] = vk;
+            x[lid] = vk;
+        }
+        ex.barrier(Mem::Local);
+        if (!live) continue;
+        // w := tau A v, w -= tau/2 (v^H w) v, A -= v w^H + w v^H (both triangles).
+        const int k = rows_log2(m), r = lid & ((1 << k) - 1), P = 256 >> k, c0 = lid >> k;
+        if (r < m) {
+            Scalar acc = Ar::zero();
+#pragma unroll 4
+            for (int c = c0; c < m; c += P) Ar::mac(acc, blk[r + c * n], v[c]);
+            part[lid] = acc;
+        }
+        ex.barrier(Mem::Local);
+        if (lid < m) {
+            Scalar acc = part[lid];
+            for (int p = 1; p < P; ++p) acc += part[lid + (p << k)];
+            w[lid] = Ar::mul(acc, h.tau);
+        }
+        ex.barrier(Mem::Local);
+        if (lid < G) {
+            Scalar acc = Ar::zero();
+            for (int q = lid; q < m; q += G) Ar::mac_conj(acc, v[q], w[q]);
+            part[lid] = acc;
+        }
+        const Scalar a2 = Ar::mul(Scalar(R(-0.5)) * h.tau, sum_parts());
+        if (lid < m) w[lid] = w[lid] + Ar::mul(a2, v[lid]);
+        ex.barrier(Mem::Local);
+        if (r < m) {
+            const Scalar vr = v[r], wr = w[r];
+#pragma unroll 4
+            for (int c = c0; c < m; c += P) {
+                const Scalar y = blk[r + c * n] - her2_term<arith::Native>(vr, Scalar(w[c]), wr, Scalar(v[c]));
+                blk[r + c * n] = Ar::is_complex && r == c ? Ar::make(Ar::re(y), R(0)) : y;
+            }
+        }
+        ex.barrier(Mem::Local);
+    }
+    ex.barrier(Mem::Global);
+    const int k = rows_log2(n), r = lid & ((1 << k) - 1), P = 256 >> k;
+    if (r < n)
+        for (int c = lid >> k; c < n; c += P) {
+            if (r == c + 1) a(r, c) = e(c);
+            else if (r + 1 == c) a(r, c) = Ar::conj(e(r));
+            else if (r >= c) a(r, c) = t[r + c * n];
+            if (r == c) d(r) = t[r + c * n];
+        }
+    ex.barrier(Mem::Global);
+}
+
 // The Blocked tier's workspace: W (n x NB, ld n), v and wcol (n each) in global memory; in local
 // memory one slot, which the panel (vip and wip, NB each, then its dot products or latrd_symv's
 // accumulators) and the L3 stage take in turn. latrd_symv runs on 256 items while that slot is at most 16 KB
@@ -553,14 +687,15 @@ template <class Scalar, class Alg = alg::Default> using blocked_cfg = typename s
 template <int NB, class Scalar, class Cfg = blocked_cfg<Scalar>> struct sytrd_blocked_plan {
     Plan plan{};
     WsSlot<Scalar> w{}, v{}, wc{}, smem{};
-    bool symv;
+    bool symv, resident;
     constexpr explicit sytrd_blocked_plan(int n)
         : w(plan.take<Scalar>(WsSpace::Global, static_cast<std::size_t>(n) * NB)), v(plan.take<Scalar>(WsSpace::Global,
                                                                                                        n)),
           wc(plan.take<Scalar>(WsSpace::Global, n)),
-          symv(Cfg::threads == 256 && (2 * NB + latrd_symv_slots(Cfg::threads, n)) * sizeof(Scalar) <= (Arith<Scalar>::is_complex ? 24 : 16) * 1024) {
+          symv(Cfg::threads == 256 && (2 * NB + latrd_symv_slots(Cfg::threads, n)) * sizeof(Scalar) <= (Arith<Scalar>::is_complex ? 24 : 16) * 1024),
+          resident(Cfg::threads == 256 && sytrd_resident_slots(n) * sizeof(Scalar) <= kSytrdResidentBytes) {
         const std::size_t panel = std::max(latrd_dot_slots(Cfg::threads, NB), symv ? latrd_symv_slots(Cfg::threads, n) : 0);
-        smem = plan.take<Scalar>(WsSpace::Local, std::max<std::size_t>(l3::smem_elems<Cfg>(), 2 * NB + panel));
+        smem = plan.take<Scalar>(WsSpace::Local, std::max<std::size_t>(resident ? sytrd_resident_slots(n) : l3::smem_elems<Cfg>(), 2 * NB + panel));
     }
 };
 
@@ -577,6 +712,11 @@ BATCHLAS_DEVICE_INLINE void sytrd_blocked_run(const WorkGroup<WG>& ex, const l3:
     using Ar = Arith<Scalar>;
     const int n = a.m, lda = a.ld;
     const sytrd_blocked_plan<NB, Scalar, Cfg> plan(n);
+    if constexpr (Cfg::threads == 256)
+        if (plan.resident) {
+            sytrd_resident_run(ex, a, d, e, tau, carve_local(ws, plan.smem).get());
+            return;
+        }
     Scalar* const wp = carve_global(ws, plan.w);
     Scalar* const vp = carve_global(ws, plan.v);
     Scalar* const wcp = carve_global(ws, plan.wc);
@@ -618,6 +758,16 @@ BATCHLAS_DEVICE_INLINE void sytrd_blocked_run(const WorkGroup<WG>& ex, const l3:
 }
 
 }  // namespace detail
+
+/// @brief The elements of local memory `tier::Blocked` holds a whole n x n matrix in, or 0 past the
+/// order it does so for.
+/// @tparam Scalar the matrix's scalar type
+/// @param n the order
+/// @ingroup api_device_lowlevel
+template <class Scalar> constexpr std::size_t sytrd_resident_elems(int n) {
+    const std::size_t k = detail::sytrd_resident_slots(n);
+    return k * sizeof(Scalar) <= detail::kSytrdResidentBytes ? k : 0;
+}
 
 namespace routine {
 /// @brief The routine tag of `sytrd` (xSYTRD / xHETRD) for `with_tier`, `launch` and
