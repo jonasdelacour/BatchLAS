@@ -60,6 +60,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   different sizes in one call, and checks it against SciPy.
 - Python: on Linux without an NVIDIA card, `import batchlas` no longer prints AdaptiveCpp's two warnings
   about missing GPU drivers. With a card in the computer they still appear.
+- Python: `python -m batchlas` checks an installation. It solves a small batch on every device and, if no
+  GPU is used, says why.
 - Python: `linalg.eigh(a, b)` and `linalg.eigvalsh(a, b)` solve the generalized eigenproblem, as in SciPy.
 - Python: `linalg.lu_solve(linalg.lu(a), b)` and `linalg.cho_solve(linalg.cholesky(a), b)` solve with factors
   computed before, so repeated solves with the same matrices factor them only once.

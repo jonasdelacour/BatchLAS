@@ -239,7 +239,7 @@ benchmarks join `all`, so leave it `OFF` in trees you iterate on. Measurement ru
 
 ```bash
 cmake -S . -B build -DBATCHLAS_BUILD_PYTHON=ON && cmake --build build -j8
-PYTHONPATH="$PWD/build/python" python3 -c "import batchlas; print(batchlas.available_backends())"
+PYTHONPATH="$PWD/build/python" python3 -m batchlas       # checks every device
 PYTHONPATH="$PWD/build/python" python3 -m pytest python/tests
 ```
 
@@ -259,8 +259,10 @@ installed, and no GPU is needed to build. It is not published yet; build and ins
 rattler-build build --recipe packaging/conda -c conda-forge      # about 16 min on 4 cores
 conda create -n batchlas -c ./output -c conda-forge batchlas
 conda activate batchlas
-python -c "import batchlas; print(batchlas.available_devices())"
+python -m batchlas
 ```
+
+The last command solves a small batch on every device it finds. If it doesn't use a GPU, it says why.
 
 The same package runs on a CPU and on an NVIDIA GPU: kernels are compiled for the device at first
 launch and kept on disk. A GPU needs a driver for CUDA 13 (580 or newer). The first call of a new shape

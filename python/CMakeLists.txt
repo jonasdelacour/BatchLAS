@@ -67,6 +67,7 @@ set_target_properties(_batchlas PROPERTIES
 
 set(BATCHLAS_PY_PACKAGE_FILES
     batchlas/__init__.py
+    batchlas/__main__.py
     batchlas/_api.py
     batchlas/_options.py
     batchlas/_quiet.py
