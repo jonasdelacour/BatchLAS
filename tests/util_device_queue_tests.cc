@@ -16,6 +16,7 @@
 #include <src/select/vendor.hh>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -532,6 +533,66 @@ TEST(QueueTest, EmptyNdRangeInCommandGroupFollowsEarlierWork) {
     sycl::free(src, sq);
     sycl::free(dst, sq);
 }
+
+// A plain 2- or 3-D range is launched in explicit groups with a rounded-up global size: every id runs
+// exactly once and none outside, for prime extents, extents under one group, and a batch over the
+// 65535-group limit of dimension 0.
+class PlainRange2DKernel;
+class PlainRange3DKernel;
+TEST(QueueTest, PlainMultiDimRangeRunsEveryIdOnce) {
+    int devices_run = 0;
+    for (const char* dev : {"cpu", "gpu"}) {
+        std::optional<Queue> q;
+        try {
+            q.emplace(Device(dev), true);
+        } catch (const std::exception&) {
+            continue;
+        }
+        ++devices_run;
+        sycl::queue& sq = batchlas::sycl_queue(*q);
+        const auto check = [&](std::size_t b, std::size_t c, std::size_t r, auto launch) {
+            const std::size_t n = b * c * r, pad = 1024;
+            int* hits = sycl::malloc_shared<int>(n + pad, sq);
+            std::fill(hits, hits + n + pad, 0);
+            (*q)->submit([&](sycl::handler& h) { launch(h, hits); });
+            q->wait();
+            const auto wrong = std::count_if(hits, hits + n, [](int x) { return x != 1; }) +
+                               std::count_if(hits + n, hits + n + pad, [](int x) { return x != 0; });
+            EXPECT_EQ(wrong, 0) << dev << " range " << b << " x " << c << " x " << r;
+            sycl::free(hits, sq);
+        };
+        using Atomic = sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::device>;
+        for (const auto [b, m] : {std::pair<std::size_t, std::size_t>{1, 1}, {3, 5}, {7, 73 * 73}, {128, 41}, {5, 257}, {70001, 3}, {70001, 256}})
+            check(b, 1, m, [&, m = m, b = b](sycl::handler& h, int* hits) {
+                batchlas::impl::parallel_for<PlainRange2DKernel>(h, sycl::range<2>(b, m), [=](sycl::id<2> i) { Atomic(hits[i[0] * m + i[1]])++; });
+            });
+        for (const auto [b, c, r] : {std::array<std::size_t, 3>{1, 1, 1}, {3, 5, 2}, {2, 97, 97}, {70001, 2, 3}, {70001, 16, 16}})
+            check(b, c, r, [&, b = b, c = c, r = r](sycl::handler& h, int* hits) {
+                batchlas::impl::parallel_for<PlainRange3DKernel>(h, sycl::range<3>(b, c, r),
+                                                                [=](sycl::id<3> i) { Atomic(hits[(i[0] * c + i[1]) * r + i[2]])++; });
+            });
+    }
+    if (devices_run == 0) GTEST_SKIP() << "no device";
+}
+
+#if BATCHLAS_SYCL_IMPL_DPCPP
+// The group itself: never one item for a prime extent (DPC++'s own choice on CUDA), and within the
+// CUDA limits for a huge batch.
+TEST(QueueTest, GroupedRangeShape) {
+    for (std::size_t n = 1; n <= 300; ++n) {
+        const auto s = batchlas::impl::grouped_range(sycl::range<2>(128, n * n));
+        EXPECT_GE(s.get_local_range().size(), 128u) << n;
+        const auto t = batchlas::impl::grouped_range(sycl::range<3>(128, n, n));
+        EXPECT_GE(t.get_local_range().size(), 64u) << n;
+    }
+    for (const std::size_t n : {1u, 31u, 97u, 1024u}) {
+        const auto s = batchlas::impl::grouped_range(sycl::range<3>(1u << 20, n, n));
+        EXPECT_LE(s.get_group_range()[0], 65535u) << n;
+        EXPECT_LE(s.get_local_range()[0], 64u) << n;
+        EXPECT_LE(s.get_local_range().size(), 1024u) << n;
+    }
+}
+#endif
 
 // A null pointer argument reads null although the kernel before it, in the same command buffer,
 // bound a buffer at that argument's slot. acpp Metal bound nothing for a null pointer, so the
