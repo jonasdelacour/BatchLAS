@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Native batched GETRI in one launch, one matrix per work-group, all in local memory; item t solves one
-// column alone, so the solves need no barrier. The inverse X takes half a matrix beyond the factors: its
-// upper half overwrites L once the forward solves are done, which lets more groups share an SM. With
+// Native batched GETRI in one launch, one matrix per work-group: the factors and the inverse X are
+// both in local memory and item t solves one column alone, so the solves need no barrier. With
 // A^-1 = U^-1 L^-1 F, item t takes the column of F whose 1 is in row t: L^-1 e_t is zero above row t,
 // so a sub-group starts at its own first row. evidence: docs/perf/lu.md#getri-fused
 
@@ -36,10 +35,9 @@ template <typename Scalar> constexpr int fused_padded_rows(int n) {
     return (n + kFusedRows<Scalar> - 1) / kFusedRows<Scalar> * kFusedRows<Scalar>;
 }
 
-// The factors, padded rows x n, and the lower half of X, n + 1 rows of an odd width: no bank conflicts.
-constexpr int fused_half_width(int n) { return (n + 1) / 2 | 1; }
+// X and LU, each padded rows x n, and the reciprocal diagonal.
 template <typename Scalar> constexpr std::size_t fused_elems(int n) {
-    return static_cast<std::size_t>(fused_padded_rows<Scalar>(n)) * n + static_cast<std::size_t>(n + 1) * fused_half_width(n);
+    return static_cast<std::size_t>(fused_padded_rows<Scalar>(n)) * (2 * static_cast<std::size_t>(n) + 1);
 }
 
 }  // namespace
@@ -61,7 +59,7 @@ Event getri_fused_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::De
 
     const Device dev = native::require_launchable(ctx, "getri_fused", A, {.square = true}, C);
     getri_check_operands<Scalar>("getri_fused", A, C, pivots);
-    const int n = A.rows(), batch = A.batch_size(), W = getri_fused_wg(n), nr = fused_padded_rows<Scalar>(n), h = (n + 1) / 2, w = fused_half_width(n);
+    const int n = A.rows(), batch = A.batch_size(), W = getri_fused_wg(n), nr = fused_padded_rows<Scalar>(n);
     const int max_wg = static_cast<int>(dev.get_property(DeviceProperty::MAX_WORK_GROUP_SIZE));
     if (!getri_fused_fits<Scalar>(n, resident::device_slm_budget(device::local_mem_bytes(ctx->get_device(), W)), max_wg))
         throw batchlas::unsupported("getri_fused: order " + std::to_string(n) + " does not fit this device's local memory");
@@ -76,22 +74,20 @@ Event getri_fused_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::De
     const std::size_t ints = static_cast<std::size_t>(n) + 2;
     const std::size_t elems = (resident::hole_padded(fused_elems<Scalar>(n) * sizeof(D) + ints * sizeof(int)) - ints * sizeof(int)) / sizeof(D);
 
-    (void)ctx->submit([&](sycl::handler& cgh) {
-        sycl::local_accessor<D, 1> tile(sycl::range<1>(elems), cgh);
-        sycl::local_accessor<int, 1> ints_slm(sycl::range<1>(ints), cgh);  // the columns' items, a division flag, info
+    (void)ctx->submit([&](sycl::handler& h) {
+        sycl::local_accessor<D, 1> tile(sycl::range<1>(elems), h);
+        sycl::local_accessor<int, 1> ints_slm(sycl::range<1>(ints), h);  // the columns' items, a division flag, info
         batchlas::impl::parallel_for<GetriFusedKernel<Scalar>>(
-            cgh, sycl::nd_range<1>(static_cast<std::size_t>(batch) * W, W), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(32) {
+            h, sycl::nd_range<1>(static_cast<std::size_t>(batch) * W, W), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(32) {
                 const int b = static_cast<int>(it.get_group_linear_id());
                 if (mask != nullptr && mask[b] == 0) return;  // I1: before the first barrier
                 const device::RtGroup<> ex(it);
                 const int t = ex.lid();
                 const D* const a = ap + b * stride_a;
-                const auto LU = tile.template get_multi_ptr<sycl::access::decorated::yes>().get();
-                const auto P = LU + static_cast<std::ptrdiff_t>(nr) * n;
+                const auto X = tile.template get_multi_ptr<sycl::access::decorated::yes>().get();
+                const auto LU = X + static_cast<std::ptrdiff_t>(nr) * n, rd = LU + static_cast<std::ptrdiff_t>(nr) * n;
                 const auto owner = ints_slm.template get_multi_ptr<sycl::access::decorated::yes>().get();
                 const auto info = device::atomic_min_slot(&ints_slm[n + 1]);
-                // X(i, c), i >= c, folded into P: column c is a strided run of it, or for c >= h a contiguous one.
-                const auto lower = [=](int i, int c) BATCHLAS_DEVICE_BODY { return c < h ? P + (i + 1) * w + c : P + (c - h) * w + i - h; };
 
                 if (ex.leader()) owner[n] = 0;
                 info.reset(ex);
@@ -104,67 +100,59 @@ Event getri_fused_dispatch(Queue& ctx, const MatrixView<Scalar, MatrixFormat::De
                         if (r >= n) r -= n, ++c;
                     }
                 };
-                each_element([&](int r, int c) BATCHLAS_DEVICE_BODY {
-                    D v = a[r + static_cast<std::ptrdiff_t>(c) * lda];
-                    if (r == c) {
-                        const bool zero = Ar::is_zero(v);  // an exact zero, as ?GETRI reports it
-                        if (zero) info.offer(r + 1);
-                        v = Ar::recip(v);
-                        // A reciprocal that overflows: the whole matrix divides instead.
-                        if (!zero && !Ar::isfinite(v))
-                            sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
-                                             sycl::access::address_space::local_space>(ints_slm[n]).store(1);
-                    }
-                    LU[r + c * nr] = v;
-                });
-                if (t < n)
+                each_element([&](int r, int c) BATCHLAS_DEVICE_BODY { LU[r + c * nr] = a[r + static_cast<std::ptrdiff_t>(c) * lda]; });
+                if (t < n) {
+                    const D u = a[t + static_cast<std::ptrdiff_t>(t) * lda];
+                    const D inv = Ar::recip(u);
+                    const bool zero = Ar::is_zero(u);  // an exact zero, as ?GETRI reports it
+                    if (zero) info.offer(t + 1);
+                    rd[t] = inv;
+                    // A reciprocal that overflows: the whole matrix divides instead.
+                    if (!zero && !Ar::isfinite(inv))
+                        sycl::atomic_ref<int, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
+                                         sycl::access::address_space::local_space>(ints_slm[n]).store(1);
                     owner[device::laswp_index<device::Direct::Backward>(
                         device::vec(piv + static_cast<std::ptrdiff_t>(b) * n, n), 0, n, t)] = t;
+                }
                 ex.barrier(device::Mem::Local);
 
-                // acc -= M(i0 : i0 + R, k) x(k) for k in [lo, hi); rows past n hold no data and no result.
-                const auto eliminate = [&](D (&acc)[R], int i0, int lo, int hi, const auto& x) BATCHLAS_DEVICE_BODY {
-                    for (int k = lo; k < hi; ++k) {
-                        const D xk = Ar::neg(x(k));
-                        const auto m = LU + i0 + k * nr;
+                if (t < n) {
+                    const bool divide = owner[n] != 0;
+                    // acc -= M(i0 : i0 + R, k) x(k) for k in [lo, hi); rows past n hold no data and no result.
+                    const auto eliminate = [&](D (&acc)[R], int i0, int lo, int hi) BATCHLAS_DEVICE_BODY {
+                        for (int k = lo; k < hi; ++k) {
+                            const D xk = Ar::neg(D(X[k * n + t]));
+                            const auto m = LU + i0 + k * nr;
 BATCHLAS_UNROLL_FULL
-                        for (int r = 0; r < R; ++r) Ar::mac(acc[r], D(m[r]), xk);
-                    }
-                };
-                const int first = t / 32 * 32;  // uniform over the sub-group, and a multiple of R
-                const auto y = [&](int k) BATCHLAS_DEVICE_BODY { return k < t ? Ar::zero() : D(*lower(k, t)); };
-                if (t < n)
+                            for (int r = 0; r < R; ++r) Ar::mac(acc[r], D(m[r]), xk);
+                        }
+                    };
+                    const int first = t / 32 * 32;  // uniform over the sub-group, and a multiple of R
                     for (int i0 = first; i0 < n; i0 += R) {
                         D acc[R];
 BATCHLAS_UNROLL_FULL
                         for (int r = 0; r < R; ++r) acc[r] = i0 + r == t ? Ar::one() : Ar::zero();
-                        eliminate(acc, i0, first, i0, y);
+                        eliminate(acc, i0, first, i0);
 BATCHLAS_UNROLL_FULL
                         for (int s = 0; s < R; ++s)
                             if (i0 + s < n) {
-                                if (i0 + s >= t) *lower(i0 + s, t) = acc[s];
+                                X[(i0 + s) * n + t] = acc[s];
                                 const D xs = Ar::neg(acc[s]);
 BATCHLAS_UNROLL_FULL
                                 for (int r = s + 1; r < R; ++r) Ar::mac(acc[r], D(LU[i0 + r + (i0 + s) * nr]), xs);
                             }
                     }
-                ex.barrier(device::Mem::Local);  // L is done with: X above the diagonal takes its place, transposed
-
-                if (t < n) {
-                    const bool divide = owner[n] != 0;
-                    const auto x = [&](int k) BATCHLAS_DEVICE_BODY { return k < t ? LU + t + k * nr : lower(k, t); };
                     for (int i0 = nr - R; i0 >= 0; i0 -= R) {
                         D acc[R];
 BATCHLAS_UNROLL_FULL
-                        for (int r = 0; r < R; ++r) acc[r] = i0 + r < n ? y(i0 + r) : Ar::zero();
-                        eliminate(acc, i0, sycl::min(i0 + R, n), n, [&](int k) BATCHLAS_DEVICE_BODY { return D(*x(k)); });
+                        for (int r = 0; r < R; ++r) acc[r] = i0 >= first && i0 + r < n ? D(X[(i0 + r) * n + t]) : Ar::zero();
+                        eliminate(acc, i0, sycl::min(i0 + R, n), n);
 BATCHLAS_UNROLL_FULL
                         for (int s = R - 1; s >= 0; --s)
                             if (i0 + s < n) {
                                 const int i = i0 + s;
-                                acc[s] = divide ? Ar::div(acc[s], D(a[i + static_cast<std::ptrdiff_t>(i) * lda]))
-                                                : Ar::mul(acc[s], D(LU[i + i * nr]));
-                                *x(i) = acc[s];
+                                acc[s] = divide ? Ar::div(acc[s], D(LU[i + i * nr])) : Ar::mul(acc[s], D(rd[i]));
+                                X[i * n + t] = acc[s];
                                 const D xs = Ar::neg(acc[s]);
 BATCHLAS_UNROLL_FULL
                                 for (int r = 0; r < s; ++r) Ar::mac(acc[r], D(LU[i0 + r + i * nr]), xs);
@@ -173,10 +161,7 @@ BATCHLAS_UNROLL_FULL
                 }
                 ex.barrier(device::Mem::Local);
                 D* const c0 = cp + b * stride_c;
-                each_element([&](int r, int c) BATCHLAS_DEVICE_BODY {
-                    const int s = owner[c];
-                    c0[r + static_cast<std::ptrdiff_t>(c) * ldc] = r < s ? LU[s + r * nr] : *lower(r, s);
-                });
+                each_element([&](int r, int c) BATCHLAS_DEVICE_BODY { c0[r + static_cast<std::ptrdiff_t>(c) * ldc] = X[r * n + owner[c]]; });
                 if (info_ptr != nullptr && ex.leader()) info_ptr[b] = static_cast<std::int32_t>(info.or_zero());
             });
     });

@@ -196,7 +196,10 @@ column \f$\pi(i) = T_1(T_2(\cdots T_r(i)))\f$: \f$i\f$ walked backwards through 
   triangular inverse and no workspace; the cost is two \f$n\f$-column `trsm` calls. \f$C\f$ must
   not alias \f$A\f$
   ([`src/ops/getri/kernels/getri_blocked.cc:195-200`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getri/kernels/getri_blocked.cc#L197-L202)).
-- The routes are `blocked` and `vendor` (cuBLAS `getriBatched`, rocSOLVER, LAPACKE);
+- `fused` does the same in one kernel for a matrix that fits in local memory. Work-item \f$t\f$ solves the
+  column of \f$P\f$ whose 1 is in row \f$t\f$, so \f$L^{-1} e_t\f$ is zero above row \f$t\f$ and the forward
+  solve starts there (`src/ops/getri/kernels/getri_fused.cc`, [timings](../perf/lu.md#getri-fused)).
+- The routes are `blocked`, `fused` and `vendor` (cuBLAS `getriBatched`, rocSOLVER, LAPACKE);
   `can_run` is at [`src/ops/getri/getri.cc:48-60`](https://github.com/jonasdelacour/BatchLAS/blob/f37b12ee415cb887872c59b85cbd01a2d06586a3/src/ops/getri/getri.cc#L48-L60).
 
 ## inv: composition

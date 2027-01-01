@@ -185,12 +185,11 @@ protected:
         if (std::holds_alternative<gi::Fused>(c) && !fused_holds(rows)) return false;
         return rows == cols && rows >= 1 && batch >= 1 && !het;
     }
-    // Fused's local memory in bytes: the factors, rows padded to the register strip, half an inverse at an
-    // odd width, and n + 2 ints.
+    // Fused's local memory in bytes: two n-wide tiles and the reciprocal diagonal, rows padded to the
+    // register strip, and n + 2 ints.
     static std::size_t fused_bytes(int n) {
         const int strip = sizeof(RealOf<T>) == 4 ? 8 : 4;
-        return (std::size_t((n + strip - 1) / strip * strip) * n + std::size_t(n + 1) * (((n + 1) / 2) | 1)) * sizeof(T) +
-               (n + 2) * sizeof(int);
+        return std::size_t((n + strip - 1) / strip * strip) * (2 * n + 1) * sizeof(T) + (n + 2) * sizeof(int);
     }
     bool fused_holds(int n) const {
         const auto d = select::device_of<B>(*this->ctx);

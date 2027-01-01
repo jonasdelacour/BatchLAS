@@ -92,6 +92,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   choice that never varies. CPU queues take the fixed rules.
 - Faster at odd and prime sizes on NVIDIA GPUs: eigenvectors of 105 x 105 matrices take about half the
   time. Some kernels ran one thread per work-group there, which also slowed `sygvd`, `orgqr` and `getri`.
+- Faster `getri`, and so `inv`, for small and medium matrices on GPUs: one kernel (`fused`) inverts a
+  matrix that fits in local memory. On an RTX 4090 it takes half the time of the older kernel, or less, at
+  batch 128, in float up to order 107 and in complex float up to 75 (@ref perf_lu).
 - \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,
   `posv`, `potrs`, `potri` and `trsm` threw; `sytrf`, `sysv`, `sygvd` and `syfn` left `info` unwritten;
   on the CPU `potrf`, `getrf`, `syev` and `syevx` reported a negative `info`, because LAPACK refuses a

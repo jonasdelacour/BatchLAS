@@ -5,11 +5,11 @@
 > The `tuned/` tables quoted below, and `batchlas_tune` which made them, were removed on 2026-12-28; rules
 > and a race choose now. They stay here as the evidence for the rules ([where they are](README.md#perf-index-the-removed-tables)).
 
-Routing rules and the measurements behind them for native `getrf` (`tiny`, `cta`, `blocked`), `getrs` (`cta`, `blocked`), `getri` (`blocked`), `gesv` (`tiny`, `blocked`) and their shared row-interchange kernels. Machine: RTX 4090 (128 SMs, 97,280 B local memory per work-group, ~1008 GB/s). Every timed row was checked against a host oracle with its resolved route read back. Older evidence uses retired spellings (`native:cta`, `vendor:auto`); they are not valid pins.
+Routing rules and the measurements behind them for native `getrf` (`tiny`, `cta`, `blocked`), `getrs` (`cta`, `blocked`), `getri` (`fused`, `blocked`), `gesv` (`tiny`, `blocked`) and their shared row-interchange kernels. Machine: RTX 4090 (128 SMs, 97,280 B local memory per work-group, ~1008 GB/s). Every timed row was checked against a host oracle with its resolved route read back. Older evidence uses retired spellings (`native:cta`, `vendor:auto`); they are not valid pins.
 
 ## Selection
 
-- **Families** (`src/ops/<op>/choice.hh`, tie-break order): getrf `tiny`, `cta`, `blocked`, `vendor`; getrs `cta` (fused narrow-RHS), `blocked` (composition), `vendor`; getri `blocked`, `vendor`; gesv `tiny`, `blocked`. None has fields.
+- **Families** (`src/ops/<op>/choice.hh`, tie-break order): getrf `tiny`, `cta`, `blocked`, `vendor`; getrs `cta` (fused narrow-RHS), `blocked` (composition), `vendor`; getri `blocked`, `fused`, `vendor`; gesv `tiny`, `blocked`. None has fields.
 - **Correctness** is one `can_run` per op in `src/ops/<op>/<op>.cc`, the only gate; it never carries a speed term. Every family refuses a batch mask.
 - **Speed** is the first runnable entry of the nearest row of `tuned/<op>.<device>.txt`. Keys: getrf and getri `n:log:3 batch:log` (getrf's `n` is `A.rows()`); getrs `n:log:2 nrhs:log batch:log`; gesv `n:log:3 nrhs:log`. The sm_89 tables are `transcribed` at `424a45bc` (the old routers' order per cell, **untimed**). The sm_120 tables are deep-measured, with 45 / 94 / 790 `transcribed` rows left in getrf / getri / getrs ([tuned/README.md](https://github.com/jonasdelacour/BatchLAS/blob/0402c61b/tuned/README.md)).
 - **Sub-op seams**: the blocked drivers call the public `gemm` and `trsm` (@ref op_kernels); an empty seam throws.
@@ -30,6 +30,7 @@ The common native term is `B != Backend::NETLIB && d.is_gpu && d.has_sg32`, a ho
 | `getrs` | `blocked` | `getrs_native.cc`, permutation then two public `trsm` | the native term |
 | `getrs` | `vendor` | cuBLAS, rocSOLVER, LAPACKE | `d.has_vendor`, homogeneous A and B |
 | `getri` | `blocked` | `getri_blocked.cc`, P into C, two public `trsm`, no workspace | the native term |
+| `getri` | `fused` | `getri_fused.cc`, one launch, all in local memory, no workspace ([below](#getri-fused)) | `getri_fused_fits<T>(n, budget, max_wg)`, \f$n \le 256\f$ |
 | `getri` | `vendor` | cuBLAS, rocSOLVER, LAPACKE | `factorization_vendor_available<B>`, homogeneous |
 | `gesv` | `tiny` | `gesv_tiny.cc`, fused factor and solve | `n <= gesv_tiny_max_n<T>()` (32; cdouble 16), `nrhs <= 4`, `max_wg >= 64` |
 | `gesv` | `blocked` | public `getrf` then public `getrs` | homogeneous A and B |
@@ -87,6 +88,34 @@ The cfloat 256 band exists because of the register leaf; the local-memory leaf r
 ### `getri` window evidence
 
 `lu_c1.csv` and `lu_p1.csv`, worse of two passes: **30 cells, geomean 4.181, min 1.2028**, batch 1 to 16,384. Brackets: float \f$n = 64\f$ loses at 0.850-0.857 (batch 8192-16384); cfloat \f$n = 128\f$ 0.707-0.711 (batch 512); double has no clean band (\f$n = 2048\f$ b128 1.08); cdouble \f$n = 512\f$ loses 0.954. No batch floor: at batch 1-32 native beats cuBLAS's per-item loop by 1.7-28x for every type.
+
+### `getri` in one launch {#getri-fused}
+
+`fused` (`getri_fused.cc`) holds the factors and the inverse in local memory, \f$2n^2\f$ elements, and each
+work-item solves one column alone. Library calls with the route pinned, RTX 4090, 2027-01-01, 6da54b6a,
+in ms as `fused` / `blocked` / cuBLAS:
+
+| type | \f$n\f$ | batch 128 | batch 1024 | batch 4096 |
+|---|---:|---:|---:|---:|
+| float | 8 | 0.008 / 0.019 / 0.020 | 0.008 / 0.020 / 0.020 | 0.011 / 0.025 / 0.022 |
+| float | 32 | 0.019 / 0.048 / 0.034 | 0.023 / 0.052 / 0.064 | 0.062 / 0.111 / 0.186 |
+| float | 64 | 0.034 / 0.092 / 0.090 | 0.126 / 0.139 / 0.252 | 0.659 / 0.646 / 0.878 |
+| float | 96 | 0.055 / 0.146 / 0.201 | **0.451** / 0.347 / 0.660 | 2.093 / 2.376 / 2.394 |
+| float | 106 | 0.062 / 0.196 / 0.292 | 0.580 / 0.685 / 0.941 | 2.286 / 5.381 / 3.744 |
+| cfloat | 8 | 0.008 / 0.018 / 0.020 | 0.009 / 0.019 / 0.021 | 0.013 / 0.023 / 0.021 |
+| cfloat | 32 | 0.022 / 0.054 / 0.033 | 0.041 / 0.166 / 0.066 | 0.129 / 0.580 / 0.195 |
+| cfloat | 48 | 0.031 / 0.097 / 0.060 | 0.114 / 0.308 / 0.144 | **0.546** / 1.300 / 0.496 |
+| cfloat | 64 | 0.050 / 0.143 / 0.099 | **0.350** / 0.612 / 0.275 | **1.675** / 2.679 / 1.003 |
+| cfloat | 74 | 0.057 / 0.206 / 0.159 | **0.511** / 0.990 / 0.451 | **2.017** / 4.919 / 1.727 |
+
+It is the fastest in 87 of 103 shapes over the four types. Past about 50 KB per matrix (float
+\f$n \ge 80\f$, cfloat and double \f$n \ge 64\f$) one matrix fills an SM's local memory, and it loses there
+at batch 1024 and up: the rules put the winner first. It accepts \f$n\f$ up to 107 / 76 / 75 / 53 (float / double /
+cfloat / cdouble); on an M5 Max up to 56 and 40, where it takes 0.49 to 0.84 of `blocked`'s time.
+
+Tried and dropped: folding the lower half of the inverse into half the space and writing the upper half over
+\f$L\f$ (b91b2ea8, \f$1.5 n^2\f$ elements). It was faster at 3 of 81 shapes and typically 1.16 to 1.37 times
+slower, up to 1.66.
 
 ### `getrs` fused window evidence
 
