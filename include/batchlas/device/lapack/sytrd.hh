@@ -759,6 +759,16 @@ BATCHLAS_DEVICE_INLINE void sytrd_blocked_run(const WorkGroup<WG>& ex, const l3:
 
 }  // namespace detail
 
+/// @brief The elements of local memory `tier::Blocked` holds a whole n x n matrix in, or 0 past the
+/// order it does so for.
+/// @tparam Scalar the matrix's scalar type
+/// @param n the order
+/// @ingroup api_device_lowlevel
+template <class Scalar> constexpr std::size_t sytrd_resident_elems(int n) {
+    const std::size_t k = detail::sytrd_resident_slots(n);
+    return k * sizeof(Scalar) <= detail::kSytrdResidentBytes ? k : 0;
+}
+
 namespace routine {
 /// @brief The routine tag of `sytrd` (xSYTRD / xHETRD) for `with_tier`, `launch` and
 /// `buffer_size`.

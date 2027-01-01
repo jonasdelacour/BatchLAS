@@ -316,10 +316,10 @@ Event sytrd_lower_local_small_legacy(Queue& q,
 // evidence: docs/perf/syev.md#syev-resident-reduction
 template <typename Scalar>
 bool sytrd_resident_fits(const Queue& q, int n) {
-    const std::size_t bytes = device::detail::sytrd_resident_slots(n) * sizeof(Scalar);
-    return q.device().type == DeviceType::GPU && q.device().supports_sub_group_size(32) &&
+    const std::size_t bytes = device::sytrd_resident_elems<Scalar>(n) * sizeof(Scalar);
+    return bytes > 0 && q.device().type == DeviceType::GPU && q.device().supports_sub_group_size(32) &&
            q.device().get_property(DeviceProperty::MAX_WORK_GROUP_SIZE) >= 256 &&
-           bytes <= std::min(device::detail::kSytrdResidentBytes, batchlas::device::local_mem_bytes(q->get_device(), 256));
+           bytes <= device::local_mem_bytes(q->get_device(), 256);
 }
 template <typename Scalar> class SytrdResidentKernel;
 template <typename Scalar>
@@ -329,7 +329,7 @@ Event sytrd_resident(Queue& q, const MatrixView<Scalar, MatrixFormat::Dense>& a,
     const std::ptrdiff_t stride = a.stride();
     Scalar* const ap = a.data_ptr();
     (void)q->submit([&](sycl::handler& h) {
-        sycl::local_accessor<Scalar, 1> tile(sycl::range<1>(device::detail::sytrd_resident_slots(n)), h);
+        sycl::local_accessor<Scalar, 1> tile(sycl::range<1>(device::sytrd_resident_elems<Scalar>(n)), h);
         batchlas::impl::parallel_for<SytrdResidentKernel<Scalar>>(
             h, sycl::nd_range<1>(static_cast<std::size_t>(batch) * 256, 256), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(32) {
                 const int b = static_cast<int>(it.get_group_linear_id());
