@@ -482,7 +482,10 @@ Event sytrd_blocked_impl(Queue& ctx,
     }
 
     const std::optional<bool> local_small = batchlas::settings().selection.sytrd_force_local_small;
-    if (local_small.value_or(true) && sytrd_resident_fits<Scalar>(ctx, n)) {
+    // It updates both triangles: twice the arithmetic of the blocked path, which loses once a batch of
+    // fp64 items is bound by arithmetic (measured on a 1:64 GPU only).
+    const bool resident_default = sizeof(typename base_type<Scalar>::type) < 8 || batch <= 128;
+    if (local_small.value_or(resident_default) && sytrd_resident_fits<Scalar>(ctx, n)) {
         BATCHLAS_KERNEL_TRACE_SCOPE("sytrd_blocked.resident");
         return sytrd_resident<Scalar>(ctx, A, D, E, TAU, mask_p);
     }

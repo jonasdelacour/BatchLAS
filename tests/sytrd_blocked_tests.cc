@@ -339,11 +339,15 @@ TYPED_TEST(SytrdResidentTest, ReducesUpToItsCeiling) {
     ASSERT_GT(top, 33);
     for (int n : {33, 37, top}) expect_resident<TypeParam>(q, n, 5, true);
     expect_resident<TypeParam>(q, top + 1, 5, false);
+    // fp64 goes back to the blocked path past batch 128.
+    expect_resident<TypeParam>(q, 33, 128, true);
+    expect_resident<TypeParam>(q, 33, 129, sizeof(typename base_type<TypeParam>::type) < 8);
 }
 
 TYPED_TEST(SytrdResidentTest, CopiesInASaturatingBatchAreBitIdentical) {
     if (Queue probe; probe.device().type != DeviceType::GPU) GTEST_SKIP() << "GPU only";
     Queue q(Device("gpu"), true);
+    const ScopedEnvVar pin("BATCHLAS_SYTRD_FORCE_LOCAL_SMALL", "1");
     expect_resident<TypeParam>(q, 35, 1100, true, /*copies=*/true);
 }
 #endif
