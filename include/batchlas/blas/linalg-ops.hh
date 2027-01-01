@@ -52,7 +52,7 @@
  * Every function here **enqueues and returns without waiting**, including the
  * value-returning ones: a returned matrix is readable only after `ctx.wait()`.
  * The exceptions are norm(), cond(), svd(), solve(), solve_spd(), solve_symmetric(),
- * inv(), qr(), slogdet(), lstsq(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
+ * inv(), qr(), slogdet(), lstsq(), eigvals(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
  * wait because they free local scratch on return. A
  * wrapper with more than one launch orders them itself, so an out-of-order Queue
  * is safe. Factorisations and solves return a per-item `info`, which is -1 for an item whose
@@ -618,6 +618,32 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
     return W;
 }
 
+/// @brief Returns the eigenvalues of a general (non-symmetric) A, in no particular order; A is not modified.
+///
+/// **Blocks** before returning (its internal copy of A must outlive the kernels). Eigenvalues that the
+/// iteration did not find are NaN, as are all those of an item with a NaN or an infinity in it.
+/// @param[in] ctx  queue; supplies the backend and the arena
+/// @param[in] A    batch of \f$n \times n\f$ matrices
+/// @return         complex vector of `n * batch_size` values, item \f$b\f$ at offset `b * n`
+/// @throws batchlas::invalid_argument if `A` is not square
+template <typename Scalar>
+inline UnifiedVector<std::complex<typename base_type<Scalar>::type>> eigvals(
+        Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A) {
+    ::batchlas::detail::require_square("eigvals", "A", A);
+    const auto mask = A.batch_mask();
+    auto W = detail::per_item<std::complex<typename base_type<Scalar>::type>>(
+        static_cast<size_t>(A.rows()) * static_cast<size_t>(A.batch_size()), mask);
+    auto work = detail::like(A);
+    (void)detail::ordered(ctx, [&](Queue& q) {
+        const auto work_v = work.view().with_batch_mask(mask);
+        (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, work_v, A);
+        (void)geev(q, work_v, W.to_span());
+        q.wait();  // ~Matrix frees `work` without waiting
+        return q.get_event();
+    });
+    return W;
+}
+
 /// @brief Result of eigh().
 template <typename Scalar>
 struct Eigh {
@@ -1082,34 +1108,58 @@ inline Matrix<Real, MatrixFormat::Dense> transpose(Queue& ctx,
     return ::batchlas::transpose<Real, MatrixFormat::Dense>(ctx, A);
 }
 
+namespace detail {
+/// f(H) for H = A with `uplo` mirrored onto the other triangle. f waits, because H dies here.
+template <typename Scalar, typename F>
+auto on_hermitian(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, const char* op, F f) {
+    ::batchlas::detail::require_square(op, "A", A);
+    auto work = like(A);
+    const auto H = work.view().with_batch_mask(A.batch_mask());
+    (void)ordered(ctx, [&](Queue& q) {
+        (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, H, A);
+        (void)H.hermitize(q, uplo);
+        q.wait();
+        return q.get_event();
+    });
+    return f(H);
+}
+}  // namespace detail
+
 /// @brief Returns one norm per batch item. **Blocks** until the result is ready.
 /// @see batchlas::norm for the asynchronous out-parameter form
 /// @param[in] ctx        queue the reduction runs on
 /// @param[in] A          batch of \f$m \times n\f$ matrices
 /// @param[in] norm_type  which norm to compute (default Frobenius)
+/// @param[in] hermitian_uplo  treat square `A` as symmetric/Hermitian and read only this triangle
 /// @return               one real norm \f$\lVert A_i\rVert\f$ per batch item, ready on return
 template <typename Scalar>
 inline UnifiedVector<typename base_type<Scalar>::type> norm(
         Queue& ctx,
         const MatrixView<Scalar, MatrixFormat::Dense>& A,
-        NormType norm_type = NormType::Frobenius) {
+        NormType norm_type = NormType::Frobenius,
+        std::optional<Uplo> hermitian_uplo = std::nullopt) {
+    if (hermitian_uplo)
+        return detail::on_hermitian(ctx, A, *hermitian_uplo, "norm", [&](const auto& H) { return norm(ctx, H, norm_type); });
     return ::batchlas::norm<Scalar, MatrixFormat::Dense>(ctx, A, norm_type);
 }
 
-/// @brief Returns \f$\lVert A_i\rVert\,\lVert A_i^{-1}\rVert\f$ per item (eigenvalue-magnitude
-///        ratio for Spectral).
+/// @brief Returns \f$\lVert A_i\rVert\,\lVert A_i^{-1}\rVert\f$ per item (ratio of the
+///        extreme singular values for Spectral).
 ///
 /// **Blocks** until the result is ready. Real types only.
 /// @param[in] ctx        queue the computation runs on
-/// @param[in] A          batch of \f$n \times n\f$ nonsingular matrices; for Spectral, symmetric
-///                       with only the lower triangle read
+/// @param[in] A          batch of \f$n \times n\f$ nonsingular matrices
 /// @param[in] norm_type  norm used for \f$\lVert\cdot\rVert\f$ (default Frobenius)
+/// @param[in] hermitian_uplo  treat `A` as symmetric and read only this triangle
 /// @return               one condition number per batch item, ready on return
 template <typename Real>
     requires RealScalar<Real>
 inline UnifiedVector<Real> cond(Queue& ctx,
                                 const MatrixView<Real, MatrixFormat::Dense>& A,
-                                NormType norm_type = NormType::Frobenius) {
+                                NormType norm_type = NormType::Frobenius,
+                                std::optional<Uplo> hermitian_uplo = std::nullopt) {
+    if (hermitian_uplo)
+        return detail::on_hermitian(ctx, A, *hermitian_uplo, "cond", [&](const auto& H) { return cond(ctx, H, norm_type); });
     return ::batchlas::cond(ctx, A, norm_type);
 }
 

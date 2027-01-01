@@ -118,6 +118,7 @@ or `bl.linalg`). Unlike the top-level functions:
 | `solve_triangular(a, b, lower=, trans=, unit_diagonal=, side=, alpha=)` | array; `trans` also SciPy's 0/1/2 |
 | `cholesky(a, lower=)` | `CholeskyResult(factor, info)` |
 | `solve(a, b, trans=)`, `solve_spd(a, b, lower=)` | `SolveResult(x, info)`; a vector `b` (`b.ndim == a.ndim - 1`) is a column |
+| `lu_solve(factors, b, trans=)`, `cho_solve(factor, b, lower=)` | array; solves with what `lu(a)` or `cholesky(a)` returned, for many solves with the same `a` |
 | `lstsq(a, b)` | `LstsqResult(x, residuals, info)`; least squares for `a` of full rank, `info` reports the others |
 | `matrix_function(a, "sqrt", lower=)` | `MatrixFunctionResult(value, info)`; also `"inv_sqrt"`, `"exp"`, `"inverse"`; Hermitian `a` |
 | `inv(a)` | `InvResult(inverse, info)` |
@@ -126,6 +127,7 @@ or `bl.linalg`). Unlike the top-level functions:
 | `qr(a)` | `QRResult(Q, R)`, reduced; `a` with at least as many rows as columns |
 | `eigh(a, lower=)` | `EighResult(eigenvalues, eigenvectors, info)` |
 | `eigvalsh(a, lower=)` | array |
+| `eigvals(a)` | complex array, in no particular order; any square `a` |
 | `eigh`/`eigvalsh` with `subset_by_index=(il, iu)` or `subset_by_value=(vl, vu)` | `EighSubsetResult(eigenvalues, eigenvectors, count, info)` / `EigvalshSubsetResult(eigenvalues, count, info)` |
 | `svd(a, full_matrices=, compute_uv=, hermitian_uplo=, jobu=, jobvh=)` | `SVDResult(U, S, Vh, info)` |
 | `triu(a, k)`, `tril(a, k)`, `transpose(a)` | array |
@@ -137,7 +139,7 @@ or `bl.linalg`). Unlike the top-level functions:
 - `svd`: `jobu`/`jobvh` (`"all"`, `"thin"`, `"none"`) override `full_matrices` per side;
   `compute_uv=False` returns `U` and `Vh` as `None`.
 - `transpose` and `cond` are real-only (`NotImplementedError` for complex). `cond(a, 2)` is the
-  eigenvalue-magnitude ratio of a symmetric `a`, not the general 2-norm condition number.
+  ratio of the extreme singular values, as in NumPy.
 - Complex `gram` runs `herk`, which needs the vendor BLAS (`NoRouteError` vendor-free).
 - The elementwise `add`, `subtract`, `multiply`, `divide`, `axpby` and `scale` are re-exported.
 

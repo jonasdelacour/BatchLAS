@@ -47,6 +47,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   conda-forge's AdaptiveCpp ([building guide](guide/build.md#guide_build_conda)).
 - AdaptiveCpp: `-DBATCHLAS_ENABLE_CUDA=ON` builds the CUDA backend on a machine without an NVIDIA GPU
   when `acpp` has its CUDA runtime backend. It was a configure error.
+- `geev`, `linalg::eigvals` and Python's `linalg.eigvals(a)` find the eigenvalues of general, not only
+  symmetric, square matrices in a batch, as in NumPy but without eigenvectors (@ref algo_geev, #329).
 - `linalg::lstsq` and Python's `linalg.lstsq(a, b)` solve a batch of least squares problems, such as many
   small fits, for matrices of full rank.
 - `linalg::slogdet` and Python's `linalg.slogdet(a)` return the sign and the logarithm of every determinant in
@@ -59,6 +61,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Python: on Linux without an NVIDIA card, `import batchlas` no longer prints AdaptiveCpp's two warnings
   about missing GPU drivers. With a card in the computer they still appear.
 - Python: `linalg.eigh(a, b)` and `linalg.eigvalsh(a, b)` solve the generalized eigenproblem, as in SciPy.
+- Python: `linalg.lu_solve(linalg.lu(a), b)` and `linalg.cho_solve(linalg.cholesky(a), b)` solve with factors
+  computed before, so repeated solves with the same matrices factor them only once.
 - Python: `linalg.matmul`, `matvec`, `solve`, `solve_spd` and `solve_triangular` use an operand without batch
   axes for every item of the other one.
 - Python: `batchlas.linalg` takes PyTorch, JAX and CuPy arrays that are on an NVIDIA GPU and returns
@@ -74,6 +78,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Changed {#changelog-unreleased-changed}
 
+- On the CPU, a batch is shared between the processor cores, where LAPACK and BLAS took one matrix after another.
+  As many threads run as your BLAS would use, so `OMP_NUM_THREADS=1` keeps it to one
+  ([how it decides](design/runtime-internals.md#runtime-internals-host-batches)).
 - Python: NumPy arrays from 32 KB on go to an NVIDIA GPU and back with a driver copy and a kernel instead
   of element by element on one processor core, and `batchlas.linalg` keeps its operands in the GPU's own
   memory. The module holds on to at most 256 MB of GPU memory between calls for this.
@@ -104,6 +111,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 ### Fixed {#changelog-unreleased-fixed}
 
+- Python: a program whose first BatchLAS calls come from several threads, as with `device="gpus"`, no longer
+  hangs when the package was built with pybind11 2.11 (the version in Ubuntu 24.04).
 - `inv`, the native `getri` and the generalized eigensolver `sygvd` run more than 65535 matrices in one call on
   a CUDA device. From some sizes on (seen at \f$n = 32\f$ and 64) such a call crashed the process.
 - Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
@@ -146,6 +155,11 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   side it is applied to, and those of `orgqr` when `A` has fewer rows than columns. The host LAPACK
   refused such a call without an error and left the input as the result.
 - `cond` in the spectral norm returns 0 for an empty matrix, as the other norms do. It could crash.
+- `norm` and `cond` in the spectral norm are right for matrices that are not symmetric or Hermitian, also in
+  Python, where it is the default of `batchlas.cond`. They read only the lower triangle and gave a wrong
+  number without a warning. They now read all of `A`. If only one triangle of a symmetric matrix is filled,
+  say which: `linalg::cond(ctx, A, NormType::Spectral, Uplo::Lower)`, and in Python
+  `linalg.cond(a, 2, hermitian_uplo="lower")` or `batchlas.cond(a, uplo="lower")`.
 - Python: `getrs` and `getri` check that the pivots are row indices, `orgqr` and `ormqr` check the shape of
   `tau`, and a sparse matrix with an inconsistent `indptr` or a column index out of range is refused.
   These calls could corrupt memory or crash the interpreter; they raise `ValueError` now.

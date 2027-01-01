@@ -46,6 +46,10 @@ constexpr std::array syev{
     Rule{"", "blocked cta_fused vendor cta jacobi two_stage"},
 };
 
+constexpr std::array geev{
+    Rule{"", "wg vendor"},  // one kernel on a GPU: nothing to race
+};
+
 constexpr std::array gemv{
     Rule{"out<=4 red>48 batch<=1024", "cta direct"},
     Rule{"red<=16 out>1", "direct cta vendor"},
@@ -272,6 +276,7 @@ constexpr std::array sets{
     RuleSet{"gemm", "m:1 n:1 k:1 batch:1", 8, gemm},
     RuleSet{"trsm", "order:2 q:1 batch:1", 4, trsm},
     RuleSet{"syev", "n:3 batch:1", 4, syev},
+    RuleSet{"geev", "n:3 batch:1", 4, geev},
     RuleSet{"gemv", "out:1 red:1 batch:1", 4, gemv},
     RuleSet{"geqrf", "n:3 aspect:1 batch:1", 4, geqrf},
     RuleSet{"gesv", "n:3 nrhs:1 batch:1", 4, gesv},

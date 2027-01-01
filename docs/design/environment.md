@@ -111,7 +111,7 @@ Group `unsafe`, [gated](#environment-the-unsafe-group-and-its-gate).
 
 ## Route pins are raw strings {#environment-route-pins-are-raw-strings}
 
-`Settings::routing` holds one raw `EnvValue` per op in `RoutingSettings::ops` (29 ops). Names are
+`Settings::routing` holds one raw `EnvValue` per op in `RoutingSettings::ops` (30 ops). Names are
 synthesised (`BATCHLAS_` + upper-cased op + `_ROUTE`), so a grep for literals misses them; to add a
 pinned op, add it to that array. `select::detail::pin_text` / `resolve_pin` trim and case-fold the
 value (empty is `auto`). A spelling that does not parse, is not compiled, or cannot run the shape

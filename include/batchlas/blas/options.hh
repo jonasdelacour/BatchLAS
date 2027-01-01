@@ -35,7 +35,7 @@
  * it at compile time. `T` is always deduced from the matrix arguments, never from
  * the option struct. Matrix arguments may be `Matrix` or `MatrixView`.
  *
- * The solve calls (`gesv`, `posv`, `potrs`, `potri`, `sytrf`, `sytrs`, `sysv`), `sygst`,
+ * The solve calls (`gesv`, `posv`, `potrs`, `potri`, `sytrf`, `sytrs`, `sysv`), `geev`, `sygst`,
  * `sygvd`, `syfn` and `spmm` lease their scratch from the Queue's arena; to pass your own,
  * use the positional call. The other LAPACK-style calls (`potrf`, `getrf`, `getrs`,
  * `getri`, `geqrf`, `orgqr`, `syev`, `ormqr`, `gesvd`) come with and without a
@@ -1454,6 +1454,14 @@ struct SysvOptions {
     Span<int32_t> info = {};
 };
 
+/// @brief Options for geev(): eigenvalues of a general matrix.
+struct GeevOptions {
+    /// Per-item status, one int32 per batch item, as the positional geev()'s `info`: 0, or \f$i > 0\f$ if
+    /// some of the first \f$i\f$ eigenvalues were not found and are NaN. Empty
+    /// (the default) reports nothing; otherwise device-accessible and at least `batch_size` long.
+    Span<int32_t> info = {};
+};
+
 /// @brief Options for sygst(): reduce a generalized problem to a standard one.
 struct SygstOptions {
     int itype = 1;            ///< problem type 1, 2 or 3, as the positional sygst()
@@ -1634,6 +1642,40 @@ inline Event potri(Queue& ctx, const MA& A, const PotriOptions& opts = {}) {
     BATCHLAS_CHECK_ARGS(ctx, "potri", A, opts.info);
     return with_backend_for<Scalar>(ctx, "potri",
                                     [&](auto Back) { return potri<Back.value>(ctx, A, opts); });
+}
+
+/// @brief geev with a compile-time backend; same contract as the Queue-deducing overload,
+///        without the pointer check.
+/// @tparam Back  backend to run on
+/// @param[in]     ctx   queue the work is enqueued on; supplies the arena
+/// @param[in,out] A     \f$n \times n\f$ per item; destroyed
+/// @param[out]    W     at least `n * batch_size` complex eigenvalues, packed, as the positional geev()'s
+/// @param[in]     opts  an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+template <Backend Back, detail::DenseMatrixLike MA,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event geev(Queue& ctx, const MA& A, Span<std::complex<typename base_type<Scalar>::type>> W,
+                  const GeevOptions& opts = {}) {
+    using V = BATCHLAS_DENSE_VIEW(Scalar);
+    auto lease = ctx.workspace(geev_buffer_size<Back, Scalar>(ctx, V(A)));
+    return geev<Back, Scalar>(ctx, V(A), W, lease.span(), opts.info);
+}
+
+/// @brief Eigenvalues of a batch of general matrices; workspace from the arena.
+/// @param[in]     ctx   queue; supplies the backend and the workspace arena
+/// @param[in,out] A     \f$n \times n\f$ per item; destroyed
+/// @param[out]    W     at least `n * batch_size` complex eigenvalues, packed, as the positional geev()'s
+/// @param[in]     opts  an optional per-item `info` span
+/// @return        event of the last enqueued kernel
+/// @throws batchlas::invalid_argument if A is not square, a span is too short, or a
+///         pointer is not reachable from the queue's device
+template <detail::DenseMatrixLike MA,
+          typename Scalar = detail::dense_scalar_t<MA>>
+inline Event geev(Queue& ctx, const MA& A, Span<std::complex<typename base_type<Scalar>::type>> W,
+                  const GeevOptions& opts = {}) {
+    BATCHLAS_CHECK_ARGS(ctx, "geev", A, W, opts.info);
+    return with_backend_for<Scalar>(ctx, "geev",
+                                    [&](auto Back) { return geev<Back.value>(ctx, A, W, opts); });
 }
 
 /// @brief sytrf with a compile-time backend; same contract as the Queue-deducing overload,

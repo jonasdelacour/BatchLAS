@@ -6,7 +6,9 @@
 #include <python/batchlas/bindings/support.hh>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+#include <optional>
 #include <numeric>
 
 // Bindings for the batchlas::linalg layer: the elementwise operations (top-level
@@ -18,6 +20,11 @@
 namespace batchlas::python {
 
 namespace {
+
+std::optional<Uplo> optional_uplo(const py::object& name) {
+    const auto value = optional_string_from_obj(name);
+    return value ? std::optional<Uplo>(parse_uplo(*value)) : std::nullopt;
+}
 
 template <typename Scalar>
 MatrixView<Scalar, MatrixFormat::Dense> typed(const DenseMatrix& wrapper) {
@@ -171,6 +178,33 @@ py::object svd_impl(const MatrixView<Scalar, MatrixFormat::Dense>& a,
         nan_where_failed(info, s);
     });
     return py::make_tuple(py::none(), out.vector(std::move(s), k), py::none(), out.scalars(std::move(info)));
+}
+
+// Solves with triangular `factors`: `solve(x)` overwrites x, a copy of `b`, with the solution. A failed
+// factorisation has a zero or a NaN on the diagonal, and its item gets NaN.
+template <typename Scalar, typename F>
+py::object solve_with(const DenseMatrix& factors, const DenseMatrix& b, Queue& queue, const Results& out, F&& solve) {
+    const auto f = typed<Scalar>(factors);
+    const int batch = f.batch_size();
+    DenseMatrixT<Scalar> diagonal(f.rows(), 1, batch);
+    DenseMatrixT<Scalar> x(b.rows(), b.cols(), b.batch_size());
+    unlocked([&] {
+        const WaitOnUnwind guard(queue);
+        (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(queue, x.view(), typed<Scalar>(b));
+        (void)solve(x.view());
+        if (f.rows() > 0) {
+            (void)linalg::copy_strided_into<Scalar>(queue, f.data_ptr(), f.ld() + 1, 1, f.stride(), diagonal.view());
+        }
+        queue.wait();
+        const auto usable = [](const Scalar& d) {
+            return d != Scalar(0) && std::isfinite(std::real(d)) && std::isfinite(std::imag(d));
+        };
+        for (int b = 0; b < batch && f.rows() > 0; ++b) {
+            const Scalar* d = diagonal.view().batch_item(b).data_ptr();
+            if (!std::all_of(d, d + f.rows(), usable)) nan_item(x, b, batch);
+        }
+    });
+    return out.matrix(std::move(x));
 }
 
 // Every binding below: (dtype-dispatched) linalg call on the cached queue, wait, convert.
@@ -335,6 +369,14 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
+    module.def("_linalg_eigvals", [](const DenseMatrix& a, const std::string& backend, const py::object& device) {
+        return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            auto w = unlocked([&] { return linalg::eigvals(queue, typed<T>(a)); });
+            return out.vector(std::move(w), a.rows());
+        });
+    });
+
     module.def("_linalg_eigh", [](const DenseMatrix& a, const std::string& uplo, const std::string& backend,
                                   const py::object& device) {
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
@@ -490,8 +532,7 @@ void init_linalg_ops(py::module_& module) {
     module.def("_linalg_svd", [](const DenseMatrix& a, const std::string& jobu, const std::string& jobvh,
                                  const py::object& hermitian_uplo, const std::string& backend,
                                  const py::object& device) {
-        const auto uplo_name = optional_string_from_obj(hermitian_uplo);
-        const std::optional<Uplo> uplo = uplo_name ? std::optional<Uplo>(parse_uplo(*uplo_name)) : std::nullopt;
+        const auto uplo = optional_uplo(hermitian_uplo);
         return with_queue(a, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
             return svd_impl<T>(typed<T>(a), parse_svd_vectors(jobu), parse_svd_vectors(jobvh), uplo, queue, out);
@@ -516,6 +557,32 @@ void init_linalg_ops(py::module_& module) {
             return py::make_tuple(out.matrix(std::move(r.factors)),
                                   out.vector(std::move(r.pivots), a.rows()),
                                   out.scalars(std::move(r.info)));
+        });
+    });
+
+    module.def("_linalg_lu_solve", [](const DenseMatrix& lu, const py::array_t<int64_t, py::array::forcecast>& pivots,
+                                      const DenseMatrix& b, const std::string& trans, const std::string& backend,
+                                      const py::object& device) {
+        ensure_same_dtype(lu, b, "matrix dtypes must match");
+        const Transpose op = parse_transpose(trans);
+        return with_queue(lu, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            UnifiedVector<int64_t> rows = pivots_from_numpy(pivots, lu.rows(), lu.batch_size());
+            return solve_with<T>(lu, b, queue, out, [&](const auto& x) {
+                return batchlas::getrs(queue, typed<T>(lu), x, rows.to_span(), {.trans = op});
+            });
+        });
+    });
+
+    module.def("_linalg_cho_solve", [](const DenseMatrix& factor, const DenseMatrix& b, const std::string& uplo,
+                                       const std::string& backend, const py::object& device) {
+        ensure_same_dtype(factor, b, "matrix dtypes must match");
+        const Uplo triangle = parse_uplo(uplo);
+        return with_queue(factor, backend, device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
+            using T = typename decltype(tag)::type;
+            return solve_with<T>(factor, b, queue, out, [&](const auto& x) {
+                return batchlas::potrs(queue, typed<T>(factor), x, PotrsOptions{.uplo = triangle});
+            });
         });
     });
 
@@ -551,22 +618,26 @@ void init_linalg_ops(py::module_& module) {
         });
     });
 
-    module.def("_linalg_norm", [](const DenseMatrix& a, const std::string& norm_type, const py::object& device) {
+    module.def("_linalg_norm", [](const DenseMatrix& a, const std::string& norm_type,
+                                  const py::object& hermitian_uplo, const py::object& device) {
+        const auto uplo = optional_uplo(hermitian_uplo);
         return with_queue(a, "auto", device, [&](auto tag, Queue& queue, const Results& out) -> py::object {
             using T = typename decltype(tag)::type;
-            auto v = unlocked([&] { return linalg::norm(queue, typed<T>(a), parse_norm_type(norm_type)); });
+            auto v = unlocked([&] { return linalg::norm(queue, typed<T>(a), parse_norm_type(norm_type), uplo); });
             return out.scalars(std::move(v));
         });
     });
 
-    module.def("_linalg_cond", [](const DenseMatrix& a, const std::string& norm_type, const std::string& backend,
+    module.def("_linalg_cond", [](const DenseMatrix& a, const std::string& norm_type,
+                                  const py::object& hermitian_uplo, const std::string& backend,
                                   const py::object& device) {
+        const auto uplo = optional_uplo(hermitian_uplo);
         Queue& queue = acquire_queue(optional_string_from_obj(device), parse_backend(backend));
         const Results out(queue, a);
         const WaitOnUnwind guard(queue);
         return visit_real_only(a, "linalg.cond is real-only", [&](auto tag) -> py::object {
             using T = typename decltype(tag)::type;
-            auto v = unlocked([&] { return linalg::cond(queue, typed<T>(a), parse_norm_type(norm_type)); });
+            auto v = unlocked([&] { return linalg::cond(queue, typed<T>(a), parse_norm_type(norm_type), uplo); });
             return out.scalars(std::move(v));
         });
     });

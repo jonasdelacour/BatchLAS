@@ -32,12 +32,13 @@ float& at(const Dense& v, int i, int j, int b) {
     return v.data_ptr()[b * v.stride() + j * v.ld() + i];
 }
 
-Matrix<float, MatrixFormat::Dense> from_fn(int rows, int cols, int batch, auto fn) {
-    Matrix<float, MatrixFormat::Dense> m(rows, cols, batch);
+template <typename T = float>
+Matrix<T, MatrixFormat::Dense> from_fn(int rows, int cols, int batch, auto fn) {
+    Matrix<T, MatrixFormat::Dense> m(rows, cols, batch);
     auto v = m.view();
     for (int b = 0; b < batch; ++b)
         for (int j = 0; j < cols; ++j)
-            for (int i = 0; i < rows; ++i) at(v, i, j, b) = fn(i, j, b);
+            for (int i = 0; i < rows; ++i) v(i, j, b) = fn(i, j, b);
     return m;
 }
 
@@ -927,6 +928,36 @@ TEST(LinalgLayer, CondMatchesTheDiagonalReference) {
                                       std::vector<std::vector<double>>(batch, {expected}), expected));
 }
 
+// The unread triangle holds NaN, so reading any of it shows. Complex, so a mirror without conj shows too.
+TEST(LinalgLayer, NormAndCondOfOneTriangle) {
+    Queue q;
+    const int n = 5, batch = 3;
+    const auto full = [](int i, int j, int b) {
+        return std::complex<float>(i == j ? 6.0f + i + b : 1.0f / (1 + i + j), float(i - j) / 4);
+    };
+    const auto full_real = [&](int i, int j, int b) { return full(i, j, b).real(); };
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    auto H = from_fn<std::complex<float>>(n, n, batch, full);
+    auto S = from_fn(n, n, batch, full_real);
+    for (Uplo uplo : {Uplo::Lower, Uplo::Upper}) {
+        const auto unread = [&](int i, int j) { return uplo == Uplo::Lower ? i < j : i > j; };
+        auto h = from_fn<std::complex<float>>(
+            n, n, batch, [&](int i, int j, int b) { return unread(i, j) ? std::complex<float>(nan, nan) : full(i, j, b); });
+        auto s = from_fn(n, n, batch, [&](int i, int j, int b) { return unread(i, j) ? nan : full_real(i, j, b); });
+        for (NormType type : {NormType::Frobenius, NormType::One, NormType::Spectral}) {
+            const auto norms = linalg::norm(q, h, type, uplo), norms_want = linalg::norm(q, H, type);
+            const auto conds = linalg::cond(q, s, type, uplo), conds_want = linalg::cond(q, S, type);
+            // Not bit for bit: two calls may run different kernels while selection still measures them.
+            for (int b = 0; b < batch; ++b) {
+                EXPECT_GT(norms_want[b], 6.0f);
+                EXPECT_VERIFY(float, verify::Check::values, n, std::abs(norms[b] / norms_want[b] - 1.0)) << "item " << b;
+                EXPECT_VERIFY(float, verify::Check::values, n, std::abs(conds[b] / conds_want[b] - 1.0)) << "item " << b;
+            }
+        }
+    }
+    EXPECT_THROW(linalg::norm(q, from_fn(3, 2, 1, full_real), NormType::One, Uplo::Lower), std::invalid_argument);
+}
+
 TEST(LinalgLayer, SvdRejectsTheVectorlessJob) {
     Queue q;
     auto A = spd(4, 1);
@@ -1447,6 +1478,7 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
     check("cholesky", [&](auto f) { return linalg::cholesky(q, f(S)); },
           [&](Bytes& o, const auto& r) { matrix(o, r.factor); items(o, r.info); });
     check("eigvalsh", [&](auto f) { return linalg::eigvalsh(q, f(H)); }, values);
+    check("eigvals", [&](auto f) { return linalg::eigvals(q, f(G)); }, values);
     check("eigh", [&](auto f) { return linalg::eigh(q, f(H)); }, eig);
     check("eigh, generalized", [&](auto f) { return linalg::eigh(q, H, f(S)); }, eig);
     check("eigvalsh, generalized", [&](auto f) { return linalg::eigvalsh(q, f(H), S); }, values);
