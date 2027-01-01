@@ -44,6 +44,7 @@ set(BENCHMARK_TARGETS
     syev_cta_fused_benchmark
     syev_blocked_benchmark
     device_syevd_benchmark
+    device_api_benchmark
     gesvd_cta_benchmark
     gesvd_blocked_benchmark
     gesvd_vendor_benchmark
@@ -102,6 +103,10 @@ endforeach()
 # The same program on a CPU queue, timing the rules: only gemv races there.
 batchlas_add_benchmark_target(select_pilot_cpu_benchmark select_pilot_benchmark.cc)
 target_compile_definitions(select_pilot_cpu_benchmark PRIVATE BATCHLAS_PILOT_CPU=1)
+
+# The same program for double.
+batchlas_add_benchmark_target(device_api_double_benchmark device_api_benchmark.cc)
+target_compile_definitions(device_api_double_benchmark PRIVATE BATCHLAS_DEVICE_BENCH_DOUBLE=1)
 
 # Collected via a global property rather than ${BENCHMARK_TARGETS}: every
 # batchlas_register_benchmark() target is reachable, whatever list created it.
