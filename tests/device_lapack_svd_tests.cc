@@ -813,14 +813,17 @@ TYPED_TEST(DeviceApiSvd, GebrdBlockedAndOrmbrReconstructA) {
 }
 
 // gesvd<JU, JVT, tier::Blocked<16>> from a user kernel vs the host route pinned to blocked over
-// bdsqr, for one (m, n) and job pair.
-template <SvdVectors JU, SvdVectors JVT, Backend B, class T> void check_gesvd_blocked(sycl::queue& dq, Queue& ctx, int m, int n) {
+// bdsqr, for one (m, n) and job pair. rank < min(m, n): the later columns repeat the first `rank`.
+template <SvdVectors JU, SvdVectors JVT, Backend B, class T> void check_gesvd_blocked(sycl::queue& dq, Queue& ctx, int m, int n, int rank = 1 << 30) {
     using R = real_of<T>;
     const int k = std::min(m, n);
     const int um = JU == SvdVectors::None ? 0 : m, un = JU == SvdVectors::All ? m : (JU == SvdVectors::Thin ? k : 0);
     const int vm = JVT == SvdVectors::All ? n : (JVT == SvdVectors::Thin ? k : 0), vn = JVT == SvdVectors::None ? 0 : n;
     Mats<T> A(m, n), U(std::max(um, 1), std::max(un, 1)), Vh(std::max(vm, 1), std::max(vn, 1));
     A.fill_random(29);
+    for (int b = 0; b < kBatch; ++b)
+        for (int j = rank; j < n; ++j)
+            for (int i = 0; i < m; ++i) A.at(b, i, j) = A.at(b, i, j % rank);
     const int ss = k + 2;
     DevBuf<T> a1(dq, A.h), u1(dq, U.h), v1(dq, Vh.h), a2(dq, A.h), u2(dq, U.h), v2(dq, Vh.h);
     DevBuf<R> s1(dq, std::vector<R>(std::size_t(k) * kBatch, poison<R>())), s2(dq, std::vector<R>(std::size_t(ss) * kBatch, poison<R>()));
@@ -891,13 +894,17 @@ TYPED_TEST(DeviceApiSvd, GesvdBlockedMatchesThePinnedHostBlockedRoute) {
         GTEST_SKIP() << "beside netlib the host gesvd is LAPACKE's, no blocked route to pin";
     } else {
         if (!blocked_runs(this->q())) GTEST_SKIP() << "tier::Blocked needs sub-group size 32 and a work-group of 256";
-        const std::pair<int, int> shapes[] = {{1, 1}, {17, 16}, {33, 33}, {48, 17}, {17, 48}};
+        const std::pair<int, int> shapes[] = {{1, 1}, {17, 16}, {33, 33}, {48, 17}, {17, 48}, {70, 65}};
         for (const auto& [m, n] : shapes) {
             SCOPED_TRACE("m " + std::to_string(m) + " n " + std::to_string(n));
             check_gesvd_blocked<SvdVectors::All, SvdVectors::All, B, T>(this->q(), *this->ctx, m, n);
             check_gesvd_blocked<SvdVectors::Thin, SvdVectors::Thin, B, T>(this->q(), *this->ctx, m, n);
             check_gesvd_blocked<SvdVectors::None, SvdVectors::None, B, T>(this->q(), *this->ctx, m, n);
+            check_gesvd_blocked<SvdVectors::Thin, SvdVectors::None, B, T>(this->q(), *this->ctx, m, n);
         }
+        // Zero singular values: bdsdc rebuilds their vectors, and U and V^H stay orthogonal.
+        check_gesvd_blocked<SvdVectors::All, SvdVectors::All, B, T>(this->q(), *this->ctx, 40, 36, 30);
+        check_gesvd_blocked<SvdVectors::Thin, SvdVectors::Thin, B, T>(this->q(), *this->ctx, 36, 40, 30);
     }
 }
 
@@ -935,7 +942,7 @@ TYPED_TEST(DeviceApiSvd, GesvdWithTierAndBufferSize) {
         EXPECT_EQ((device::buffer_size<device::routine::gesvd<All, All>, Blk, T>(m, n)), plan.size) << m << " x " << n;
         EXPECT_EQ(plan.size.local_bytes, lb) << "local bytes depend on neither m nor n";
         EXPECT_EQ(plan.at.count, m < n ? std::size_t(m) * n : 0u) << "A^H only on the m < n path";
-        EXPECT_GE(plan.size.global_bytes, plan.bdsqr_global.offset + plan.bdsqr_global.count);
+        EXPECT_GE(plan.size.global_bytes, plan.solve_global.offset + plan.solve_global.count);
     }
 }
 

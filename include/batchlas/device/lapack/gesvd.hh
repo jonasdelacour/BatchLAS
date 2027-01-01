@@ -5,22 +5,22 @@
 /// matrix per work-group.
 ///
 /// `gesvd<JU, JVT, Tier>(ex, A, S, U, Vh, ws)` computes \f$A = U \Sigma V^H\f$ for any m x n with
-/// `tier::Blocked<NB>`: the host blocked route's pipeline, `gebrd`, then `bdsqr` into
-/// identity-seeded U and \f$V^H\f$, then `ormbr` with Q and P. Reference:
-/// @ref api_device_lapack_svd.
+/// `tier::Blocked<NB>`: the host blocked route's pipeline, `gebrd`, then `bdsdc` (`bdsqr` without
+/// vectors), then `ormbr` with Q and P. Reference: @ref api_device_lapack_svd.
 /// @ingroup api_device_lapack_svd
 // detail: the driver's own steps on the real upper bidiagonal B = (d, e) of gebrd: bdgram forms
 // B^T B or B B^T (the gesvd-via-tridiagonal route), bdmv_div recovers a left singular vector
-// B x / sigma, tridiag_abs_offdiag makes a tridiagonal's off-diagonal non-negative by a diagonal
-// sign similarity (Thread / Grid1D / WorkGroup executors through core for_each_owned).
+// B x / sigma (Thread / Grid1D / WorkGroup executors through core for_each_owned).
 // m < n solves A^H and returns the adjoints.
 
 #include <cstddef>
+#include <type_traits>
 
 #include <sycl/sycl.hpp>
 
 #include <batchlas/blas/enums.hh>
 #include <batchlas/device.hh>
+#include <batchlas/device/lapack/bdsdc.hh>
 #include <batchlas/device/lapack/bdsqr.hh>
 #include <batchlas/device/lapack/gebrd.hh>
 #include <batchlas/device/lapack/ormbr.hh>
@@ -87,21 +87,6 @@ BATCHLAS_DEVICE_INLINE void bdmv_div(const Ex& ex, const D& d, const E& e, const
     });
 }
 
-// e := |e| and s := the signs with s(0) = 1 for which diag(s) T diag(s) has off-diagonal |e|
-// (T real symmetric tridiagonal of order s.size()). A prefix product: Thread only.
-template <class Ex, class E, class S> BATCHLAS_DEVICE_INLINE void tridiag_abs_offdiag(const Ex&, const E& e, const S& s) {
-    static_assert(is_thread_v<Ex>, "gesvd_detail::tridiag_abs_offdiag: a sequential scan, Thread only");
-    using T = elem_t<S>;
-    const int n = s.size();
-    s(0) = T(1);
-    for (int i = 0; i < n - 1; ++i) {
-        const T ei = e(i);
-        const T sgn = (ei >= T(0)) ? T(1) : T(-1);
-        s(i + 1) = s(i) * sgn;
-        e(i) = sycl::fabs(ei);
-    }
-}
-
 }  // namespace batchlas::device::detail
 
 namespace batchlas::device {
@@ -115,16 +100,19 @@ template <SvdVectors JU, SvdVectors JVT> struct gesvd {
 }  // namespace routine
 
 namespace detail {
-// One matrix's workspace for tier::Blocked<NB>; the sub-ops (gebrd, bdsqr) get their own slices,
+// One matrix's workspace for tier::Blocked<NB>; the sub-ops (gebrd, the solver) get their own slices,
 // each carved by that op's plan from offset 0 of its slice.
 template <class Scalar> struct GesvdBlockedPlan {
     WsSlot<Scalar> at, ub, vb;           // m < n: A^H (n x m), its U (n x vh_rows), its V^H (m x m)
     WsSlot<real_t<Scalar>> d, e;         // the bidiagonal: k, k - 1
     WsSlot<Scalar> tauq, taup;           // k each
-    WsSlot<real_t<Scalar>> ur, vr;       // complex with vectors: bdsqr's real k x k U and V^H
-    WsSlot<std::byte> gebrd_local, gebrd_global, bdsqr_local, bdsqr_global;
+    WsSlot<real_t<Scalar>> ur, vr;       // complex with vectors: the solver's real k x k U and V^H
+    WsSlot<std::byte> gebrd_local, gebrd_global, solve_local, solve_global;
     WorkspaceSize size;
 };
+// The bidiagonal solver: with vectors divide and conquer, without them the QR sweep.
+// evidence: docs/perf/gesvd.md#gesvd-in-a-kernel-bdsdc-for-bdsqr
+template <bool Vectors> using gesvd_solver = std::conditional_t<Vectors, routine::bdsdc, routine::bdsqr>;
 template <SvdVectors JU, SvdVectors JVT, int NB, class Scalar> constexpr GesvdBlockedPlan<Scalar> driver_plan(int m,
                                                                                                               int n) {
     using R = real_t<Scalar>;
@@ -145,17 +133,13 @@ template <SvdVectors JU, SvdVectors JVT, int NB, class Scalar> constexpr GesvdBl
     b.ur = p.take<R>(WsSpace::Global, kk);
     b.vr = p.take<R>(WsSpace::Global, kk);
     const WorkspaceSize g = device::buffer_size<routine::gebrd, tier::Blocked<NB>, Scalar>(mm, k);
-    const WorkspaceSize q = device::buffer_size<routine::bdsqr, tier::Blocked<1>, R>(k);
+    const WorkspaceSize q = device::buffer_size<gesvd_solver<wu || wv>, tier::Blocked<1>, R>(k);
     b.gebrd_local = p.take<std::byte>(WsSpace::Local, g.local_bytes);
     b.gebrd_global = p.take<std::byte>(WsSpace::Global, g.global_bytes);
-    b.bdsqr_local = p.take<std::byte>(WsSpace::Local, q.local_bytes);
-    b.bdsqr_global = p.take<std::byte>(WsSpace::Global, q.global_bytes);
+    b.solve_local = p.take<std::byte>(WsSpace::Local, q.local_bytes);
+    b.solve_global = p.take<std::byte>(WsSpace::Global, q.global_bytes);
     b.size = p.size();
     return b;
-}
-// The workspace a nested op carves from: its local and global slices of this matrix's.
-BATCHLAS_DEVICE_INLINE Workspace nested_workspace(const Workspace& w, const WsSlot<std::byte>& l, const WsSlot<std::byte>& g) {
-    return {w.local + static_cast<std::ptrdiff_t>(l.offset), w.global + g.offset};
 }
 // A Mat over T* (int32 index, Dyn ld) of a global matrix operand (Mat, ItemMat or l3::Global).
 template <class M> BATCHLAS_DEVICE_INLINE auto flat_mat(const M& a) {
@@ -163,9 +147,9 @@ template <class M> BATCHLAS_DEVICE_INLINE auto flat_mat(const M& a) {
     return device::mat(g.p, g.m, g.n, g.ld);
 }
 
-// The m >= n problem: A (m x k) -> d, e, tauq, taup; bdsqr into the identity-seeded leading k x k
-// of U (m x U.cols()) and V^H (k x k); then U := Q U and V^H := V^H P^H.
-template <int NB, class Scalar, class Ex, class MA, class SV>
+// The m >= n problem: A (m x k) -> d, e, tauq, taup; its SVD into the leading k x k of U
+// (m x U.cols()) and V^H (k x k); then U := Q U and V^H := V^H P^H.
+template <bool Vectors, int NB, class Scalar, class Ex, class MA, class SV>
 BATCHLAS_DEVICE_INLINE int gesvd_tall(const Ex& ex, const MA& A, const SV& S, const MA& U, const MA& Vh, bool want_u, bool want_vh,
                                    const Workspace& ws, const GesvdBlockedPlan<Scalar>& P) {
     const int k = A.cols();
@@ -174,31 +158,31 @@ BATCHLAS_DEVICE_INLINE int gesvd_tall(const Ex& ex, const MA& A, const SV& S, co
     const auto tauq = device::vec(carve_global(ws, P.tauq), k);
     const auto taup = device::vec(carve_global(ws, P.taup), k);
     (void)gebrd<tier::Blocked<NB>>(ex, A, d, e, tauq, taup, nested_workspace(ws, P.gebrd_local, P.gebrd_global));
-    const Workspace bws = nested_workspace(ws, P.bdsqr_local, P.bdsqr_global);
-    if (!want_u && !want_vh) return bdsqr<tier::Blocked<1>>(ex, d, e, S, bws);
-    if (want_u) laset(ex, Zero{}, One{}, U);
-    if (want_vh) laset(ex, Zero{}, One{}, Vh);
-    int info = 0;
-    if constexpr (Arith<Scalar>::is_complex) {
-        // B is real: bdsqr accumulates into real k x k blocks, widened into U and V^H after.
-        const int ku = want_u ? k : 0, kv = want_vh ? k : 0;
-        const auto ur = device::mat(carve_global(ws, P.ur), ku, ku, k);
-        const auto vr = device::mat(carve_global(ws, P.vr), kv, kv, k);
-        laset(ex, Zero{}, One{}, ur);
-        laset(ex, Zero{}, One{}, vr);
-        ex.barrier(Mem::Global);
-        info = bdsqr<tier::Blocked<1>>(ex, d, e, S, ur, vr, bws);
-        if (want_u) lacpy(ex, ur, U.sub(0, 0, k, k));
-        if (want_vh) lacpy(ex, vr, Vh.sub(0, 0, k, k));
+    const Workspace sws = nested_workspace(ws, P.solve_local, P.solve_global);
+    if constexpr (!Vectors) {
+        return bdsqr<tier::Blocked<1>>(ex, d, e, S, sws);
     } else {
+        // bdsdc writes the leading k x k blocks; the rest of U and V^H starts as the identity.
+        if (want_u) laset(ex, Zero{}, One{}, U);
+        if (want_vh) laset(ex, Zero{}, One{}, Vh);
         ex.barrier(Mem::Global);
-        info = bdsqr<tier::Blocked<1>>(ex, d, e, S, U.sub(0, 0, want_u ? k : 0, want_u ? k : 0),
-                                       Vh.sub(0, 0, want_vh ? k : 0, want_vh ? k : 0), bws);
+        const int ku = want_u ? k : 0, kv = want_vh ? k : 0;
+        const auto Uk = U.sub(0, 0, ku, ku), Vk = Vh.sub(0, 0, kv, kv);
+        int info = 0;
+        if constexpr (Arith<Scalar>::is_complex) {  // B is real: its vectors are widened after
+            const auto ur = device::mat(carve_global(ws, P.ur), ku, ku, k);
+            const auto vr = device::mat(carve_global(ws, P.vr), kv, kv, k);
+            info = bdsdc<tier::Blocked<1>>(ex, d, e, S, ur, vr, sws);
+            if (want_u) lacpy(ex, ur, Uk);
+            if (want_vh) lacpy(ex, vr, Vk);
+        } else {
+            info = bdsdc<tier::Blocked<1>>(ex, d, e, S, Uk, Vk, sws);
+        }
+        ex.barrier(Mem::Global);
+        if (want_u) (void)ormbr<Vect::Q, Side::Left, Transpose::NoTrans>(ex, A, tauq, U, Workspace{});
+        if (want_vh) (void)ormbr<Vect::P, Side::Right, Transpose::ConjTrans>(ex, A, taup, Vh, Workspace{});
+        return info;
     }
-    ex.barrier(Mem::Global);
-    if (want_u) (void)ormbr<Vect::Q, Side::Left, Transpose::NoTrans>(ex, A, tauq, U, Workspace{});
-    if (want_vh) (void)ormbr<Vect::P, Side::Right, Transpose::ConjTrans>(ex, A, taup, Vh, Workspace{});
-    return info;
 }
 }  // namespace detail
 
@@ -212,7 +196,8 @@ template <SvdVectors JU, SvdVectors JVT, class Scalar> struct tiers<routine::ges
 ///
 /// The kernel must run at sub-group size 32 (`BATCHLAS_REQD_SG_SIZE(sg_size)`).
 /// `buffer_size(n)` is the square problem's local and global bytes, `buffer_size(m, n)` any
-/// other; they include the nested `gebrd` and `bdsqr` slices.
+/// other; they include the nested `gebrd` and solver slices. With vectors the global
+/// workspace holds `bdsdc`'s, about 12 k^2 reals for k = min(m, n).
 /// @ingroup api_device_lapack_svd
 template <SvdVectors JU, SvdVectors JVT, int NB, class A, class Scalar> struct tier_info<routine::gesvd<JU, JVT>, tier::Blocked<NB, A>, Scalar> {
     static constexpr int wg_size = detail::blocked_wg, sg_size = 32;
@@ -249,7 +234,7 @@ template <SvdVectors JU, SvdVectors JVT, int NB, class A, class Scalar> struct t
 ///                     `device::buffer_size<routine::gesvd<JU, JVT>, Tier, T>(m, n)`
 /// @return `info`, the same on every item (the host blocked route's values)
 /// @retval 0   success
-/// @retval 1   `bdsqr` did not converge, or a singular value is NaN
+/// @retval 1   the bidiagonal solver did not converge, or a singular value is NaN
 /// @retval -2  `S` holds fewer than k values (nothing written)
 /// @retval -3  `U_` has the wrong shape for JU (nothing written)
 /// @retval -4  `Vh_` has the wrong shape for JVT (nothing written)
@@ -268,14 +253,14 @@ BATCHLAS_DEVICE_INLINE int gesvd(const Ex& ex, const MA& A_, const SV& S, const 
     if (wu && (U.rows() != m || U.cols() != (JU == SvdVectors::All ? m : k))) return -3;
     if (wv && (Vh.rows() != (JVT == SvdVectors::All ? n : k) || Vh.cols() != n)) return -4;
     const auto P = detail::driver_plan<JU, JVT, Tr::nb, T>(m, n);
-    if (m >= n) return detail::gesvd_tall<Tr::nb, T>(ex, A, S, U, Vh, wu, wv, ws, P);
+    if (m >= n) return detail::gesvd_tall<wu || wv, Tr::nb, T>(ex, A, S, U, Vh, wu, wv, ws, P);
     // A^H = U' S V'^H: U = V' and V^H = U'^H.
     const auto At = device::mat(carve_global(ws, P.at), n, m, n);
     lacpy<Part::Full, Transpose::ConjTrans>(ex, A, At);
     ex.barrier(Mem::Global);
     const auto Ub = device::mat(carve_global(ws, P.ub), n, wv ? Vh.rows() : 0, n);
     const auto Vb = device::mat(carve_global(ws, P.vb), wu ? m : 0, wu ? m : 0, m);
-    const int info = detail::gesvd_tall<Tr::nb, T>(ex, At, S, Ub, Vb, wv, wu, ws, P);
+    const int info = detail::gesvd_tall<wu || wv, Tr::nb, T>(ex, At, S, Ub, Vb, wv, wu, ws, P);
     if (wu) lacpy<Part::Full, Transpose::ConjTrans>(ex, Vb, U);
     if (wv) lacpy<Part::Full, Transpose::ConjTrans>(ex, Ub, Vh);
     ex.barrier(Mem::Global);

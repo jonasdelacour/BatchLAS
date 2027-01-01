@@ -465,7 +465,7 @@ inline constexpr DiagInfoTable kDiagTables[] = {
     {"sy2sb", DiagRule::FirstMatrix, nullptr, kDiagSy2sb},
     {"sb2st", DiagRule::FirstMatrix, nullptr, kDiagSb2st},
     {"ritz_values", DiagRule::NoArgs, nullptr, {}},
-    {"gesvd", DiagRule::FirstMatrix, "bdsqr did not converge, or a singular value is NaN", kDiagGesvd},
+    {"gesvd", DiagRule::FirstMatrix, "the bidiagonal solver did not converge, or a singular value is NaN", kDiagGesvd},
     {"bdsqr", DiagRule::NoArgs, "the sweep reached maxit without converging, or a singular value is NaN", {}},
     {"bdsdc", DiagRule::NoArgs, "a secular equation root ran out of iterations", {}},
     {"spmm", DiagRule::NoArgs, nullptr, {}},

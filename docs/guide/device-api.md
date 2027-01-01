@@ -385,7 +385,7 @@ keeps a kernel's own pivot scratch narrow.
 | steqr | real `d`, `e`; `z` real or complex on `Blocked<1>` | Cta: 1 when a block did not converge; Blocked: the number of `e(j) != 0` left |
 | stedc, stebz, stein | real only | stedc: a secular root or a leaf did not converge |
 | gebrd | all four on `Blocked`; `Cta<N>` real only | |
-| gesvd | all four | 1: bdsqr did not converge, or a singular value is NaN |
+| gesvd | all four | 1: the bidiagonal solver did not converge, or a singular value is NaN |
 | bdsqr, bdsdc | real only | did not converge; bdsqr: 1, also when a singular value is NaN |
 | spmm, iluk_factorize, iluk_apply | all four | iluk_factorize: row k's pivot is unusable (zero, and no shift is set) |
 

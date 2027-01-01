@@ -28,7 +28,6 @@
 
 #include <batchlas/blas/enums.hh>
 #include <batchlas/device.hh>
-#include <batchlas/device/lapack/gesvd.hh>
 #include <batchlas/device/lapack/stedc.hh>
 #include <batchlas/device/launch.hh>
 #include <batchlas/device/tier.hh>
@@ -45,6 +44,25 @@ struct bdsdc {
 }  // namespace routine
 
 namespace detail {
+
+// The workspace a nested op carves from: its local and global slices of this matrix's.
+BATCHLAS_DEVICE_INLINE Workspace nested_workspace(const Workspace& w, const WsSlot<std::byte>& l, const WsSlot<std::byte>& g) {
+    return {w.local + static_cast<std::ptrdiff_t>(l.offset), w.global + g.offset};
+}
+// e := |e| and s := the signs with s(0) = 1 for which diag(s) T diag(s) has off-diagonal |e|
+// (T real symmetric tridiagonal of order s.size()). A prefix product: Thread only.
+template <class Ex, class E, class S> BATCHLAS_DEVICE_INLINE void tridiag_abs_offdiag(const Ex&, const E& e, const S& s) {
+    static_assert(is_thread_v<Ex>, "tridiag_abs_offdiag: a sequential scan, Thread only");
+    using T = elem_t<S>;
+    const int n = s.size();
+    s(0) = T(1);
+    for (int i = 0; i < n - 1; ++i) {
+        const T ei = e(i);
+        const T sgn = (ei >= T(0)) ? T(1) : T(-1);
+        s(i + 1) = s(i) * sgn;
+        e(i) = sycl::fabs(ei);
+    }
+}
 
 // gd := 0 (2n), ge := (d0, e0, d1, ..., d(n-1)) made non-negative (2n - 1), gs := the signs
 // (2n) that undo it; one item: f(2k) = d(k) couples v(k), u(k); f(2k + 1) = e(k) u(k), v(k + 1).
