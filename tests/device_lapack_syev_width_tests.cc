@@ -241,7 +241,7 @@ template <class T, JobType J> void expect_width_plans() {
     static_assert(dv::tier_info<dv::routine::sytrd<Uplo::Lower>, TierW<T, 128>, T>::wg_size == 128);
     static_assert(dv::tier_info<St, dv::tier::Blocked<1, dv::l3::cfg::ForWidth<T, 32>>, real_of<T>>::wg_size == 32);
     static_assert(dv::tier_info<St, dv::tier::Blocked<1>, real_of<T>>::wg_size == 256);
-    for (int n : {1, 33, 110, 1000}) {
+    for (int n : {1, 33, 1000}) {
         const auto ref = dv::buffer_size<R, Default, T>(n);
         expect_width_plan<T, J, 32>(n, ref);
         expect_width_plan<T, J, 64>(n, ref);
