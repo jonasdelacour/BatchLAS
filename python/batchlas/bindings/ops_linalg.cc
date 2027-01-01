@@ -215,6 +215,15 @@ py::object with_queue(const DenseMatrix& a, const std::string& backend_name, con
 
 void init_linalg_ops(py::module_& module) {
     module.def("_equal_gpus", &equal_gpus);
+    // GPU memory that a call on this thread could use, or None off CUDA. `release` first gives back what
+    // earlier calls left for the next one.
+    module.def("_free_gpu_memory", [](const std::string& backend, const py::object& device,
+                                      bool release) -> std::optional<std::size_t> {
+        Queue& queue = acquire_queue(optional_string_from_obj(device), parse_backend(backend));
+        if (release) (void)queue.trim_workspace();
+        const auto free = cuda_free_memory(cuda_context(queue), release);
+        return free ? std::optional(*free + queue.workspace_capacity()) : std::nullopt;
+    });
     // The caller keeps `maker` alive until it sets None.
     module.def("_make_results_with", [](const py::object& maker) {
         result_maker() = maker.is_none() ? nullptr : maker.ptr();

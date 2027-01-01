@@ -251,7 +251,10 @@ void init_gpu_arrays(py::module_& module) {
             const bool large = static_cast<std::size_t>(typed.size()) * sizeof(T) >= kGpuCopyBytes;
             DenseMatrix matrix = large ? make_operand<T>(queue, batch, rows, cols)
                                        : wrap_dense(DenseMatrixT<T>(rows, cols, batch));
-            copy_from_numpy<T>(typed, matrix.view<T>(), &queue);
+            if (!copy_from_numpy<T>(typed, matrix.view<T>(), &queue, !matrix.device_data)) {
+                matrix = wrap_dense(DenseMatrixT<T>(rows, cols, batch));  // shared memory, which can move out of the GPU
+                (void)copy_from_numpy<T>(typed, matrix.view<T>(), &queue);
+            }
             return matrix;
         });
     });
