@@ -8,11 +8,8 @@ returns NumPy arrays. Conventions:
   runs on that GPU and returns arrays of the same library there; nothing goes through main memory.
   Leave out ``device=``, and give every operand the same dtype. Arrays on
   the CPU come back as NumPy arrays. The elementwise functions below take NumPy arrays only.
-- **Training with PyTorch.** ``eigh``, ``solve`` and ``cholesky`` take tensors that need gradients, and
-  ``backward()`` goes through them. Results are then tensors on the same device, also on the CPU. Not for ``eigh``
-  with ``b`` or a subset, and not for second derivatives; the other functions refuse such tensors. To leave failed
-  items out of a loss, index first: ``x[info == 0]``. The gradient of a loss that uses eigenvectors
-  is infinite or NaN where two eigenvalues are equal.
+- **Training with PyTorch.** ``eigh``, ``solve`` and ``cholesky`` work inside a model, on the GPU and on the CPU:
+  ``linalg.solve(a, b).x.sum().backward()``. If some items can fail, leave them out of the loss: ``x[info == 0]``.
 
 - **Batching.** The last two axes are the matrix; any leading axes are the batch
   (``(m, n)``, ``(batch, m, n)`` or ``(b1, b2, m, n)``). Outputs keep the input's
