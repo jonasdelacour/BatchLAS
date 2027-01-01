@@ -20,7 +20,7 @@ namespace batchlas {
 ///
 /// For each batch item \f$A_i\f$, `norms[i]` receives \f$\lVert A_i \rVert\f$ in the
 /// requested norm: Frobenius, One (max column sum), Inf (max row sum), Max
-/// (max absolute entry) or Spectral (largest \f$\lvert\lambda\rvert\f$).
+/// (max absolute entry) or Spectral (largest singular value).
 /// @tparam Scalar      float, double, std::complex<float> or std::complex<double>
 /// @tparam MF     matrix format; only MatrixFormat::Dense is instantiated
 /// @param[in]  ctx       queue the kernels are enqueued on
@@ -30,14 +30,12 @@ namespace batchlas {
 ///                       `norms[i]` receives \f$\lVert A_i \rVert\f$
 /// @return          event of the last enqueued kernel; `norms` is valid after it (Spectral
 ///                  waits before returning, so `norms` is valid on return)
-/// @pre  NormType::Spectral requires square symmetric/Hermitian `A` (the lower
-///       triangle is read).
+/// @pre  NormType::Spectral requires square `A`. All of `A` is read: syev() runs when every
+///       active item is exactly symmetric/Hermitian, gesvd() otherwise. An item with a NaN gives NaN.
 /// @throws batchlas::invalid_argument for Spectral on a non-square `A`
 /// @throws batchlas::unsupported for Spectral on a non-dense format or when no
-///         backend with a vendor `syev` is compiled in
-/// @throws batchlas::NoRouteError for Spectral when the chosen backend's solver
-///         library is not compiled in (the vendor `syev` is called directly;
-///         Backend::SYCL calls the native `syev` instead)
+///         usable backend is compiled in
+/// @throws batchlas::NoRouteError for Spectral when no kernel of the build can run the solver
 /// @throws batchlas::unsupported for double or complex<double> on a GPU without fp64
 template <typename Scalar, MatrixFormat MF>
 BATCHLAS_API Event norm(Queue& ctx,
@@ -62,10 +60,10 @@ BATCHLAS_API UnifiedVector<float_t<Scalar>> norm(Queue& ctx,
 ///
 /// For norm types other than Spectral, `conds[i]` receives
 /// \f$\kappa(A_i) = \lVert A_i \rVert\,\lVert A_i^{-1} \rVert\f$, computed by explicit
-/// inversion. For NormType::Spectral, the ratio
-/// \f$\max_j \lvert\lambda_j\rvert / \min_j \lvert\lambda_j\rvert\f$ of the
-/// largest to the smallest eigenvalue magnitude of a symmetric/Hermitian \f$A_i\f$
-/// (lower triangle read; \f$\infty\f$ when an eigenvalue is exactly zero).
+/// inversion. For NormType::Spectral, the ratio \f$\sigma_{\max} / \sigma_{\min}\f$ of the
+/// largest to the smallest singular value (\f$\infty\f$ when the smallest is exactly zero).
+/// All of \f$A_i\f$ is read; a batch that is exactly symmetric takes the cheaper syev().
+/// An item with a NaN gives NaN.
 /// @tparam B        backend; deduced from the Queue on the `cond(ctx, ...)` spelling
 /// @tparam Real        float or double (real only)
 /// @tparam MF       MatrixFormat::Dense
@@ -80,10 +78,7 @@ BATCHLAS_API UnifiedVector<float_t<Scalar>> norm(Queue& ctx,
 /// @pre  `A` is square and nonsingular
 /// @throws batchlas::invalid_argument for Spectral on a non-square `A`
 /// @throws batchlas::unsupported for Spectral on a non-dense format
-/// @note The Spectral path calls the vendor `syev` directly, bypassing syev's
-///       kernel selection, and throws batchlas::NoRouteError in a vendor-free
-///       build; see @ref md_docs_2design_2known-defects (defect 2).
-///       Backend::SYCL calls the native `syev` instead.
+/// @throws batchlas::NoRouteError for Spectral when no kernel of the build can run the solver
 template <Backend B, typename Real, MatrixFormat MF>
     requires RealScalar<Real>
 BATCHLAS_API Event cond(Queue& ctx,

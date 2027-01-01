@@ -408,6 +408,29 @@ TYPED_TEST(NormTest, SpectralOutOfOrder) {
     oq.wait();
 }
 
+// As CondTest.SpectralOfAnUnsymmetricMatrix. The last item is symmetric but, for complex types, not Hermitian.
+TYPED_TEST(NormTest, SpectralOfAnUnsymmetricMatrix) {
+    using T = typename TestFixture::ScalarType;
+    using real_t = typename base_type<T>::type;
+    const int batch_size = 3;
+    for (int n : {2, 5, 33, 70}) {
+        for (int only : {1, 2}) {  // the item that is not Hermitian
+            SCOPED_TRACE(::testing::Message() << "n " << n << " item " << only);
+            auto mat = Matrix<T, MatrixFormat::Dense>::Zeros(n, n, batch_size);
+            for (int b = 0; b < batch_size; ++b)
+                for (int i = 0; i < n; ++i) mat.view()(b == 1 && only == 1 ? (i + 1) % n : i, i, b) = T(real_t(1 + i + b));
+            if constexpr (!std::is_same_v<T, real_t>) {
+                if (only == 2) for (int i = 0; i < n; ++i) mat.view()(i, i, 2) = T(0, real_t(3 + i));
+            }
+            const auto result = norm(*this->ctx, mat, NormType::Spectral);
+            for (int b = 0; b < batch_size; ++b) {
+                const double want = n + b;
+                EXPECT_VERIFY(T, batchlas::verify::Check::values, n, std::abs(double(result[b]) - want) / want) << "item " << b;
+            }
+        }
+    }
+}
+
 // One/Inf accumulate per column/row in local memory sized cols/rows; with 4096 of them the zeroing
 // must stride past the work-group. A first launch on 1e6 entries leaves large sums behind.
 TYPED_TEST(NormTest, OneInfWiderThanWorkgroup) {

@@ -148,6 +148,11 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   side it is applied to, and those of `orgqr` when `A` has fewer rows than columns. The host LAPACK
   refused such a call without an error and left the input as the result.
 - `cond` in the spectral norm returns 0 for an empty matrix, as the other norms do. It could crash.
+- `norm` and `cond` in the spectral norm are right for matrices that are not symmetric or Hermitian, also in
+  Python, where it is the default of `batchlas.cond`. They read only the lower triangle and gave a wrong
+  number without a warning. They now read all of `A`. If only one triangle of a symmetric matrix is filled,
+  say which: `linalg::cond(ctx, A, NormType::Spectral, Uplo::Lower)`, and in Python
+  `linalg.cond(a, 2, hermitian_uplo="lower")` or `batchlas.cond(a, uplo="lower")`.
 - Python: `getrs` and `getri` check that the pivots are row indices, `orgqr` and `ormqr` check the shape of
   `tau`, and a sparse matrix with an inconsistent `indptr` or a column index out of range is refused.
   These calls could corrupt memory or crash the interpreter; they raise `ValueError` now.

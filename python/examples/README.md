@@ -139,7 +139,7 @@ or `bl.linalg`). Unlike the top-level functions:
 - `svd`: `jobu`/`jobvh` (`"all"`, `"thin"`, `"none"`) override `full_matrices` per side;
   `compute_uv=False` returns `U` and `Vh` as `None`.
 - `transpose` and `cond` are real-only (`NotImplementedError` for complex). `cond(a, 2)` is the
-  eigenvalue-magnitude ratio of a symmetric `a`, not the general 2-norm condition number.
+  ratio of the extreme singular values, as in NumPy.
 - Complex `gram` runs `herk`, which needs the vendor BLAS (`NoRouteError` vendor-free).
 - The elementwise `add`, `subtract`, `multiply`, `divide`, `axpby` and `scale` are re-exported.
 
