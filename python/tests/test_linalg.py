@@ -671,12 +671,43 @@ def test_cond_matches_numpy(dtype, ord):
 
 
 @pytest.mark.parametrize("dtype", REAL)
+@pytest.mark.parametrize("n", [2, 7, 40])
+def test_cond_2_and_norm_2_match_numpy(dtype, n):
+    rng = np.random.default_rng(24)
+    a = _rand(rng, (BATCH, n, n), dtype) + 3 * np.eye(n, dtype=dtype)
+    wide = a.astype(np.float64)
+    want = np.linalg.cond(wide, 2)
+    np.testing.assert_allclose(L.cond(_strided(a), 2), want, rtol=100 * _tol(dtype) * want.max())
+    np.testing.assert_allclose(bl.cond(a), want, rtol=100 * _tol(dtype) * want.max())
+    _close(L.norm(a, 2), np.linalg.norm(wide, 2, axis=(-2, -1)), dtype, scale=100)
+
+
+@pytest.mark.parametrize("dtype", REAL)
 def test_cond_2_is_the_symmetric_eigenvalue_ratio(dtype):
     rng = np.random.default_rng(23)
     spectra = np.array([[1, 2, 3, 4], [-8, -1, 0.5, 2], [0.1, 1, 10, 100]])
     a = _hermitian_with_spectrum(rng, spectra, dtype)
     want = np.abs(spectra).max(-1) / np.abs(spectra).min(-1)
     np.testing.assert_allclose(L.cond(a, 2), want, rtol=100 * _tol(dtype))
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("uplo", ["lower", "upper"])
+def test_norm_and_cond_of_one_triangle(dtype, uplo):
+    full = _hpd(np.random.default_rng(25), 6, dtype)
+    half = full.copy()
+    half[(slice(None), *(np.triu_indices(6, 1) if uplo == "lower" else np.tril_indices(6, -1)))] = np.nan
+    wide = full.astype(np.result_type(dtype, np.float64))
+    for ord, name in ((2, "spectral"), (1, "one")):
+        want = np.linalg.norm(wide, ord, axis=(-2, -1))
+        _close(L.norm(half, ord, hermitian_uplo=uplo), want, dtype, scale=100)
+        _close(bl.norm(half, name, uplo=uplo), want, dtype, scale=100)
+    want = np.linalg.cond(wide, 2)
+    np.testing.assert_allclose(bl.cond(half, uplo=uplo), want, rtol=100 * _tol(dtype) * want.max())
+    if dtype in REAL:
+        np.testing.assert_allclose(L.cond(half, 2, hermitian_uplo=uplo), want, rtol=100 * _tol(dtype) * want.max())
+    with pytest.raises(ValueError):
+        bl.cond(half, uplo="both")
 
 
 # --- shapes and dtypes ------------------------------------------------------------------

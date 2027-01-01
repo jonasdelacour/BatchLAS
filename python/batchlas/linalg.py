@@ -920,17 +920,20 @@ def _norm_name(ord: Any) -> str:
 
 @takes_sizes(Zeros(None))
 @_splits()
-def norm(a: Any, ord: Any = "fro", *, device: str | None = None) -> Any:
-    """Per-item matrix norm: ``"fro"``, ``1`` (max column sum), ``inf`` (max row sum), ``2`` or ``"max"``."""
+def norm(a: Any, ord: Any = "fro", *, hermitian_uplo: str | None = None, device: str | None = None) -> Any:
+    """Per-item matrix norm: ``"fro"``, ``1`` (max column sum), ``inf`` (max row sum), ``2`` or ``"max"``.
+
+    ``hermitian_uplo="lower"``/``"upper"`` treats square ``a`` as Hermitian and reads only that triangle.
+    """
     left = _Batched(a, "auto", device)
-    return left.out(_ext._linalg_norm(left.handle, _norm_name(ord), left.device), 0)
+    return left.out(_ext._linalg_norm(left.handle, _norm_name(ord), hermitian_uplo, left.device), 0)
 
 
 @takes_sizes(Exact())
 @_splits()
-def cond(a: Any, ord: Any = "fro", *, backend: str = "auto", device: str | None = None) -> Any:
-    """Per-item ``||a|| * ||a^-1||`` (real dtypes). ``ord=2`` is the largest/smallest eigenvalue
-    magnitude ratio of a *symmetric* ``a`` (lower triangle read), not the general 2-norm
-    condition number."""
+def cond(a: Any, ord: Any = "fro", *, hermitian_uplo: str | None = None, backend: str = "auto",
+         device: str | None = None) -> Any:
+    """Per-item ``||a|| * ||a^-1||`` (real dtypes). ``ord=2`` is the ratio of the largest to
+    the smallest singular value, as in NumPy. ``hermitian_uplo`` as in ``norm``."""
     left = _Batched(a, backend, device)
-    return left.out(_ext._linalg_cond(left.handle, _norm_name(ord), *left.queue), 0)
+    return left.out(_ext._linalg_cond(left.handle, _norm_name(ord), hermitian_uplo, *left.queue), 0)
