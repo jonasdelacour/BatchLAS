@@ -104,6 +104,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Faster `getri`, and so `inv`, for small and medium matrices on GPUs: one kernel (`fused`) inverts a
   matrix that fits in local memory. On an RTX 4090 it takes half the time of the older kernel, or less, at
   batch 128, in float up to order 107 and in complex float up to 75 (@ref perf_lu).
+- Faster `gemv` without transposition for one or a few wide matrices on GPUs: a new kernel, `split`. On an RTX 4090
+  one 1024 x 1024 matrix takes about a third (float) or a quarter (complex float) of the older kernel's time.
 - Faster `syrk` and `syr2k` for one or a few matrices with a long inner size on GPUs: a new kernel family, `fold`. On an
   RTX 4090 one 128 x 4096 product takes a quarter (float) or less (complex float 1/14) of the older kernels' time
   ([measurements](perf/level3.md#level3-syrk-fold-measured-sm89)).
