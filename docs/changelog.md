@@ -72,6 +72,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Python: `batchlas.linalg` takes PyTorch, JAX and CuPy arrays that are on an NVIDIA GPU and returns
   arrays of the same library on that GPU, without a trip through main memory. PyTorch and CuPy arrays
   on a GPU were refused before; a JAX one was copied to the CPU and came back as a NumPy array.
+- Python: PyTorch can train a model through `linalg.eigh`, `linalg.solve` and `linalg.cholesky`. Tensors that
+  need gradients were refused before.
 - Python: `batchlas.linalg` takes a list of matrices of different sizes and returns a list, so molecules or
   meshes no longer have to be padded and cut by hand. Such a list was refused before.
 - Python: `device="gpus"` in `batchlas.linalg` cuts a batch of NumPy arrays into equal parts and runs one on

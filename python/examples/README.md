@@ -104,7 +104,8 @@ or `bl.linalg`). Unlike the top-level functions:
 - Any leading axes are the batch, and every output keeps them. Per-item scalars (`info`, `count`,
   `norm`, `cond`) have the batch shape, so a 2-D input gives a NumPy scalar.
 - A PyTorch, JAX or CuPy array on an NVIDIA GPU runs on that GPU and gives arrays of the same library
-  there; the data never leaves the GPU. Leave out `device=` and use one dtype. Gradients are not tracked.
+  there; the data never leaves the GPU. Leave out `device=` and use one dtype.
+- PyTorch can train through `eigh`, `solve` and `cholesky`: `linalg.solve(a, b).x.sum().backward()`.
 - Integer input is promoted to float64; two operands are promoted to their common dtype.
 - Factorisations and solves always return a named tuple ending in `info` (the C++ layer always
   fills it). A failed item is reported there, never raised: check `np.all(r.info == 0)`.

@@ -6,8 +6,10 @@ returns NumPy arrays. Conventions:
 
 - **Arrays on an NVIDIA GPU.** Give a PyTorch, JAX or CuPy array that is on the GPU and the call
   runs on that GPU and returns arrays of the same library there; nothing goes through main memory.
-  Leave out ``device=``, and give every operand the same dtype. Gradients are not tracked. Arrays on
+  Leave out ``device=``, and give every operand the same dtype. Arrays on
   the CPU come back as NumPy arrays. The elementwise functions below take NumPy arrays only.
+- **Training with PyTorch.** ``eigh``, ``solve`` and ``cholesky`` work inside a model, on the GPU and on the CPU:
+  ``linalg.solve(a, b).x.sum().backward()``. If some items can fail, leave them out of the loss: ``x[info == 0]``.
 
 - **Batching.** The last two axes are the matrix; any leading axes are the batch
   (``(m, n)``, ``(batch, m, n)`` or ``(b1, b2, m, n)``). Outputs keep the input's
@@ -510,6 +512,21 @@ def _splits(*others: str) -> Any:
     return decorate
 
 
+def _trains(function: Any) -> Any:
+    """Sends PyTorch tensors that need gradients to the function of the same name in _gradients.py."""
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        if not any(getattr(value, "requires_grad", False) is True for value in itertools.chain(args, kwargs.values())):
+            return function(*args, **kwargs)
+        from . import _gradients
+
+        return getattr(_gradients, function.__name__)(**signature.bind(*args, **kwargs).arguments)
+
+    return call
+
+
 def _trans(value: Any) -> str:
     return {0: "n", 1: "t", 2: "c"}.get(value, value) if isinstance(value, int) else str(value)
 
@@ -606,6 +623,7 @@ def solve_triangular(
     return _squeeze_column(right.out(x, 2), vector)
 
 
+@_trains
 @takes_sizes(Identity())
 @_splits()
 def cholesky(a: Any, *, lower: bool = True, backend: str = "auto", device: str | None = None) -> CholeskyResult:
@@ -646,6 +664,7 @@ def _eigh_generalized(a: Any, b: Any, vectors: bool, lower: bool, subset: dict[s
     return left.out(values, 1), left.out(vecs, 2), left.out(info, 0)
 
 
+@_trains
 @takes_sizes(Eigh(vectors=True), "b")
 @_splits("b")
 def eigh(
@@ -714,6 +733,7 @@ def eigvals(a: Any, *, backend: str = "auto", device: str | None = None) -> np.n
     return left.out(_ext._linalg_eigvals(left.handle, *left.queue), 1)
 
 
+@_trains
 @takes_sizes(Identity(second=True), "b")
 @_splits("b")
 def solve(a: Any, b: Any, *, trans: Any = "n", backend: str = "auto", device: str | None = None) -> SolveResult:
