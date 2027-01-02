@@ -5,6 +5,7 @@
 #include <batchlas/util/env.hh>
 #include <src/ops/gemm/choice.hh>
 #include <src/ops/gemv/choice.hh>
+#include <src/ops/potrf/choice.hh>
 #include <src/ops/syr2k/choice.hh>
 #include <src/ops/syrk/choice.hh>
 #include <src/select/race.hh>
@@ -27,7 +28,8 @@ template <class Cs> std::vector<std::string> names(const Cs& cs) {
 }
 
 void time_arms(Queue& q, const std::string& op, const char* dt, const std::string& shape,
-               const std::vector<std::string>& arms, const std::function<void()>& go) {
+               const std::vector<std::string>& arms, const std::function<void()>& go,
+               const std::function<void()>& prep = [] {}) {
     std::string up = op;
     for (char& c : up) c = char(std::toupper(c));
     const std::string var = "BATCHLAS_" + up + "_ROUTE";
@@ -35,6 +37,7 @@ void time_arms(Queue& q, const std::string& op, const char* dt, const std::strin
     std::vector<Arm> as;
     const auto once = [&](const std::string& a) {
         ScopedEnvVar pin(var.c_str(), a.c_str());
+        prep();
         q.wait();
         const auto t0 = Clock::now();
         go();
@@ -108,6 +111,22 @@ template <class T> void run(Queue& q, const std::string& ops, const char* dt, in
                     time_arms(q, "gemv", dt, "m=" + std::to_string(m) + " n=" + std::to_string(n) + " batch=" + std::to_string(batch),
                               names(ops::gemv::candidates<T>()), [&] { gemv<B, T>(q, A.view(), X, Y, T(1), T(0), N); });
                 }
+    if (want("potrf"))
+        for (int n : {16, 32, 64, 100, 128, 192, 256, 384, 512, 768, 1024, 2048})
+            for (int batch : {1, 4, 16}) {
+                if (batch > max_batch) continue;
+                M A0(n, n, batch), A(n, n, batch);
+                A0.view().fill_random_spd(q, 1).wait();
+                UnifiedVector<int32_t> info(batch);
+                UnifiedVector<std::byte> ws;
+                time_arms(q, "potrf", dt, "n=" + std::to_string(n) + " batch=" + std::to_string(batch), names(ops::potrf::candidates<T>()),
+                    [&] {
+                        const auto need = potrf_buffer_size<B, T>(q, A.view(), Uplo::Lower);
+                        if (ws.size() < need) ws.resize(need);
+                        potrf<B, T>(q, A.view(), Uplo::Lower, ws.to_span(), info.to_span());
+                    },
+                    [&] { MatrixView<T, MatrixFormat::Dense>::copy(q, A.view(), A0.view()); });
+            }
     if (want("gemm"))
         for (int n : {32, 64, 128, 256, 512})
             for (int k : {256, 512, 1024, 4096})
