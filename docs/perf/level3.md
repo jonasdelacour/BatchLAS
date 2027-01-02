@@ -16,7 +16,7 @@ Every native family needs a GPU and homogeneous operands. Every launch splits th
 | symm, hemm | `expand` | writes the full matrix, then the public `gemm` | all (hemm complex) |
 | syrk, herk | `gram` | one tile covers C; \f$n \le 128\f$ | all |
 | syrk, syr2k, herk, her2k | `triangular` | 128x128x8 tiles of one half | all but cdouble |
-| herk, her2k | `fold` | `gemm` into scratch, then folds one triangle | complex |
+| syrk, syr2k, herk, her2k | `fold` | `gemm` into scratch, then folds one triangle | all (herk, her2k complex) |
 | trmm | `triangular` | row tiles that skip the zero half; `Side::Left` only | all |
 | trmm | `expand` | writes the full triangle, then `gemm` | all |
 | all | `vendor` | `?<op>` per item | all (ROCm symm/syrk/syr2k real only) |
@@ -43,6 +43,20 @@ cfloat, 2026-10-22; ms for the whole batch. The per-item vendor loop loses 5x-20
   at \f$n \le 128\f$ with \f$k \le 8\f$ and batch \f$\ge 1024\f$; \f$n > 768\f$ keeps `vendor` first.
 - **her2k cfloat:** `triangular` is two fused products and pays for k: first only at \f$k \le 8\f$ (\f$n \ge 256\f$, or \f$n \ge 128\f$
   at batch \f$\ge 1024\f$) and at \f$n \ge 1024\f$ with \f$k \le 64\f$; `fold` elsewhere.
+
+### Level-3: syrk and syr2k fold measured on sm_89 {#level3-syrk-fold-measured-sm89}
+
+For one or a few matrices with a long inner size, `gemm` can spread the sum over the whole GPU; the tiles of `gram` and `triangular`
+cannot. RTX 4090, one matrix, \f$n=128\f$, \f$k=4096\f$, microseconds (2027-01-02); "other" is the faster of `gram` and `triangular`:
+
+| op | dtype | other | `fold` | cuBLAS |
+|---|---|---|---|---|
+| syrk | float | 341 | 80 | 225 |
+| syrk | cfloat | 1682 | 116 | 208 |
+| syr2k | cfloat | 2883 | 117 | 414 |
+
+It computes both triangles, so it loses, by up to 3.9x in float, to `triangular` from \f$n = 1024\f$, or from \f$n = 512\f$ with many
+matrices. The rules stop it at \f$n \le 512\f$ and a bound on \f$n^2\f$ times the batch.
 
 ## Level-3: the mirror family {#level-3-the-mirror-family}
 
