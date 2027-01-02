@@ -6,10 +6,7 @@
 #include <batchlas/blas/extra.hh>
 #include <batchlas/util/kernel-heuristics.hh>
 #include <batchlas/util/mempool.hh>
-#include <batchlas/util/group-invoke.hh>
-#include <batchlas/util/sycl-local-accessor-helpers.hh>
-#include <batchlas/device/lapack/jacobi.hh>
-#include <batchlas/device/level1.hh>
+#include <batchlas/device/lapack/gesvdj.hh>
 #include <batchlas/device/sg_partition.hh>
 #include <src/ops/gesvd/gesvd_native.hh>
 #include <batchlas/device/detail/sg_partition/sg_partition.hh>
@@ -35,12 +32,8 @@ namespace batchlas {
 template <typename Scalar, size_t P, size_t C, bool ComputeV>
 class GesvdjCTAKernel;
 
-// One-sided (Hestenes) Jacobi SVD. One SubGroupPartition<P> owns one problem;
-// A and (optionally) V stay in local memory for the whole solve, one launch.
-// sigma is a column norm of the rotated A, never sqrt(lambda) of B^T B, which
-// is what keeps relative accuracy (Demmel-Veselic; LAWN 169/170).
-// evidence: docs/design/gesvd.md#gesvd-design-why-one-sided-jacobi
-// evidence: docs/design/gesvd.md#gesvdj_cta-the-lane-equals-row-mapping-decision
+// The launch of device::detail::gesvdj_run (the algorithm, shared with device::gesvd's Cta tiers):
+// one SgpPartition<P> owns one problem; A and (optionally) V stay in local memory, one launch.
 
 namespace {
 
@@ -70,23 +63,12 @@ inline void gesvdj_cta_impl(Queue& ctx,
         const auto dev = ctx->get_device();
         const int32_t sg_size = 32;
 
-        // P = partition width (lanes), C = tile capacity; C > P means each lane
-        // owns kRPL = C/P rows. LD = C+1 is odd so the V^H writeback is
-        // bank-conflict-free.
-        // evidence: docs/design/gesvd.md#gesvdj_cta-local-memory-budget-formula
-        static_assert(C % P == 0, "tile capacity must be a whole number of partition widths");
-        static_assert(C <= 64, "int16 pair packing p|(q<<8) overflows above C=127; 64 is the tested cap");
-        constexpr size_t kRPL = C / P;                       // rows per lane
-        static_assert(kRPL == 1 || P == 32,
-                      "multi-row lanes are only defined on a full 32-wide partition");
+        // P = partition width (lanes), C = tile capacity; C > P: each lane owns C / P rows.
+        // LD = C + 1 is odd, so the V^H writeback is free of bank conflicts.
         constexpr int32_t LD = static_cast<int32_t>(C) + 1;
         constexpr size_t kTileElems = static_cast<size_t>(LD) * C;
-        constexpr size_t kRotSlots = (C / 2 > 0) ? (C / 2) : 1;
+        constexpr size_t kRotSlots = C / 2;
         constexpr size_t kPairSlots = (C - 1) * kRotSlots;
-        // At most P/2 pairs per reduce-scatter: pair k lands in lanes 2k, 2k+1.
-        constexpr size_t kGramChunk = (kRotSlots < P / 2) ? kRotSlots : (P / 2 > 0 ? P / 2 : 1);
-        constexpr size_t kChunks = kRotSlots / kGramChunk;
-        static_assert(kChunks * kGramChunk == kRotSlots, "round must split evenly into Gram chunks");
         constexpr bool kNeedPhase = detail::is_complex<Scalar>::value;
 
         // Clamp probs_per_wg DIRECTLY, not a multiplier: a clamp in problems
@@ -148,15 +130,10 @@ inline void gesvdj_cta_impl(Queue& ctx,
         // Left-factor columns emitted (RR All, CC Thin); kernel-uniform, so no
         // reduction or barrier depends on it.
         const int32_t LC = left_cols;
-        // Padded to even for the round-robin; pairs touching >= CC are skipped.
-        const int32_t mp = (CC % 2 == 0) ? CC : (CC + 1);
-        const int32_t max_sweeps = std::max<int32_t>(int32_t(1), static_cast<int32_t>(params.max_sweeps));
         const bool want_left_f = want_left;
         const bool transposed_f = transposed;
-
-        // Relative threshold (LAWN 169 Remark 2.2); an absolute test would
-        // forfeit the relative accuracy this kernel exists for.
-        const auto thr = device::detail::JacobiThreshold<Real>::relative(params.tol_multiplier, CC);
+        const int32_t max_sweeps = std::max<int32_t>(int32_t(1), static_cast<int32_t>(params.max_sweeps));
+        const Real tol_mult = params.tol_multiplier;
         const Real zero_mult = params.zero_sigma_multiplier;
 
         Real* S = s_ptr;
@@ -174,22 +151,11 @@ inline void gesvdj_cta_impl(Queue& ctx,
             [=](sycl::nd_item<1> it) BATCHLAS_DEVICE_BODY BATCHLAS_REQD_SG_SIZE(32) {
                 constexpr int kP = static_cast<int>(P);
                 constexpr int kC = static_cast<int>(C);
-                constexpr int K = static_cast<int>(kGramChunk);
-                using Rows = device::Frag<Scalar, static_cast<int>(kRPL)>;  // one column on this lane's rows
                 const auto wg = it.get_group();
                 const int32_t wg_id = static_cast<int32_t>(wg.get_group_linear_id());
                 const int32_t local_id = static_cast<int32_t>(it.get_local_linear_id());
 
-                const int32_t pairs_per_round = mp / 2;
-                const int32_t rounds = mp - 1;
-
-                // Pair table: stride kRotSlots (not pairs_per_round, they differ
-                // when CC < P); unused slots hold a sentinel failing `< CC`.
-                for (int32_t idx = local_id; idx < rounds * static_cast<int32_t>(kRotSlots); idx += wg_sz) {
-                    const int32_t t = idx / static_cast<int32_t>(kRotSlots);
-                    const int32_t k = idx - t * static_cast<int32_t>(kRotSlots);
-                    Pair_local[idx] = device::detail::pack_pair(k < pairs_per_round ? device::detail::round_robin_pair(mp, t, k) : device::detail::PivotPair{kC, kC});
-                }
+                device::detail::gesvdj_pairs_run<kC>(device::vec(Pair_local, static_cast<int>(kPairSlots)), CC, local_id, wg_sz);
                 sycl::group_barrier(wg);
 
                 const auto sg = it.get_sub_group();
@@ -198,17 +164,12 @@ inline void gesvdj_cta_impl(Queue& ctx,
                 const int32_t parts_per_sg = static_cast<int32_t>(ex.part.get_group_linear_range());
                 const int32_t part_id = sg_id * parts_per_sg + static_cast<int32_t>(ex.part.get_group_linear_id());
 
-                const int32_t lane = ex.lid();
                 const device::MatrixSlot ms = device::matrix_slot(wg_id, probs_per_wg, part_id, nb);
                 const int32_t prob_id = ms.b;
                 // NO EARLY RETURN (I2): partitions share a sub-group's barriers, so a dead
                 // partition (a batch tail or an inactive item) solves a zero tile and stores nothing.
                 const bool live = ms.live && (mask == nullptr || mask[prob_id] != 0);
                 const int32_t pid = live ? prob_id : 0;
-
-                auto A_prob = A_view.batch_item(pid);
-                auto U_prob = U_view.batch_item(pid);
-                auto Vh_prob = Vh_view.batch_item(pid);
 
                 using Tile = device::Mat<Scalar, device::Ext<kC>, device::Ext<kC>, device::Ext<LD>, device::Mem::Local, device::Cyclic,
                                      sycl::local_accessor<Scalar, 1>>;
@@ -220,354 +181,22 @@ inline void gesvdj_cta_impl(Queue& ctx,
                 if constexpr (ComputeV) V = Tile{V_local, {}, {}, {}, tile_off};
                 const auto nrm = device::vec(Nrm_local, kC, part_id * kC);
                 const auto inv = device::vec(Inv_local, kC, part_id * kC);
-                const int32_t base_r = part_id * static_cast<int32_t>(kRotSlots);
+                constexpr int kRot = static_cast<int>(kRotSlots);
+                // Real Scalar never names Rd_local either.
+                std::conditional_t<kNeedPhase, decltype(device::vec(Rd_local, 0)), device::None> phases{};
+                if constexpr (kNeedPhase) phases = device::vec(Rd_local, kRot, part_id * kRot);
 
-                // ---- Load. lane = ROW (rows lane, lane+P, ...), coalesced. ----
-                // m < n is transposed at load time. The pad is exact zero so a
-                // padded pair's Gram is 0 and falls below any threshold.
-                for (int32_t rr = 0; rr < static_cast<int32_t>(kRPL); ++rr) {
-                    const int32_t row = lane + rr * kP;
-                    for (int32_t c = 0; c < kC; ++c) {
-                        Scalar v = Scalar(0);
-                        if (live && row < RR && c < CC) {
-                            // Solve A^H, not A^T: A^T is wrong for complex only.
-                            // evidence: docs/design/gesvd.md#gesvdj_cta-rank-deficiency-thin-and-m--n
-                            v = transposed_f ? device::conj(A_prob(c, row)) : A_prob(row, c);
-                        }
-                        A(row, c) = v;
-                        if constexpr (ComputeV) V(row, c) = (row == c && row < CC) ? Scalar(1) : Scalar(0);
-                    }
-                }
-                // The partition's barrier, not device::sync (one per sub-group): see syev_jacobi_cta.
-                group_barrier(ex.part);
-
-                // ---- Exact column norms: lane c ends holding ||A_c||^2. ----
-                // P columns per pass reduce-scattered over P lanes (no all-reduce); C/P passes.
-                auto exact_norms = [&]() {
-                    for (int32_t h = 0; h < static_cast<int32_t>(kRPL); ++h) {
-                        nrm(h * kP + lane) = device::col_sumsq(ex, A.sub(0, h * kP, device::Ext<kC>{}, device::Ext<kP>{}));
-                    }
-                };
-
-                exact_norms();
-                group_barrier(ex.part);
-
-                // ---- Global rescale: ONE power-of-two factor, centred on the
-                // geometric mean. Per-column equilibration is not a factorisation
-                // of A. Only columns < P feed nmax/nmin (the C=64 rung's upper
-                // half does not); beta stays exact either way. Zero input: beta = 1;
-                // completion fills U, V is identity.
-                // evidence: docs/design/gesvd.md#gesvdj_cta-global-power-of-two-scaling
-                const Real my_n2 = (lane < CC) ? nrm(lane) : Real(0);
-                const Real nmax = device::allreduce(ex, my_n2, device::reduce_op::FMax{});
-                const Real nmin = device::allreduce(ex, (lane < CC && my_n2 > Real(0)) ? my_n2 : std::numeric_limits<Real>::max(),
-                                                 device::reduce_op::FMin{});
-                Real beta = Real(1);
-                if (nmax > Real(0) && nmin <= nmax) {
-                    const Real e = sycl::round(Real(0.25) * (sycl::log2(nmax) + sycl::log2(nmin)));
-                    beta = sycl::exp2(-e);
-                }
-                const Real inv_beta = Real(1) / beta;
-
-                // Do not add de Rijk pre-ordering here, even behind a flag: it
-                // saved no sweeps and an untaken branch cost 13%.
-                // evidence: docs/perf/gesvd.md#gesvdj_cta-tier-2-preconditioning-tested-and-rejected
-                if (beta != Real(1)) {
-                    for (int32_t rr = 0; rr < static_cast<int32_t>(kRPL); ++rr) {
-                        const int32_t row = lane + rr * kP;
-                        for (int32_t c = 0; c < kC; ++c) A(row, c) = A(row, c) * Scalar(beta);
-                    }
-                    group_barrier(ex.part);
-                    exact_norms();
-                    group_barrier(ex.part);
-                }
-
-                // ---- Sweeps. Terminate only after TWO consecutive zero-rotation
-                // sweeps: in-sweep norms drift, and one clean sweep can be a
-                // drifted threshold skipping a live a_pq (silent wrong sigma).
-                // evidence: docs/design/gesvd.md#gesvdj_cta-sweep-convergence-and-extraction-rules
-                int32_t zero_sweeps = 0;
-                int32_t sweeps_used = 0;
-                for (int32_t sweep = 0; sweep < max_sweeps; ++sweep) {
-                    sweeps_used = sweep + 1;
-                    if (sweep > 0) {
-                        exact_norms();
-                        group_barrier(ex.part);
-                    }
-
-                    int32_t rot_count = 0;
-
-                    for (int32_t t = 0; t < rounds; ++t) {
-                        // Chunks of K pairs (two at C=64). Safe because a round is a
-                        // perfect matching: chunks touch disjoint columns. Also caps
-                        // live registers (80 Scalar, not 160).
-                        for (int32_t ch = 0; ch < static_cast<int32_t>(kChunks); ++ch) {
-                        // Real Scalar never names Rd_local, so the kernel does not capture it.
-                        std::conditional_t<kNeedPhase, decltype(device::vec(Rd_local, 0)), device::None> rd{};
-                        if constexpr (kNeedPhase) rd = device::vec(Rd_local, K, base_r + ch * K);
-                        const auto rnd = device::detail::rot_round<Scalar>(device::vec(Rcs_local, K, base_r + ch * K),
-                                                                           rd,
-                                                          device::vec(Pair_local, K, t * static_cast<int32_t>(kRotSlots) + ch * K));
-
-                        // Gram entries a_{p q} = A_p^H A_q of the chunk's pairs over this lane's
-                        // rows. Every index into pk/qk/ap/aq/g must be compile-time or they spill.
-                        // Plain arrays and one fused load+dot loop: a PivotPair array with split
-                        // load_owned / dotc_owned loops gave complex Scalar +8..17 BRA.
-                        int32_t pk[K];
-                        int32_t qk[K];
-                        Scalar ap[K][kRPL];
-                        Scalar aq[K][kRPL];
-                        device::Frag<Scalar, K> g;
-BATCHLAS_UNROLL_FULL
-                        for (int32_t k = 0; k < K; ++k) {
-                            const device::detail::PivotPair pqk = rnd.pair(k);
-                            pk[k] = pqk.p;
-                            qk[k] = pqk.q;
-                            const bool ok = (pk[k] < CC) && (qk[k] < CC);
-                            const Scalar acc = device::load_dotc_owned<static_cast<int>(kRPL)>(ex,
-                                                                                               A.col(ok ? pk[k] : 0),
-                                                                                     A.col(ok ? qk[k] : 0), ap[k], aq[k]);
-                            g[k] = ok ? acc : Scalar(0);
-                        }
-
-                        // Reduce-scatter is 4 scatter + 1 all-reduce step at P=32: lane l ends
-                        // with a_{p q} of pair l >> 1. Five halving steps silently sum over half the rows.
-                        // evidence: docs/design/gesvd.md#gesvdj_cta-the-reduce-scatter-g3-trap
-                        const Scalar apq = device::reduce_scatter<K>(ex, g);
-
-                        const int32_t k_of_lane = lane >> 1;
-                        const int32_t slot = ch * K + k_of_lane;
-                        // Re-read from LDS: a runtime index into pq[] would spill it.
-                        const device::detail::PivotPair kpq = rnd.pair(k_of_lane);
-
-                        bool active = (slot < pairs_per_round) && (kpq.p < CC) && (kpq.q < CC);
-                        Real app = Real(0);
-                        Real aqq = Real(0);
-                        device::detail::JacobiRotation<Scalar> jr = device::detail::identity_rotation<Scalar>();
-                        if (active) {
-                            app = nrm(kpq.p);
-                            aqq = nrm(kpq.q);
-                            // An identity rotation must not count, or every problem burns all max_sweeps.
-                            jr = device::detail::sym_schur2<Scalar>(app, aqq, apq, thr);
-                        }
-                        active = jr.active;
-
-                        // Analytic norm recurrence (as ?GESVJ's SVA), even lanes
-                        // only. BOTH sides clamp at zero: a negative q side NaNs
-                        // the rank sort into an out-of-bounds LDS index.
-                        if (active && (lane % 2 == 0)) {
-                            const auto n2 = device::detail::rotated_norms2(jr, app, aqq);
-                            nrm(kpq.p) = n2.p;
-                            nrm(kpq.q) = n2.q;
-                        }
-                        if (lane % 2 == 0 && slot < static_cast<int32_t>(kRotSlots)) rnd.store(k_of_lane, jr);
-                        group_barrier(ex.part);
-
-                        // Every lane must take part in the count.
-                        const int32_t round_active = device::allreduce(ex, (active && (lane % 2 == 0)) ? 1 : 0);
-                        rot_count += round_active;
-                        if (round_active == 0) continue;
-
-                        // ---- A <- A*U, V <- V*U, reusing ap/aq from the Gram.
-                        // Deliberately no A <- U^H A phase: that is two-sided.
-BATCHLAS_UNROLL_FULL
-                        for (int32_t k = 0; k < K; ++k) {
-                            const sycl::vec<Real, 2> cs = rnd.coef(k);
-                            // Warp-uniform skip: converged pairs are free.
-                            if (cs[1] == Real(0)) continue;
-                            const device::detail::Rot2<Scalar> u = rnd.template rot<false>(k, cs[0], cs[1]);
-                            device::for_each_owned_frag<kC>(ex, [&](int rr, int row) {
-                                const device::detail::Pair2<Scalar> r = device::detail::rot_right(u, ap[k][rr],
-                                                                                                  aq[k][rr]);
-                                A(row, pk[k]) = r.x;
-                                A(row, qk[k]) = r.y;
-                                if constexpr (ComputeV) device::detail::rot_right_inplace(u, V(row, pk[k]), V(row, qk[k]));
-                            });
-                        }
-                        group_barrier(ex.part);
-                        }
-                    }
-
-                    if (rot_count == 0) {
-                        if (++zero_sweeps >= 2) break;
-                    } else {
-                        zero_sweeps = 0;
-                    }
-                }
-
-                // ---- Epilogue. sigma comes from A, ALWAYS: the incremental
-                // norms only choose rotations; reading sigma from them passes
-                // every test and reintroduces the normal-equations defect.
-                exact_norms();
-                group_barrier(ex.part);
-
-                if (live && SW != nullptr && lane == 0) {
-                    SW[prob_id] = sweeps_used;
-                }
-                // Converged means `zero_sweeps >= 2`, not `sweeps_used <
-                // max_sweeps`. zero_sweeps is partition-uniform, so lane 0 reports.
-                // A STORE, not a raise: this kernel is the item's single writer.
-                if (live && lane == 0) {
-                    detail::info_store(info_dev, prob_id, (zero_sweeps < 2) ? 1 : 0);
-                }
-
-                // Rank sort, DESCENDING (the gesvd contract), ties on index. The
-                // identity seed makes a rank collision a wrong permutation, not
-                // a garbage LDS index. Here lane is a COLUMN index.
-                // Plain owned-column loops here: a for_each_owned_frag lambda is simplified and
-                // unrolled as its own function before inlining, which moved LDS/STS and REG.
-                for (int32_t cc = 0; cc < static_cast<int32_t>(kRPL); ++cc) {
-                    const int32_t col = lane + cc * kP;
-                    inv(col) = static_cast<int16_t>(col);
-                }
-                group_barrier(ex.part);
-
-                for (int32_t cc = 0; cc < static_cast<int32_t>(kRPL); ++cc) {
-                    const int32_t col = lane + cc * kP;
-                    const Real sigma_col = (col < CC) ? (inv_beta * sycl::sqrt(nrm(col))) : Real(0);
-                    if (col < CC) {
-                        int32_t rank = 0;
-                        for (int32_t j = 0; j < CC; ++j) {
-                            const Real sj = inv_beta * sycl::sqrt(nrm(j));
-                            const bool before = (sj > sigma_col) || (sj == sigma_col && j < col);
-                            if (before) ++rank;
-                        }
-                        inv(rank) = static_cast<int16_t>(col);
-                    }
-                    // Left columns CC..RR-1 park on the zero pad columns,
-                    // disjoint from the rank slots 0..CC-1.
-                    if (col >= CC && col < RR) {
-                        inv(col) = static_cast<int16_t>(col);
-                    }
-                }
-                group_barrier(ex.part);
-
-                const Real sigma_max = (CC > 0) ? (inv_beta * sycl::sqrt(nrm(static_cast<int32_t>(inv(0))))) : Real(0);
-                // Relative to sigma_max only; eps*fmax(1, sigma_max) would zero
-                // every sigma of a uniformly small input.
-                const Real tol_zero = zero_mult * std::numeric_limits<Real>::epsilon() * sigma_max;
-
-                for (int32_t cc = 0; cc < static_cast<int32_t>(kRPL); ++cc) {
-                    const int32_t col = lane + cc * kP;
-                    if (live && col < CC) {
-                        const int32_t src = static_cast<int32_t>(inv(col));
-                        S[static_cast<int64_t>(prob_id) * CC + col] = inv_beta * sycl::sqrt(nrm(src));
-                    }
-                }
-
-                // ---- Left factor: U_c = A_c / sigma_c ----
-                if (want_left_f) {
-                    // Normalise in place by the SCALED norm sqrt(n2_c), not sigma; A
-                    // is fully consumed into sigma.
-                    for (int32_t cc = 0; cc < static_cast<int32_t>(kRPL); ++cc) {
-                        const int32_t col = lane + cc * kP;
-                        if (col >= CC) continue;
-                        const Real n2_c = nrm(col);
-                        const Real s_c = inv_beta * sycl::sqrt(n2_c);
-                        if (s_c > tol_zero && n2_c > Real(0)) {
-                            const Real inv_s = Real(1) / sycl::sqrt(n2_c);
-                            for (int32_t r = 0; r < kC; ++r) A(r, col) = A(r, col) * Scalar(inv_s);
-                        }
-                    }
-                    group_barrier(ex.part);
-
-                    // Completion of columns CC..RR-1 and any sigma <= tol_zero,
-                    // behind a warp-uniform gate.
-                    int32_t deficient_here = 0;
-                    for (int32_t cc = 0; cc < static_cast<int32_t>(kRPL); ++cc) {
-                        const int32_t col = lane + cc * kP;
-                        if (col < CC && inv_beta * sycl::sqrt(nrm(col)) <= tol_zero) {
-                            ++deficient_here;
-                        }
-                    }
-                    const int32_t any_def = device::allreduce(ex, deficient_here);
-
-                    // LC, not RR: Thin skips completion unless a column is deficient.
-                    if (any_def > 0 || LC > CC) {
-                        // The trial cursor RUNS ACROSS dst (never reset), with
-                        // acceptance above 1/(2*RR): that is what terminates.
-                        // evidence: docs/design/gesvd.md#gesvdj_cta-rank-deficiency-thin-and-m--n
-                        const Real accept_tol = Real(1) / (Real(2) * static_cast<Real>(RR));
-                        int32_t jcur = 0;
-
-                        for (int32_t dst = 0; dst < LC; ++dst) {
-                            const int32_t cdst = static_cast<int32_t>(inv(dst));
-                            bool needs = (dst >= CC);
-                            if (!needs) {
-                                needs = (inv_beta * sycl::sqrt(nrm(cdst))) <= tol_zero;
-                            }
-                            if (!needs) continue;
-
-                            bool filled = false;
-                            while (jcur < RR && !filled) {
-                                const int32_t j = jcur++;
-                                Rows v;
-                                device::set_unit_owned(ex, j, v);
-                                // TWO CGS passes: one loses orthogonality exactly
-                                // in the near-deficient case that triggers this.
-                                for (int32_t pass = 0; pass < 2; ++pass) {
-                                    for (int32_t d2 = 0; d2 < dst; ++d2) {
-                                        Rows qv;
-                                        device::load_owned_masked(ex, A.col(static_cast<int32_t>(inv(d2))), RR, qv);
-                                        const Scalar dot = device::allreduce(ex, device::dotc_owned(qv, v));
-                                        device::sub_mul(v, qv, dot);
-                                    }
-                                }
-                                const Real nrm2 = device::allreduce(ex, device::sumsq_owned(ex, v, RR));
-                                if (nrm2 > accept_tol) {
-                                    const Real inv_nr = ::batchlas::device::inv_sqrt(nrm2);
-                                    device::for_each_owned_frag<kC>(ex, [&](int rr, int row) {
-                                        A(row, cdst) = v[rr] * Scalar(inv_nr);
-                                    });
-                                    filled = true;
-                                }
-                            }
-                            group_barrier(ex.part);
-                        }
-                    }
-                    group_barrier(ex.part);
-
-                    // Writeback, each orientation coalescing its own output. Hand loops through
-                    // the host views: device::copy/map over device::mat(..).row() sub-views changed the
-                    // unrolling (STG +17..+36).
-                    if (!transposed_f) {
-                        // U(lane, dst) = A(lane, inv(dst)): dst is the output COLUMN, Thin truncates it.
-                        for (int32_t rr = 0; rr < static_cast<int32_t>(kRPL); ++rr) {
-                            const int32_t row = lane + rr * kP;
-                            if (!live || row >= RR) continue;
-                            for (int32_t dst = 0; dst < LC; ++dst) U_prob(row, dst) = A(row, static_cast<int32_t>(inv(dst)));
-                        }
-                    } else {
-                        // Vh(lane, r) = conj(L(r, c_lane)): lane is the OUTPUT ROW, so Thin bounds
-                        // `lane`, never `r` (wrong shape, plausible numbers).
-                        for (int32_t cc = 0; cc < static_cast<int32_t>(kRPL); ++cc) {
-                            const int32_t dst = lane + cc * kP;
-                            if (!live || dst >= LC) continue;
-                            const int32_t c = static_cast<int32_t>(inv(dst));
-                            for (int32_t r = 0; r < RR; ++r) Vh_prob(dst, r) = device::conj(A(r, c));
-                        }
-                    }
-                }
-
-                // ---- Right factor: the accumulated rotation matrix ----
-                if constexpr (ComputeV) {
-                    if (!transposed_f) {
-                        // Vh(lane, r) = conj(V(r, c_lane))
-                        for (int32_t cc = 0; cc < static_cast<int32_t>(kRPL); ++cc) {
-                            const int32_t dst = lane + cc * kP;
-                            if (!live || dst >= CC) continue;
-                            const int32_t c = static_cast<int32_t>(inv(dst));
-                            for (int32_t r = 0; r < CC; ++r) Vh_prob(dst, r) = device::conj(V(r, c));
-                        }
-                    } else {
-                        // U = V' directly. Here lane is the output ROW.
-                        for (int32_t rr = 0; rr < static_cast<int32_t>(kRPL); ++rr) {
-                            const int32_t row = lane + rr * kP;
-                            if (!live || row >= CC) continue;
-                            for (int32_t dst = 0; dst < CC; ++dst) U_prob(row, dst) = V(row, static_cast<int32_t>(inv(dst)));
-                        }
-                    }
-                }
+                const bool leader = live && ex.lid() == 0;
+                device::detail::gesvdj_run<Scalar, kC, ComputeV>(
+                    ex, A, V, nrm, inv, device::vec(Rcs_local, kRot, part_id * kRot), phases,
+                    device::vec(Pair_local, static_cast<int>(kPairSlots)), A_view.batch_item(pid),
+                    device::vec(S + static_cast<int64_t>(pid) * CC, CC), U_view.batch_item(pid), Vh_view.batch_item(pid), RR, CC, LC,
+                    want_left_f, ComputeV, transposed_f, live, max_sweeps, tol_mult, zero_mult,
+                    [&](int32_t sweeps, bool converged) BATCHLAS_DEVICE_BODY {
+                        if (leader && SW != nullptr) SW[prob_id] = sweeps;
+                        // A STORE, not a raise: this kernel is the item's single writer.
+                        if (leader) detail::info_store(info_dev, prob_id, converged ? 0 : 1);
+                    });
             });
     });
 }

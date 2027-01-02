@@ -426,7 +426,8 @@ inline constexpr DiagArg kDiagSb2st[] = {{-1, "AB", "fewer than kd + 1 rows, or 
                                      {-3, "e", "shorter than n - 1"},
                                      {-4, "tau", "shorter than n - 1"},
                                      {-5, "kd", "kd < 0"}};
-inline constexpr DiagArg kDiagGesvd[] = {{-2, "S", "holds fewer than min(m, n) values; nothing written"},
+inline constexpr DiagArg kDiagGesvd[] = {{-1, "A", "m or n is above the tier's N; nothing written"},
+                                     {-2, "S", "holds fewer than min(m, n) values; nothing written"},
                                      {-3, "U", "the wrong shape for JU; nothing written"},
                                      {-4, "Vh", "the wrong shape for JVT; nothing written"}};
 inline constexpr const char* kDiagQlPos = "the QL/QR iteration did not converge";

@@ -2,7 +2,8 @@
 #pragma once
 /// @file
 /// @brief The pieces the host Jacobi eigensolver (syevj, two-sided) and SVD (gesvj, one-sided)
-/// kernels share. It declares no public device routine: there is no device Jacobi solver.
+/// kernels and `device::gesvd`'s `tier::Cta<N>` (gesvdj.hh) share. It declares no public device
+/// routine.
 ///
 /// Everything here is in `batchlas::device::detail` and is not API; `lapack.hh` includes it for
 /// the host kernels.

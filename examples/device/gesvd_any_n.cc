@@ -2,8 +2,7 @@
 // docs/guide/device-api.md, gesvd: a user kernel that computes A = U S V^T for a batch of m x n
 // matrices, any m and n (tall, square or wide), with device::gesvd<SvdVectors::All,
 // SvdVectors::All, Tier>: S the k = min(m, n) singular values descending, U m x m, V^T n x n.
-// gesvd offers one tier, Blocked<NB> (gebrd's panel width) on a WorkGroup<256> per matrix:
-// with_tier picks it. float, and double where the device has fp64. Exit 0 when
+// with_tier picks the tier from max(m, n): Cta<N> up to 32, Blocked<16> above. float, and double where the device has fp64. Exit 0 when
 // max |A - U S V^T| / (max(m, n) max|A|), max |U^T U - I| / m and max |V^T V - I| / n are small,
 // S descends and is non-negative and every info is 0, else 1.
 #include <batchlas/device/lapack.hh>
@@ -46,11 +45,12 @@ template <class T> int run(sycl::queue& q, const char* type, int m, int n, int b
     int* info_out = sycl::malloc_device<int>(batch, q);
     q.copy(ha.data(), a, ha.size()).wait();
 
-    int nb = 0;
+    char tier[16];
     //! [launch]
     using GesvdRoutine = device::routine::gesvd<SvdVectors::All, SvdVectors::All>;
     device::with_tier<GesvdRoutine, T>(q.get_device(), std::max(m, n), [&]<class Tier>(Tier) {
-        nb = Tier::nb;
+        if constexpr (device::tier::is_cta_v<Tier>) std::snprintf(tier, sizeof tier, "Cta<%d>", Tier::n_max);
+        else std::snprintf(tier, sizeof tier, "Blocked<%d>", Tier::nb);
         using Gesvd = device::launch<GesvdRoutine, Tier, T>;
         const auto sz = Gesvd::buffer_size(m, n);
         std::byte* gws = sz.global_bytes ? sycl::malloc_device<std::byte>(sz.global_bytes * batch, q) : nullptr;
@@ -62,7 +62,7 @@ template <class T> int run(sycl::queue& q, const char* type, int m, int n, int b
                  //! [call]
                  const int info = Gesvd::run(  // device::gesvd<SvdVectors::All, SvdVectors::All, Tier>(...)
                      ex, device::mat(a + s.b * sa, m, n, lda), device::vec(s_out + s.b * k, k), device::mat(u + s.b * su, m, m, ldu),
-                     device::mat(vt + s.b * sv, n, n, ldv), Gesvd::workspace(it, slm, gws, sz));  // A is overwritten
+                     device::mat(vt + s.b * sv, n, n, ldv), Gesvd::workspace(it, slm, gws, sz));  // A may be overwritten
                  //! [call]
                  if (s.live && ex.leader()) info_out[s.b] = info;
              });
@@ -104,7 +104,7 @@ template <class T> int run(sycl::queue& q, const char* type, int m, int n, int b
         orth = std::fmax(orth, std::fmax(orth_defect(U, m, ldu), orth_defect(v.data(), n, n)));
     }
     const double tol = 16 * double(std::numeric_limits<T>::epsilon());
-    std::printf("gesvd_any_n: %-6s m=%-4d n=%-4d batch %-4d tier Blocked<%d> residual %.2e orthogonality %.2e\n", type, m, n, batch, nb, res,
+    std::printf("gesvd_any_n: %-6s m=%-4d n=%-4d batch %-4d tier %-11s residual %.2e orthogonality %.2e\n", type, m, n, batch, tier, res,
                 orth);
     return res < tol && orth < tol ? 0 : 1;
     //! [check]
@@ -112,8 +112,8 @@ template <class T> int run(sycl::queue& q, const char* type, int m, int n, int b
 
 template <class T> int run_all(sycl::queue& q, const char* type) {
     int bad = 0;
-    // Tall, wide (gesvd solves A^T and returns the transposes) and square, across gebrd's panels.
-    for (auto [m, n] : {std::pair{9, 6}, std::pair{40, 33}, std::pair{33, 40}, std::pair{64, 64}}) bad += run<T>(q, type, m, n, 128);
+    // Tall, wide (gesvd solves A^T and returns the transposes) and square, on both sides of 32.
+    for (auto [m, n] : {std::pair{4, 4}, std::pair{9, 6}, std::pair{20, 31}, std::pair{32, 32}, std::pair{40, 33}, std::pair{33, 40}, std::pair{64, 64}}) bad += run<T>(q, type, m, n, 128);
     return bad;
 }
 

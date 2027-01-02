@@ -22,7 +22,9 @@
 //     gesvd              vs the host route pinned to blocked with BIDIAG=bdsqr: info per item, S,
 //                        U S V^H == A, U and V^H unitary; m > n, m < n (the adjoint path), All /
 //                        Thin / None, pads of every output unchanged.
-//     with_tier          gesvd: Blocked<16> for every n >= 1, each device filter, the throw;
+//     gesvd, Cta         the Jacobi tiers against the same host route and checks; info of a NaN item
+//                        and of a matrix above the tile.
+//     with_tier          gesvd: Cta<N> up to 32, Blocked<16> above, each device filter, the throw;
 //                        buffer_size<routine::gesvd> == the driver plan, its local bytes independent of m, n.
 // Guards (agent guide section 8): ld = n + 3, a matrix stride and vector strides that are not
 // ld * n / n, d with inc 2; pads, gaps and outputs poisoned with a large FINITE value the kernel
@@ -464,14 +466,14 @@ template <class Real> std::vector<long double> bidiag_svals(const std::vector<Re
     }
     return s;
 }
-// The user-style launch: kBatch work-groups of kBwg, group b's global slice at b * global_bytes
+// The user-style launch: kBatch work-groups of Wg, group b's global slice at b * global_bytes
 // (BLOCKED_BREAK: odd groups half a slice lower), f(ex, b, ws) per group.
-template <class F> void launch_blocked(sycl::queue& q, const device::WorkspaceSize& sz, F f) {
+template <int Wg, class F> void launch_one_per_group(sycl::queue& q, const device::WorkspaceSize& sz, F f) {
     std::byte* g = sycl::malloc_device<std::byte>(sz.global_bytes * kBatch + 64, q);
     q.submit([&](sycl::handler& h) {
          sycl::local_accessor<std::byte, 1> slm(sycl::range<1>(std::max<std::size_t>(sz.local_bytes, 16)), h);
-         h.parallel_for(sycl::nd_range<1>(std::size_t(kBatch) * kBwg, kBwg), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(32) {
-             const device::WorkGroup<kBwg, 32> ex{it};
+         h.parallel_for(sycl::nd_range<1>(std::size_t(kBatch) * Wg, Wg), [=](sycl::nd_item<1> it) BATCHLAS_REQD_SG_SIZE(32) {
+             const device::WorkGroup<Wg, 32> ex{it};
              const int b = static_cast<int>(it.get_group_linear_id());
              std::byte* gb = device::global_slice(g, sz, b);
 #ifdef BATCHLAS_DEVICE_API_SVD_BLOCKED_BREAK
@@ -482,6 +484,7 @@ template <class F> void launch_blocked(sycl::queue& q, const device::WorkspaceSi
      }).wait_and_throw();
     sycl::free(g, q);
 }
+template <class F> void launch_blocked(sycl::queue& q, const device::WorkspaceSize& sz, F f) { launch_one_per_group<kBwg>(q, sz, f); }
 
 bool blocked_runs(const sycl::queue& q) {
     const auto dev = q.get_device();
@@ -812,9 +815,9 @@ TYPED_TEST(DeviceApiSvd, GebrdBlockedAndOrmbrReconstructA) {
     }
 }
 
-// gesvd<JU, JVT, tier::Blocked<16>> from a user kernel vs the host route pinned to blocked over
-// bdsqr, for one (m, n) and job pair. rank < min(m, n): the later columns repeat the first `rank`.
-template <SvdVectors JU, SvdVectors JVT, Backend B, class T> void check_gesvd_blocked(sycl::queue& dq, Queue& ctx, int m, int n, int rank = 1 << 30) {
+// gesvd<JU, JVT, Tier> from a user kernel vs the host route pinned to blocked over bdsqr, for one
+// (m, n) and job pair. rank < min(m, n): the later columns repeat the first `rank`.
+template <class Tier, SvdVectors JU, SvdVectors JVT, Backend B, class T> void check_gesvd(sycl::queue& dq, Queue& ctx, int m, int n, int rank = 1 << 30) {
     using R = real_of<T>;
     const int k = std::min(m, n);
     const int um = JU == SvdVectors::None ? 0 : m, un = JU == SvdVectors::All ? m : (JU == SvdVectors::Thin ? k : 0);
@@ -845,9 +848,9 @@ template <SvdVectors JU, SvdVectors JVT, Backend B, class T> void check_gesvd_bl
     R* const sp = s2.p;
     std::int32_t* const ip = i2.p;
     const int lda = A.ld, sa = A.stride, ldu = U.ld, su = U.stride, ldv = Vh.ld, sv = Vh.stride;
-    launch_blocked(dq, device::buffer_size<device::routine::gesvd<JU, JVT>, Blk, T>(m, n), [=](const auto& ex, int b, const device::Workspace& w) {
+    launch_one_per_group<device::tier_info<device::routine::gesvd<JU, JVT>, Tier, T>::wg_size>(dq, device::buffer_size<device::routine::gesvd<JU, JVT>, Tier, T>(m, n), [=](const auto& ex, int b, const device::Workspace& w) {
         const std::ptrdiff_t q = b;
-        const int r = device::gesvd<JU, JVT, Blk>(ex, device::mat(ap + q * sa, m, n, lda), device::vec(sp + q * ss, k), device::mat(up + q * su, um, un, ldu),
+        const int r = device::gesvd<JU, JVT, Tier>(ex, device::mat(ap + q * sa, m, n, lda), device::vec(sp + q * ss, k), device::mat(up + q * su, um, un, ldu),
                                               device::mat(vp + q * sv, vm, vn, ldv), w);
         if (ex.leader()) ip[b] = r;
     });
@@ -897,19 +900,82 @@ TYPED_TEST(DeviceApiSvd, GesvdBlockedMatchesThePinnedHostBlockedRoute) {
         const std::pair<int, int> shapes[] = {{1, 1}, {17, 16}, {33, 33}, {48, 17}, {17, 48}, {70, 65}};
         for (const auto& [m, n] : shapes) {
             SCOPED_TRACE("m " + std::to_string(m) + " n " + std::to_string(n));
-            check_gesvd_blocked<SvdVectors::All, SvdVectors::All, B, T>(this->q(), *this->ctx, m, n);
-            check_gesvd_blocked<SvdVectors::Thin, SvdVectors::Thin, B, T>(this->q(), *this->ctx, m, n);
-            check_gesvd_blocked<SvdVectors::None, SvdVectors::None, B, T>(this->q(), *this->ctx, m, n);
-            check_gesvd_blocked<SvdVectors::Thin, SvdVectors::None, B, T>(this->q(), *this->ctx, m, n);
+            check_gesvd<Blk, SvdVectors::All, SvdVectors::All, B, T>(this->q(), *this->ctx, m, n);
+            check_gesvd<Blk, SvdVectors::Thin, SvdVectors::Thin, B, T>(this->q(), *this->ctx, m, n);
+            check_gesvd<Blk, SvdVectors::None, SvdVectors::None, B, T>(this->q(), *this->ctx, m, n);
+            check_gesvd<Blk, SvdVectors::Thin, SvdVectors::None, B, T>(this->q(), *this->ctx, m, n);
         }
         // Zero singular values: bdsdc rebuilds their vectors, and U and V^H stay orthogonal.
-        check_gesvd_blocked<SvdVectors::All, SvdVectors::All, B, T>(this->q(), *this->ctx, 40, 36, 30);
-        check_gesvd_blocked<SvdVectors::Thin, SvdVectors::Thin, B, T>(this->q(), *this->ctx, 36, 40, 30);
+        check_gesvd<Blk, SvdVectors::All, SvdVectors::All, B, T>(this->q(), *this->ctx, 40, 36, 30);
+        check_gesvd<Blk, SvdVectors::Thin, SvdVectors::Thin, B, T>(this->q(), *this->ctx, 36, 40, 30);
     }
 }
 
-// with_tier picks Blocked<16> for every n >= 1 and drops it under each device filter; the throw
-// names gesvd and n; buffer_size<routine::gesvd> is the driver plan, its local bytes the same for all m, n.
+// gesvd<JU, JVT, tier::Cta<N>>, the Jacobi tiers: every width at a shape below and at its N, tall,
+// wide, one column, Thin with both orientations, one-sided jobs, and zero singular values. A rank
+// below the tile's order takes the completion of U, which the residual alone would not see.
+TYPED_TEST(DeviceApiSvd, GesvdCtaMatchesTheHostSvd) {
+    using T = typename TypeParam::ScalarType;
+    constexpr Backend B = TestFixture::B;
+    constexpr auto A = SvdVectors::All, H = SvdVectors::Thin, N = SvdVectors::None;
+    using device::tier::Cta;
+    if constexpr (B == Backend::NETLIB && !select::kHostNative) {
+        GTEST_SKIP() << "beside netlib the host gesvd is LAPACKE's, no blocked route to pin";
+    } else {
+        if (!this->sg32()) GTEST_SKIP() << "gesvd tier::Cta needs sub-group size 32";
+        auto& q = this->q();
+        auto& c = *this->ctx;
+        check_gesvd<Cta<4>, A, A, B, T>(q, c, 1, 1);
+        check_gesvd<Cta<4>, A, A, B, T>(q, c, 3, 4);
+        check_gesvd<Cta<8>, A, A, B, T>(q, c, 8, 5);
+        check_gesvd<Cta<8>, A, N, B, T>(q, c, 5, 8);
+        check_gesvd<Cta<16>, A, A, B, T>(q, c, 16, 16);
+        check_gesvd<Cta<16>, H, H, B, T>(q, c, 6, 15);
+        check_gesvd<Cta<16>, A, A, B, T>(q, c, 14, 9, 5);
+        check_gesvd<Cta<32>, A, A, B, T>(q, c, 32, 32);
+        check_gesvd<Cta<32>, H, H, B, T>(q, c, 31, 17);
+        check_gesvd<Cta<32>, N, N, B, T>(q, c, 17, 31);
+        check_gesvd<Cta<32>, A, A, B, T>(q, c, 32, 1);
+    }
+}
+
+// A NaN entry makes info 1 for its item alone, and a matrix above the tile is refused with -1.
+TYPED_TEST(DeviceApiSvd, GesvdCtaInfo) {
+    using T = typename TypeParam::ScalarType;
+    using R = real_of<T>;
+    using Ro = device::routine::gesvd<SvdVectors::None, SvdVectors::None>;
+    using Tier = device::tier::Cta<8>;
+    if (!this->sg32()) GTEST_SKIP() << "gesvd tier::Cta needs sub-group size 32";
+    Mats<T> A(9, 7);
+    A.fill_random(31);
+    for (int b = 1; b < kBatch; b += kPeriod) A.at(b, 4, 2) = T(std::numeric_limits<R>::quiet_NaN());
+    DevBuf<T> a(this->q(), A.h);
+    DevBuf<R> s(this->q(), std::vector<R>(std::size_t(7) * kBatch, poison<R>()));
+    DevBuf<std::int32_t> info(this->q(), std::vector<std::int32_t>(std::size_t(2) * kBatch, -7));
+    T* const ap = a.p;
+    R* const sp = s.p;
+    std::int32_t* const ip = info.p;
+    const int ld = A.ld, sa = A.stride;
+    launch_one_per_group<32>(this->q(), device::buffer_size<Ro, Tier, T>(8), [=](const auto& ex, int b, const device::Workspace& w) {
+        const auto none = device::mat(ap, 0, 0, 1);
+        const auto call = [&](int m) {
+            return device::gesvd<SvdVectors::None, SvdVectors::None, Tier>(ex, device::mat(ap + std::ptrdiff_t(b) * sa, m, 7, ld),
+                                                                           device::vec(sp + std::ptrdiff_t(b) * 7, 7), none, none, w);
+        };
+        const int fits = call(8), above = call(9);
+        if (ex.leader()) {
+            ip[2 * b] = fits;
+            ip[2 * b + 1] = above;
+        }
+    });
+    const auto got = info.down();
+    long bad = 0;
+    for (int b = 0; b < kBatch; ++b) bad += got[2 * b] != (b % kPeriod == 1 ? 1 : 0) || got[2 * b + 1] != -1;
+    EXPECT_EQ(bad, 0) << "info of matrix 1: " << got[2] << ", of a 9 x 7 matrix in Cta<8>: " << got[1];
+}
+
+// with_tier picks Cta<4|8|16|32> (reported as 1000 + N) up to 32 and Blocked<16> above, and drops
+// each under its device filter; the throw names gesvd and n; buffer_size<routine::gesvd> is the driver plan, its local bytes the same for all m, n.
 TYPED_TEST(DeviceApiSvd, GesvdWithTierAndBufferSize) {
     using T = typename TypeParam::ScalarType;
     constexpr auto All = SvdVectors::All;
@@ -917,7 +983,10 @@ TYPED_TEST(DeviceApiSvd, GesvdWithTierAndBufferSize) {
     auto pick = [](const device::DeviceLimits& lim, int n) {
         int got = 0;
         try {
-            device::with_tier<Ro, T>(lim, n, [&]<class Tier>(Tier) { got = Tier::nb; });
+            device::with_tier<Ro, T>(lim, n, [&]<class Tier>(Tier) {
+                if constexpr (requires { Tier::nb; }) got = Tier::nb;
+                else got = 1000 + Tier::n_max;
+            });
         } catch (const batchlas::invalid_argument& e) {
             EXPECT_NE(std::string(e.what()).find("gesvd: no device tier admits n=" + std::to_string(n)), std::string::npos) << e.what();
             got = -1;
@@ -927,8 +996,8 @@ TYPED_TEST(DeviceApiSvd, GesvdWithTierAndBufferSize) {
     const std::size_t lb = device::buffer_size<device::routine::gesvd<All, All>, Blk, T>(64, 64).local_bytes;
     const int no_fp64 = std::is_same_v<real_of<T>, double> ? -1 : 16;
     const device::DeviceLimits big{std::size_t(100) << 10, {16, 32}, 1024, true};
-    EXPECT_EQ(pick(big, 1), 16);
-    EXPECT_EQ(pick(big, 1000), 16);
+    const std::pair<int, int> want[] = {{1, 1004}, {4, 1004}, {5, 1008}, {9, 1016}, {17, 1032}, {32, 1032}, {33, 16}, {1000, 16}};
+    for (const auto& [n, t] : want) EXPECT_EQ(pick(big, n), t) << "n " << n;
     EXPECT_EQ(pick(big, 0), -1);
     EXPECT_EQ(pick({lb, {32}, std::size_t(kBwg), true}, 64), 16) << "exactly the local bytes and a work-group of 256";
     EXPECT_EQ(pick({lb - 1, {32}, 1024, true}, 64), -1) << "one byte short";
