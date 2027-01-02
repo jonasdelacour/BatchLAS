@@ -83,6 +83,10 @@ for d in $devices; do
         "${run[@]}" "$shapes" "$seed" "$ops" "${args[@]}" > "$out/$d-seed$seed.csv.part"
         mv "$out/$d-seed$seed.csv.part" "$out/$d-seed$seed.csv"
     done
+    if [ "$d" = gpu ] && [ "$os" != Darwin ]; then  # the speed charts of the website
+        echo "perf: timing the sizes of docs/pages/speed.csv"
+        "${run[@]}" sizes=8,16,32,64,128,256,512 1 all gpu 1024 | tee "$out/speed.csv"
+    fi
     against=()
     if [ -n "$previous" ] && ls "$previous/$d"-seed*.csv > /dev/null 2>&1; then
         echo "perf: comparing with $previous"
