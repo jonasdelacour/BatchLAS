@@ -29,8 +29,9 @@
 # with a pinned Doxygen, warnings as errors, and `docs-deploy` publishes it to
 # GitHub Pages on a push to main.
 #
-# When every test job of the scheduled run passed, `nightly-package` builds the conda package and
-# `nightly-release` replaces the `nightly` pre-release with it (docs/ci.md#the-nightly-release).
+# When every test job of the scheduled run passed, `nightly-package` builds the conda package,
+# `nightly-gpu-test` runs it on the workstation's GPU, and `nightly-release` replaces the `nightly`
+# pre-release with it (docs/ci.md#the-nightly-release).
 #
 # Every check is a script under .github/ci/ so it is runnable locally:
 #   .github/ci/run_local_checks.sh                 # static only
@@ -829,9 +830,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  nightly-gpu-test:
+    name: Nightly conda package on the GPU
+    # The gate tests the DPC++ build; this is the package that people install.
+    needs: nightly-package
+    if: needs.nightly-package.outputs.skip != 'true'
+    runs-on: [self-hosted, linux, x64, cuda]
+    timeout-minutes: 240
+    env:
+      MICROMAMBA_VERSION: 2.10.0-1
+      # sha256 of micromamba-linux-64 as published on the release page.
+      MICROMAMBA_SHA256: 73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-package
+          path: ${{ runner.temp }}/nightly
+      - name: Install the package in a fresh environment and run the Python tests
+        # RUNNER_TEMP is emptied after the job, so nothing stays on the workstation.
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/scratch"
+          curl -fsSL -o "$RUNNER_TEMP/bin/micromamba" \
+            "https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA_VERSION/micromamba-linux-64"
+          echo "$MICROMAMBA_SHA256  $RUNNER_TEMP/bin/micromamba" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/micromamba"
+          export PATH="$RUNNER_TEMP/bin:$PATH" TMPDIR="$RUNNER_TEMP/tmp"
+          .github/ci/package_gpu_test.sh "$RUNNER_TEMP/nightly/batchlas-nightly-linux-64.tar" "$RUNNER_TEMP/scratch"
+
   nightly-release:
     name: Publish the nightly release (schedule only)
-    needs: nightly-package
+    needs: [nightly-package, nightly-gpu-test]
     if: github.event_name == 'schedule' && needs.nightly-package.outputs.skip != 'true'
     runs-on: ubuntu-latest
     # Job-level: the write token exists in this job only, which runs no repository code.
@@ -869,8 +899,7 @@ jobs:
           \`\`\`
 
           [What is new since the last release]($REPO_URL/blob/$GITHUB_SHA/docs/changelog.md) ·
-          [Test run]($REPO_URL/actions/runs/$GITHUB_RUN_ID). The tests ran on a CPU and an RTX 4090; this
-          package itself was tested on a CPU only.
+          [Test run]($REPO_URL/actions/runs/$GITHUB_RUN_ID), on a CPU and an RTX 4090.
           EOF
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true >/dev/null
