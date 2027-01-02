@@ -6,7 +6,7 @@
 /// Plain macros and no includes, so it works header-only (`-I <checkout>/include`) and in device
 /// code. `project(BatchLAS VERSION ...)` in the top-level CMakeLists.txt is the source of the
 /// number; configure fails when this file disagrees with it (cmake/BatchLASVersion.cmake). The
-/// compatibility promise behind the numbers: @ref guide_cpp_api, "Versioning and compatibility".
+/// compatibility promise behind the numbers: @ref guide_compatibility.
 /// @ingroup api_config
 
 /// @brief Major version. A change means the API or ABI covered by the promise broke.

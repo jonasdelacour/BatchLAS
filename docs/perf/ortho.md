@@ -18,9 +18,6 @@ for real types at small `k`, else GEMM; absolute times are on
 | 64 | 1.12x | 1.20x |
 | 128 | **0.96x** | 1.34x |
 
-Float SGEMM at `k = 128` is already at the roof; FP64 at 1/64 rate is compute bound, so halved
-arithmetic lands in full.
-
 | Alternative | Result | Verdict |
 | --- | --- | --- |
 | host loop over `cublasXsyrk` | 96x slower than GEMM (float); 115 ms vs 0.9 ms (double) | rejected |
@@ -29,8 +26,7 @@ arithmetic lands in full.
 - `syrk` writes only the lower triangle; `potrf`/`trsm` default to `Uplo::Lower` and `ShiftChol3`
   reads only the diagonal.
 - `svqb_alg` keeps GEMM: it scales the full \f$k \times k\f$ matrix before `syev`.
-- The gate is `select::level3_tile_substitution_enabled` (`src/select/vendor.hh:105`), not "this is
-  NVIDIA". `BATCHLAS_ORTHO_GRAM=gemm` pins GEMM for A/B from one binary.
+- `BATCHLAS_ORTHO_GRAM=gemm` pins GEMM for an A/B from one binary.
 
 ## ortho: host devices force Householder
 
@@ -38,9 +34,3 @@ On a non-GPU device `ortho_force_householder` replaces the requested algorithm w
 device test, not `Backend::NETLIB`). The op and all three size queries apply it, and must agree, or
 `Chol2` sizing would overrun the `tau`/`geqrf_ws`/`orgqr_ws` carve. Any `ortho`-dependent CPU A/B
 therefore measures Householder (see [soft locking](syevx.md#lobpcg-soft-locking-by-column-masking)).
-
-## ortho: open debts
-
-- The transposed CGS arm ([known defect 1](../design/known-defects.md#defect-1-orthos-transposed-arm-builds-a-view-that-does-not-describe-the-memory))
-  is fixed but untimed.
-- The per-precision table needs a dated re-measure with a raw file (@ref documentation_conventions).

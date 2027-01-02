@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The device API guide's own-kernel example (docs/guide/device-api.md#device-guide-own-kernel):
+// The device API guide's own-kernel example (docs/guide/device-api.md):
 // device::potrf called from a kernel the caller launches itself, at its own work-group size and on
 // its own local arena, with no launch<> frame. The kernel keeps a few floats of its own at the
 // start of the arena and hands the routine the rest from the next 16-byte boundary on

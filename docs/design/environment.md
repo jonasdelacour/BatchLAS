@@ -2,29 +2,16 @@
 
 > **Status:** current · checked 2026-10-29
 
-Every `BATCHLAS_*` variable the library reads is captured once into `batchlas::Settings`
-(`include/batchlas/settings.hh`, which documents each field; `src/util/settings.cc` is the only
-reader; loader design: [settings loader](runtime-internals.md#runtime-internals-the-settings-loader);
-user guide: [Configuration](../cpp-api.md#configuration)). Test and benchmark-only variables are not
-listed, except [`BATCHLAS_VERIFY_RECORD`](#environment-verify-record-is-read-raw).
-
-`settings()` reads the environment once under `std::call_once` and is safe from a static
-initialiser. The reference lives for the process, but its contents change under `configure()` and
-`detail::reload_settings()`: read `settings().group.field` at the point of use, never latch it in a
-function-local static.
+Every `BATCHLAS_*` variable the library reads is captured once into `batchlas::Settings` (`include/batchlas/settings.hh`). User guide:
+[Configuration](../cpp-api.md#configuration). Read `settings().group.field` at the point of use, never latch it in a function-local static: its
+contents change under `configure()` and `detail::reload_settings()`.
 
 ## One parser for on/off variables {#environment-move-the-string-not-the-parser}
 
 Every on/off variable is read by `env_flag` (`<batchlas/util/env.hh>`): `1`, `true`, `t`, `on`, `yes`,
 `y`, `enable`, `enabled` and any other non-zero integer mean on; `0`, `false`, `f`, `off`, `no`, `n`,
-`disable` and `disabled` mean off; letter case is ignored. An empty or unrecognised value means "use
-the default". Until 2.1 each variable kept its historical dialect, seven in all, so `=off` turned
-some switches on and `=on` did nothing for others. Do not add another: a new switch reads `env_flag`.
-
-A plain switch gets a typed field. One whose default depends on the call, and one with values of its
-own, gets an `EnvValue` holding the raw string, whose `get()` is `nullptr` when unset, so
-`std::getenv("X")` becomes `settings().group.x.get()`. For a variable with values of its own, unset
-and set-but-empty stay distinct.
+`disable` and `disabled` mean off; letter case is ignored. An empty or unrecognised value means "use the default". A plain switch gets a typed
+field; one with values of its own, or whose default depends on the call, gets an `EnvValue` holding the raw string.
 
 ## Routing and selection variables
 
@@ -111,17 +98,10 @@ Group `unsafe`, [gated](#environment-the-unsafe-group-and-its-gate).
 
 ## Route pins are raw strings {#environment-route-pins-are-raw-strings}
 
-`Settings::routing` holds one raw `EnvValue` per op in `RoutingSettings::ops` (30 ops). Names are
-synthesised (`BATCHLAS_` + upper-cased op + `_ROUTE`), so a grep for literals misses them; to add a
-pinned op, add it to that array. `select::detail::pin_text` / `resolve_pin` trim and case-fold the
-value (empty is `auto`). A spelling that does not parse, is not compiled, or cannot run the shape
-throws `batchlas::invalid_argument`; `native` and `vendor` warn once and fall back to `auto`.
-`select::ScopedPin` wins over the environment on its thread and nests; a strict pin makes a class
-word throw instead. Python: `batchlas.set_route`, the `batchlas.route` context manager and
-`batchlas.route_pin` (`python/batchlas/_api.py`) set the variable and reload. Retired, no longer
-read: `BATCHLAS_<OP>_VARIANT`, `BATCHLAS_<OP>_PROVIDER`, `BATCHLAS_GEMM_SYCL_KERNEL`,
-`BATCHLAS_GEMM_EXPERIMENTAL`, `BATCHLAS_GEMM_CUBLASDX_KERNEL`, `BATCHLAS_SYEV_SMALL_KERNEL`,
-`BATCHLAS_SYEV_CTA_MAX_N` (@ref design_flat_selection).
+`Settings::routing` holds one raw `EnvValue` per op in `RoutingSettings::ops` (30 ops). Names are synthesised (`BATCHLAS_` + upper-cased op +
+`_ROUTE`), so a grep for literals misses them; to add a pinned op, add it to that array. A spelling that does not parse, is not compiled, or
+cannot run the shape throws `batchlas::invalid_argument`; `native` and `vendor` warn once and fall back to `auto`. Python: `batchlas.set_route`, the
+`batchlas.route` context manager and `batchlas.route_pin`.
 
 ## Knobs that override an explicit argument {#environment-knobs-that-override-an-explicit-argument}
 
@@ -134,10 +114,8 @@ read: `BATCHLAS_<OP>_VARIANT`, `BATCHLAS_<OP>_PROVIDER`, `BATCHLAS_GEMM_SYCL_KER
 
 ## Geometry defaults stay at the call site {#environment-geometry-defaults-stay-at-the-call-site}
 
-A knob whose default depends on \f$n\f$, type, argument or device stores a sentinel (0 or unset) and the
-call site applies the default, so a tuned curve is not pinned at one point; constant defaults live in
-the struct. Where 0 is meaningful the field bypasses `env_positive_int_or` (which maps 0 to unset):
-`SB2ST_BACK_TILE` is raw because 0 selects the streaming kernel.
+A knob whose default depends on \f$n\f$, type, argument or device stores a sentinel (0 or unset) and the call site applies the default, so a tuned
+curve is not pinned at one point.
 
 ## Two variables for one quantity {#environment-two-variables-for-one-quantity}
 

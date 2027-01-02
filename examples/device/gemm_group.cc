@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// docs/guide/device-api.md#device-guide-example-gemm: a user kernel that runs
+// docs/guide/device-api.md: a user kernel that runs
 // C := alpha A B^T + beta C on a batch of matrices with the in-group device::gemm, one matrix per
 // work-group, any m, n, k. No tier: the l3::cfg preset fixes the executor (a WorkGroup of
 // Cfg::threads items) and the local stage (l3::smem_bytes<Cfg>()). Exit 0 when every
@@ -32,7 +32,6 @@ int run(sycl::queue& q, int m, int n, int k, int batch) {
     q.copy(hc.data(), c, hc.size()).wait();
     const T alpha = T(1.5), beta = T(-0.5);
 
-    // [device-guide-gemm] begin: the frame docs/guide/device-api.md quotes
     constexpr std::size_t stage = device::l3::smem_bytes<Cfg>();
     device::l3::require_launch<Cfg, 32>(q.get_device(), "gemm_group");
     q.submit([&](sycl::handler& h) {
@@ -56,7 +55,6 @@ int run(sycl::queue& q, int m, int n, int k, int batch) {
                  ex, alpha, A, B, beta, C, ws);
          });
      }).wait_and_throw();
-    // [device-guide-gemm] end
 
     std::vector<T> got(hc.size());
     q.copy(c, got.data(), got.size()).wait();

@@ -8,18 +8,13 @@ routing window, rejected kernel and measured ratio it relies on.
 
 ## Style
 
-- Reference-book style: what a thing is, how to use it, the numbers that matter. Open with the H1,
-  one status line, then a one-to-three sentence summary.
-- Short paragraphs, bullets and tables, present tense, active voice, no "we", no narrative history.
-  A deleted feature someone may look for gets one sentence.
-- One sentence of "why" only where a reader needs it to avoid breaking a threshold, invariant or
-  trap. Say each fact once and link to it.
-- Keep only the numbers that back a shipped decision (threshold, window, constant, design choice):
-  the winner and the bracketing loser on each edge, with machine, date and raw-data path. Git
-  history keeps the rest. Rejected alternatives: one `| Alternative | Result | Verdict |` row each.
-- A cited heading stays (it may shrink to a sentence) or gets its old slug pinned; see
-  [Anchors are the contract](#anchors-are-the-contract). Delete stale claims you cannot confirm.
-- `> **Note:**` / `> **Warning:**` blockquotes for genuine traps only.
+- Say what a thing is, how to use it, and the numbers that matter. H1, one status line, a short summary.
+- **Guides** open with a short working example. An edge case goes to the one function it concerns, in its
+  header comment or on its design page, not into a guide.
+- **Perf, design and algorithm pages** keep only what backs today's code: the winner, the closest loser, the
+  reason. Older numbers and rejected ideas live in git history.
+- Short paragraphs, bullets and tables, present tense, no "we". Say each fact once and link to it.
+- `> **Note:**` / `> **Warning:**` blockquotes for real traps only.
 
 ## Building the site
 
@@ -29,26 +24,16 @@ DOXYGEN=/path/to/doxygen sh scripts/build_docs.sh /tmp/site
 BATCHLAS_DOCS_STRICT=1 sh scripts/build_docs.sh   # warnings are errors, as in CI
 ```
 
-`scripts/build_docs.sh` is the only build path: it generates the database pages
-(`docs/tools/gen_db_pages.py`), runs `doxygen docs/Doxyfile` from the repository root, then
-`docs/tools/gen_site_assets.py` (navigation tree, search index, cache-busting `?v=` hashes) and
-`docs/tools/check_doc_anchors.py` against the XML. Warnings go to `<out>/doxygen-warnings.log`.
-No SYCL tree is needed.
-
-| Entry point | What it does |
-| --- | --- |
-| `-DBATCHLAS_BUILD_DOCS=ON`, target `batchlas_docs` | `cmake/BatchLASDocs.cmake` calls the script into `<build>/docs`; `cmake --install` installs `html/`. |
-| `sh .github/ci/run_local_checks.sh` | `gen_db_pages.py --self-test`, then the build when Doxygen 1.18+ is on `PATH` or in `DOXYGEN`. |
-| CI job `docs` | Pinned Doxygen, `BATCHLAS_DOCS_STRICT=1`, uploads `docs-html`; `docs-deploy` publishes to Pages on push to `main` ([CI](../ci.md)). |
+`scripts/build_docs.sh` is the only build path and needs no SYCL tree. Warnings go to
+`<out>/doxygen-warnings.log`. CI's `docs` job runs it strictly and publishes to Pages on a push to `main`
+([CI](../ci.md)). `-DBATCHLAS_BUILD_DOCS=ON` adds a target `batchlas_docs`.
 
 - **Doxygen is pinned to 1.18.0** (`DOXYGEN_VERSION`/`DOXYGEN_SHA256` in `.github/workflows/ci.yml`);
   the script refuses older versions. To bump: change both, build with `BATCHLAS_DOCS_STRICT=1`,
   re-run `check_doc_anchors.py --xml <out>/xml` (heading-id rules change between versions), and
   regenerate `docs/theme/header.html` with `doxygen -w html`, re-applying the `bl-*.js` and
   `doxygen-awesome-*.js` script lines and the `#titlearea` markup.
-- **Theme:** doxygen-awesome-css 2.5.0 vendored in `docs/theme/doxygen-awesome/` (its `LICENSE`
-  stays beside it), plus `docs/theme/batchlas.css`, `bl-site.js`, `DoxygenLayout.xml`. Doxygen's
-  tree view, outline panel and search are off.
+- **Theme:** doxygen-awesome-css 2.5.0 in `docs/theme/doxygen-awesome/`, plus `docs/theme/batchlas.css`.
 - A page appears in the navigation only if some section page lists it with `@subpage`.
 
 ## Where things go
@@ -124,25 +109,14 @@ needs. Rationale goes to a design or evidence page, linked with `@see` or an evi
 so this pattern documents a vocabulary in about four comment lines; a new op copies it with no
 page edits.
 
-1. **File block:** `/// @file`, then `/// @brief <op>: <family>, .... evidence: docs/perf/<page>.md @ingroup %api_selection_ops`
-   (families in candidate order, within 120 columns; drop the anchor before the group).
-2. **Field-less family:** one trailing `///<` on `struct X : select::NoFields<"x"> {};`: the
-   driver, then `can_run` limits beyond the op's common native term.
-3. **Family with fields:** a preceding `///` block (driver, each field and its legal values). A
-   trailing `///<` on `struct X {` documents the first member; on `int m, n, k;` only the last name.
-4. **Choice variant:** a trailing `///<` with the common native term, or that a `vendor` pin warns
-   and runs Auto when the op has no vendor family.
-5. **`candidates<T>()`:** `template <typename T>  /// Every compiled choice, in tie-break order (§6.3).`
-6. **`spec`, `last_resort`, `key_names`, `grid_*`:** a trailing `///<` or a short `///` block; keys
-   say what they measure and why the `:log` weight is what it is, grids which thresholds they straddle.
-7. **`§x.y` and `R1`-`R8`** refer to `docs/design/flat-kernel-selection.md`; cite by number with a
-   page-only pointer, `evidence: docs/design/flat-kernel-selection.md (§5.4)`. Backtick any other
-   `#anchor` inside a `///` comment (Doxygen reads it as a link; the checker still sees it).
-8. **Helpers** (`can_run.hh`, `vendor.hh`, sizing headers) get the same file block or a function
-   doc ending in `@ingroup %api_selection_ops`.
-9. **`<op>.cc` is not on the site:** a 2-4 line header, `// Correctness only (R3)` above
-   `can_run`, `// Exactly the chosen family's need (R5)` above the workspace visitor, invariants at
-   the line they guard.
+1. **File block:** `/// @file`, then `/// @brief <op>: <family>, .... evidence: docs/perf/<page>.md @ingroup %api_selection_ops`.
+2. **Each family:** a trailing `///<` (or a `///` block above, when it has fields): the driver, its `can_run`
+   limits, each field's legal values.
+3. **`candidates<T>()`, `spec`, `last_resort`, `key_names`, `grid_*`:** one short line each.
+4. **`§x.y` and `R1`-`R8`** refer to `docs/design/flat-kernel-selection.md`; cite with a page-only pointer,
+   `evidence: docs/design/flat-kernel-selection.md (§5.4)`. Backtick any other `#anchor` inside a `///`
+   comment, because Doxygen reads it as a link.
+5. **`<op>.cc` is not on the site:** a 2-4 line header, and invariants at the line they guard.
 
 ## Adding results
 
@@ -152,8 +126,7 @@ page edits.
    `docs/tools/gen_db_pages.py`, or the row claims the primary box.
 2. **The evidence section** records, next to the numbers, the machine, the date, the command with
    its flags (batch, warm-up, iterations, pinned route) and the raw file path. See @ref perf_evidence.
-3. **The Results database** (`@ref results_database`) is generated from `benchmarks/results/` on
-   every build; `—` in its pages column means no page distils the file yet.
+3. **The Results database** (`@ref results_database`) is generated from `benchmarks/results/`.
 4. Older raw evidence is at the tag `perf-evidence/vendor-independence`
    (`git show perf-evidence/vendor-independence:experiments/<path>`).
 
@@ -164,22 +137,11 @@ page edits.
 
 > **Status:** current · RTX 4090 (sm_89), CUDA 13.3 · measured <dates>
 
-<One to three sentences: the conclusion needed first.>
+<One to three sentences: the conclusion first.>
 
-## <op>: the shipped predicate
+## <op>: <the decision>
 
-<Quote the predicate with file:line.>
-
-## <op>: <distinctive name of the window or decision>
-
-<Winner and bracketing loser on each edge. Raw data: benchmarks/results/<file>.csv. Command: <exact command>.>
-
-## <op>: rejected alternatives
-
-| Alternative | Result | Verdict |
-| --- | --- | --- |
-
-## <op>: open debts
+<Winner and closest loser. Raw data: benchmarks/results/<file>.csv. Command: <exact command>.>
 ````
 
 Status line: `current` or `historical, superseded by @ref <label>.`, then machine (measurement pages

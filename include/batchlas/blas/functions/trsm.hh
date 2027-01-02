@@ -112,7 +112,6 @@ inline void trsm_validate_params(
 }
 
 // alpha sits right after the matrices, as in trmm; it used to come last.
-// evidence: docs/cpp-api.md#trsm-alpha-moved-next-to-the-matrices
 /// @brief Batched triangular solve with multiple right-hand sides, in place.
 ///
 /// For every batch item solves
@@ -158,7 +157,6 @@ BATCHLAS_API Event trsm(Queue& ctx,
                         Diag diag);
 
 // Tombstones for the old order; both spellings need one.
-// evidence: docs/cpp-api.md#trsm-alpha-moved-next-to-the-matrices
 /// @brief Deleted: the old argument order with `alpha` last. Pass `alpha` right
 /// after `B`.
 /// @ingroup api_blas3

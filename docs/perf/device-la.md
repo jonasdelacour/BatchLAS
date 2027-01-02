@@ -33,6 +33,18 @@ device LA / legacy median, < 1 is faster; selected): trsm SgLeft 0.840 f / 0.931
 larft 0.581, sb2st chase cf 0.486, sygst 0.850 cf / 0.901 f, syevx 0.924, tridiag 0.919, sytrf /
 sytrs Cta 0.985-1.0025.
 
+## Work-group width of the Blocked tiers {#device-la-work-group-width}
+
+Microseconds per matrix at n = 128, 4096 matrices, kernel time (`l3::cfg::ForWidth<T, W>`; 256 is the
+default). `syev` is with vectors. At n = 32, `syev` at W = 32 is 3.5 to 8 times faster than at 256.
+
+| W | getrf float | getrf double | syev float | syev double |
+| --- | --- | --- | --- | --- |
+| 32 | 2.7 | 3.7 | 19 | 91 |
+| 64 | 2.1 | 3.2 | 19 | 94 |
+| 128 | 1.8 | 2.7 | 20 | 107 |
+| 256 | 1.6 | 3.3 | 31 | 240 |
+
 ## Accepted exceptions {#device-la-accepted-exceptions}
 
 Migrated kernels that miss a threshold of [the SASS-parity

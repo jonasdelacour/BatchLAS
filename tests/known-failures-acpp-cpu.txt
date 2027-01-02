@@ -63,6 +63,7 @@ device_lapack_stebz-stein_tests::DeviceApiStebzStein/0.SteinTierQueries;type_par
 device_lapack_stebz-stein_tests::DeviceApiStebzStein/1.StebzTierQueries;type_param=double
 device_lapack_stebz-stein_tests::DeviceApiStebzStein/1.SteinTierQueries;type_param=double
 syev_two_stage_tests::SyevTwoStageTest/0.Sy2sbBandPreservesSpectrum;type_param=(anonymous namespace)::TwoStageConfig<float, (batchlas::Backend)6>
+device_example_cholesky
 device_example_potrf_any_n
 device_example_potrf_own_kernel
 device_example_getrs_any_n

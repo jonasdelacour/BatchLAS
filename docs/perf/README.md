@@ -1,11 +1,7 @@
 # Routing and performance evidence {#perf_evidence}
 
-Every native kernel competes with a vendor library, and the choice between them is measured. These
-pages hold the measurements behind each routing window, tuning constant and design decision, the
-rejected alternatives, and the open debts. Read an op's page before widening its window or adding a
-tier. Rules and a race rank each op's kernels
-([rules and race](../design/rules-and-race.md)); a `preferred()` or `supports()` predicate or a `tuned/`
-table quoted on an older page no longer exists.
+The measurements behind the native kernels: what each one's limits are, how it compares with the vendor library, and what was tried
+and dropped. Read an op's page before changing its kernel. [Rules and race](../design/rules-and-race.md) says how a kernel is chosen.
 
 | Page | Ops |
 |---|---|
@@ -24,36 +20,29 @@ table quoted on an older page no longer exists.
 
 ## perf index: two rules
 
-**The shipped code decides what ships; the notes explain why.** Read the op's rules in
-`src/select/rules.cc` and its `can_run` in `src/ops/<op>/`; `BATCHLAS_SELECT_TRACE=1` or the coverage `reached` row shows which kernel a shape
-takes.
+**The shipped code decides what ships; the notes explain why.** `BATCHLAS_SELECT_TRACE=1` shows which kernel a shape takes.
 
-**`can_run` and rules are different kinds of false.** `can_run` is correctness: false means the
-kernel would refuse or return a wrong answer. A rule is speed: a candidate ranked last stays
-eligible. A speed threshold in `can_run` makes the shape unservable vendor-free and turns a pin into
-a throw.
+**`can_run` is correctness, rules are speed.** A speed threshold in `can_run` makes the shape unservable without a vendor library and
+turns a pin into a throw.
 
 ## perf index: measurement rules
 
-- **At saturation** (batch \f$\ge 128\f$). Below it a ratio measures overhead; a page says so beside such a number.
-- **One harness on the box at a time.** A sweep on the other 4090 once read a cell 5.5x slow with no
-  foreign process visible and `rel_sd` under 0.02.
-- **JIT warmed**, medians of interleaved A/B, cells over a relative-sd gate discarded; the timing
-  harnesses scrub L2 before every sample ([cold protocol](batch-sensitivity.md#batch-sensitivity-the-cold-protocol)).
-- **Vendor-free means the build** (`-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF`), never an environment variable:
-  in a vendor build the class word `native` with nothing runnable falls back to Auto, which may pick the
-  vendor.
-- **Every boundary needs a bracketing non-winner.** A window edge with no measured loss just outside it
-  is a guess; where one is missing, the page says so.
+- **At saturation** (batch \f$\ge 128\f$). Below it a ratio measures overhead.
+- **One harness on the box at a time.** A sweep on the other 4090 once read a cell 5.5x slow.
+- **JIT warmed**, medians of interleaved A/B, L2 scrubbed before every sample
+  ([cold protocol](batch-sensitivity.md#batch-sensitivity-the-cold-protocol)).
+- **Every boundary needs a bracketing non-winner.** A window edge with no measured loss just outside it is a guess.
 
 The full protocol is the agent guide's §10 (@ref dev_agent_guide).
 
+## perf index: older measurements {#perf-index-older-measurements}
+
+These pages keep what backs today's kernels. Until 2027-01 they also held full grids, superseded campaigns and lists of planted test
+breaks; those are in git history (`git log --follow -- docs/perf/<page>.md`).
+
 ## perf index: the removed tables
 
-Until 2026-12-28 each op ranked its kernels from `tuned/<op>.<device>.txt`, measured by `batchlas_tune` or
-transcribed from an older router. The pages still quote those rows, their ledgers
-(`benchmarks/results/tuning/ledger/`) and tuner commands, because the rules were fitted to them. "Ranks
-first" there means in that table, not what a call runs today. All of it is in git at commit `0402c61b`:
+Until 2026-12-28 each op ranked its kernels from a measured table, `tuned/<op>.<device>.txt`. They are in git at commit `0402c61b`:
 
 ```
 git show 0402c61b:tuned/gemm.sm_120.txt
@@ -61,13 +50,11 @@ git show 0402c61b:tuned/gemm.sm_120.txt
 
 ## perf index: the raw data
 
-Raw data behind the older pages (CSV, logs, profiler captures, harnesses) is preserved at the tag
-**`perf-evidence/vendor-independence`**, outside the working tree. Every `experiments/...` path on
-these pages resolves only against it:
+CSV files, logs and profiler captures behind the older pages are at the tag **`perf-evidence/vendor-independence`**. Every
+`experiments/...` path on these pages resolves only there:
 
 ```
 git show perf-evidence/vendor-independence:experiments/wp6_lu/bench/README.md
-git worktree add /tmp/perf-evidence perf-evidence/vendor-independence
 ```
 
 ### New raw data lives in `benchmarks/results/`, in Git LFS
@@ -75,13 +62,6 @@ git worktree add /tmp/perf-evidence perf-evidence/vendor-independence
 `.gitattributes` routes `benchmarks/results/` through Git LFS (`git lfs install` once, `git lfs pull`
 to fetch). Committing without `git-lfs` stores the raw file; `.github/ci/check_lfs_pointers.py` fails
 CI on it. Fix with `git lfs install`, then `git add --renormalize benchmarks/results`.
-
-## perf index: related pages
-
-- [../design/vendor-independence.md](../design/vendor-independence.md): how dispatch works and how to
-  add an op to it.
-- [../design/vendor-independence.md](../design/vendor-independence.md#vendor-free-status): what the vendor-free build does.
-- [../design/known-defects.md](../design/known-defects.md): located, unfixed defects.
 
 ## perf index: all evidence pages
 

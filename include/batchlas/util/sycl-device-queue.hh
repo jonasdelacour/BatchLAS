@@ -362,7 +362,7 @@ namespace detail { struct SyclInteropAccess; struct SyclQueueSource; }
 ///          create_event_after_external_work() throw batchlas::api_misuse when called from a
 ///          thread other than the owner. Use one Queue per thread, or hand one over with
 ///          attach_to_current_thread().
-/// @see "Synchronisation and threading" in @ref md_docs_2cpp-api
+/// @see "Devices and threads" in @ref md_docs_2cpp-api
 /// @ingroup api_core
 struct BATCHLAS_API Queue{
 

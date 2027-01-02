@@ -1023,7 +1023,7 @@ endif()
 # examples/device/: the device API guide's worked examples (docs/guide/device-api.md), each a
 # smoke ctest that exits 0 when its numbers check out. Label 'blas' with the device_lapack_* tests.
 if(BATCHLAS_TEST_TARGET_SET STREQUAL "all")
-    foreach(_example potrf_any_n potrf_own_kernel getrs_any_n syev_any_n syevd gemm_group geqrf_orgqr sytrf_sytrs
+    foreach(_example cholesky potrf_any_n potrf_own_kernel getrs_any_n syev_any_n syevd gemm_group geqrf_orgqr sytrf_sytrs
                      gesvd_any_n spmm_csr)
         add_executable(device_example_${_example} "${PROJECT_SOURCE_DIR}/examples/device/${_example}.cc")
         batchlas_configure_binary_target(device_example_${_example})
