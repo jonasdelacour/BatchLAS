@@ -41,7 +41,7 @@ constexpr auto candidates() {
         return std::array<PotriChoice, 4>{Cta{}, Blocked{64}, Blocked{32}, Vendor{}};
 }
 
-/// The CPU (no rules) takes the library first, then the one-launch kernel.
+/// Generality order (§5.5); a CPU queue has rules of its own.
 inline constexpr std::array<std::string_view, 3> last_resort{"vendor", "cta", "blocked"};
 inline constexpr select::OpSpec spec{Op::potri, select::Lib::solver, {last_resort}};
 

@@ -161,7 +161,7 @@ constexpr std::array potrf{
 
 constexpr std::array potri{
     Rule{"n>192", "blocked:nb=128 blocked:nb=64"},
-    Rule{"", "cta blocked:nb=64 blocked:nb=128 blocked:nb=32"},
+    Rule{"", "cta blocked:nb=64 blocked:nb=128 blocked:nb=32 vendor"},
 };
 
 constexpr std::array potrs{
@@ -179,6 +179,15 @@ constexpr std::array gemv_cpu{
     Rule{"real batch<=256 out*red*batch<=200000", "vendor direct"},
     Rule{"complex batch<=256 out*red*batch<=200000 out*red<=4095", "vendor direct"},
     Rule{"", "direct vendor"},
+};
+
+// On a CPU queue, from 40 shapes on an M5 Max: LAPACK takes 0.3 of the native kernels' time on average, but `cta` is up to
+// 1.7x faster on many tiny matrices, and elsewhere on cfloat up to order 78 (an older OpenBLAS). Starting it costs 0.1 ms or more.
+constexpr std::array potri_cpu{
+    Rule{"n*n*n*batch<=100000", "vendor", true},
+    Rule{"real n>32", "vendor", true},
+    Rule{"n>128", "vendor", true},
+    Rule{"", "vendor cta"},
 };
 
 // Not raced: each kernel moves the CSR arrays between host and GPU, so a run changes the other's next time.
@@ -306,6 +315,7 @@ constexpr std::array sets{
 
 const RuleSet* rules_of(std::string_view op, bool gpu) {
     static constexpr std::array cpu{RuleSet{"gemv", "out:1 red:1 batch:1", 4, gemv_cpu, true},
+                                    RuleSet{"potri", "n:3 batch:1", 2, potri_cpu, true},
                                     RuleSet{"spmm", "m:1 nrhs:1 batch:1", 1, spmm_cpu}};
     for (const RuleSet& s : gpu ? std::span<const RuleSet>(sets) : cpu)
         if (s.op == op) return &s;

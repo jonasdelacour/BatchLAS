@@ -193,8 +193,8 @@ TEST(RaceRules, EveryOpHasRulesThatParseAndNameCandidates) {
     EXPECT_EQ(race::rules_of("iluk"), nullptr);
 }
 
-// A CPU queue has rules for gemv and spmm; every other op takes its last resort there.
-TEST(RaceRules, CpuQueuesHaveRulesForGemvAndSpmmOnly) {
+// A CPU queue has rules for gemv, potri and spmm; every other op takes its last resort there.
+TEST(RaceRules, CpuQueuesHaveRulesForGemvPotriAndSpmmOnly) {
     const race::RuleSet* gemv = race::rules_of("gemv", false);
     ASSERT_NE(gemv, nullptr);
     const auto gemv_first = [&](int out, int red, int batch, const char* dtype) {
@@ -210,6 +210,19 @@ TEST(RaceRules, CpuQueuesHaveRulesForGemvAndSpmmOnly) {
     EXPECT_EQ(gemv_first(625, 8, 4, "cfloat"), "vendor");  // 20000 elements in all
     EXPECT_EQ(gemv_first(5001, 1, 4, "cfloat"), "direct");
     EXPECT_EQ(gemv_first(2000, 2000, 1, "cfloat"), "vendor");
+
+    const race::RuleSet* potri = race::rules_of("potri", false);
+    ASSERT_NE(potri, nullptr);
+    const auto potri_order = [&](int n, int batch, const char* dtype) {
+        return race::ranked(*potri, dtype, {{"n", n}, {"batch", batch}});
+    };
+    const std::vector<std::string> alone{"vendor"}, raced{"vendor", "cta"};
+    EXPECT_EQ(potri_order(10, 100, "float"), alone);
+    EXPECT_EQ(potri_order(10, 101, "float"), raced);
+    EXPECT_EQ(potri_order(32, 1024, "double"), raced);
+    EXPECT_EQ(potri_order(33, 1024, "double"), alone);
+    EXPECT_EQ(potri_order(128, 1024, "cfloat"), raced);
+    EXPECT_EQ(potri_order(129, 1024, "cfloat"), alone);
 
     const race::RuleSet* set = race::rules_of("spmm", false);
     ASSERT_NE(set, nullptr);
@@ -493,11 +506,12 @@ TEST_F(RaceTest, AThrowingArmReleasesTheClock) {
     std::thread([&] { EXPECT_TRUE(race::enter(set, "gpu", "float", syev_key(100, 64), any).timed()); }).join();
 }
 
-TEST(RaceMode, UnsetRacesOnGpusAndGemvOnCpus) {
+TEST(RaceMode, UnsetRacesOnGpusAndGemvAndPotriOnCpus) {
     ScopedEnvVar unset("BATCHLAS_SELECT", nullptr);
     EXPECT_EQ(race::mode("syev", true), race::Mode::race);
     EXPECT_EQ(race::mode("syev", false), race::Mode::rules);
     EXPECT_EQ(race::mode("gemv", false), race::Mode::race) << "a CPU queue races the ops with more than one arm";
+    EXPECT_EQ(race::mode("potri", false), race::Mode::race);
     EXPECT_EQ(race::mode("spmm", false), race::Mode::rules) << "one arm";
     EXPECT_EQ(race::race_rules("gemv", false), race::rules_of("gemv", false));
     EXPECT_EQ(race::race_rules("syev", false), race::rules_of("syev"));

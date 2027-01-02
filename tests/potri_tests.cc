@@ -241,8 +241,8 @@ TYPED_TEST(PotriTest, PotriFullFillsTheOtherTriangleWithTheConjugateTranspose) {
 
 // info follows ?potri: the first exactly-zero factor diagonal, per item; that item comes back
 // unchanged (both triangles and its pads, as ?trtri returns before writing), with info and without
-// it, `full` or not, both triangles; the other items are bit-identical to a clean batch's, on every
-// family. The zero sits in each of blocked's diagonal blocks at n = 150.
+// it, `full` or not, both triangles; the other items are bit-identical to a clean batch's (the
+// library's: right), on every family. The zero sits in each of blocked's diagonal blocks at n = 150.
 // BREAK (run 2026-10-26): blocked's last Lauum launch skips the restore; separately, potri_finish ignores
 // the flags. RED: this test only, every type CUDA+NETLIB (the second in the `full` cases alone).
 TYPED_TEST(PotriTest, PotriInfoNamesTheZeroDiagonalAndLeavesOtherItemsAlone) {
@@ -277,7 +277,11 @@ TYPED_TEST(PotriTest, PotriInfoNamesTheZeroDiagonalAndLeavesOtherItemsAlone) {
                         for (const Sys<T>* s : {&dirty, &quiet}) {
                             const char* how = s == &quiet ? " without info" : "";
                             ASSERT_TRUE(ts::items_bit_identical_to<T>(s->a, before, std::vector<int>{bad})) << "the failed item, " << what << how;
-                            ASSERT_TRUE(ts::items_bit_identical_to<T>(s->a, clean.a, std::vector<int>{0, 2, 3})) << what << how;
+                            // A threaded BLAS need not round two calls alike, so its items are checked as inverses.
+                            if (std::holds_alternative<ops::potri::Vendor>(c))
+                                EXPECT_VERIFY(T, verify::Check::solve, n, this->inverse_residual(*s, ts::hermitian<T>(s->a, uplo), {0, 2, 3})) << what << how;
+                            else
+                                ASSERT_TRUE(ts::items_bit_identical_to<T>(s->a, clean.a, std::vector<int>{0, 2, 3})) << what << how;
                         }
                     }
 }

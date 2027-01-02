@@ -34,7 +34,7 @@ namespace batchlas::select::race {
 
 enum class Mode { rules, race };
 
-/// `BATCHLAS_SELECT`; unset: race on a GPU queue, and on a CPU queue race for gemv and rules for the rest.
+/// `BATCHLAS_SELECT`; unset: race on a GPU queue, and on a CPU queue race for gemv and potri, rules for the rest.
 /// @throws batchlas::invalid_argument for any other word
 BATCHLAS_API Mode mode(std::string_view op, bool gpu);
 
@@ -52,7 +52,7 @@ struct RuleSet {
     bool cpu = false;             ///< raced on a CPU queue: see kSettlingRuns
 };
 
-/// nullptr for an op without rules: iluk, and on a CPU queue every op but gemv and spmm.
+/// nullptr for an op without rules: iluk, and on a CPU queue every op but gemv, potri and spmm.
 BATCHLAS_API const RuleSet* rules_of(std::string_view op, bool gpu = true);
 /// The set a race uses: rules_of(), or the GPU's where a CPU queue has none.
 BATCHLAS_API const RuleSet* race_rules(std::string_view op, bool gpu);

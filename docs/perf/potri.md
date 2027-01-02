@@ -2,7 +2,7 @@
 
 > **Status:** current · potri timed and tuned on RTX 4090 (sm_89), CUDA 13.2, 2026-10-26; potrs untimed
 
-`potrs` solves with a Cholesky factor, `potri` inverts from one. Both are native compositions and need no vendor library.
+`potrs` solves with a Cholesky factor, `potri` inverts from one. Both have native kernels and need no vendor library.
 
 ## potrs and potri {#potrs-and-potri}
 
@@ -11,7 +11,7 @@
   `blocked` also run.
 - **`potri(A, uplo, full, ws, info)`** follows LAPACK `?potri`: `?trtri` then `?lauum`, in place, only the
   `uplo` triangle read or written; `full = true` also writes the conjugate transpose. cuSOLVER and rocSOLVER have no batched
-  `potri`, so there is no vendor family.
+  `potri`; a CPU queue has LAPACK's as `vendor`.
 - **`info`** is `?potri`'s: the 1-based index of the first exactly zero factor diagonal entry. Such an item is left unchanged. A
   non-empty `info` shorter than the batch throws `invalid_argument`.
 - **Diagonal:** the imaginary part of the diagonal is written as zero, `full` or not.
@@ -24,6 +24,7 @@
 |---|---|---|
 | `cta` | trtri + lauum in one launch | `n <= cta_ceiling<T>(q)` |
 | `blocked:nb=64`, `blocked:nb=128` (float only), `blocked:nb=32` (complex only) | the blocked algorithm | `min(nb, n) <= cta_ceiling<T>(q)` |
+| `vendor` | LAPACKE `?potri` per item, the batch shared between the cores | CPU queue, built with LAPACKE |
 
 `cta_ceiling` is the largest order whose padded tile fits local memory and whose register tiles fit two per work-item; `can_run` and
 the launch share it. sm_89: float 152, double and cfloat 108, cdouble 76. \f$\mathrm{nb} = 32\f$ exists because 32 KiB of local memory
@@ -31,6 +32,10 @@ the launch share it. sm_89: float 152, double and cfloat 108, cdouble 76. \f$\ma
 
 `cta` wins every cell it can run; `blocked:nb=64` above it; float nb=128 from \f$n \approx 330\f$. Batch 2048, ms: float 149 `cta` 0.90 against
 1.46; float 330 nb=128 7.00 against 7.74; cfloat 96 `cta` 0.76 against 1.18.
+
+On a CPU queue `vendor` leads, and races `cta` where that one can win: many tiny matrices, and complex ones up to order 128
+(`potri_cpu` in `src/select/rules.cc`). M5 Max, 2027-01-02, 40 shapes per type: `vendor` takes 0.34 (float) and 0.27 (cfloat) of the
+native default's time on average; `cta` is up to 1.7x faster than `vendor` on some batches of orders 3 to 16.
 
 ## potri: the algorithm {#potri-the-algorithm}
 

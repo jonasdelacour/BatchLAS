@@ -234,7 +234,7 @@ struct SelectionSettings {
     EnvValue sytrd_trailing_update{};
 
     /// `BATCHLAS_SELECT` = `rules` | `race`: how every op chooses its kernel. Unset: `race` on a GPU
-    /// queue, `rules` on a CPU queue except for gemv. Any other word throws at the first call.
+    /// queue, `rules` on a CPU queue except for gemv and potri. Any other word throws at the first call.
     /// evidence: docs/design/rules-and-race.md
     EnvValue select_mode{};
 

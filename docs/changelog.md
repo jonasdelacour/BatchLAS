@@ -87,13 +87,15 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - On the CPU, a batch is shared between the processor cores, where LAPACK and BLAS took one matrix after another.
   As many threads run as your BLAS would use, so `OMP_NUM_THREADS=1` keeps it to one
   ([how it decides](design/runtime-internals.md#runtime-internals-host-batches)).
+- Faster `potri` on the CPU: LAPACK's `?potri` runs there, in about a third of the time on an M5 Max. Where a native
+  kernel may be faster, the first calls of a shape try both (@ref perf_potri).
 - Python: NumPy arrays from 32 KB on go to an NVIDIA GPU and back with a driver copy and a kernel instead
   of element by element on one processor core, and `batchlas.linalg` keeps its operands in the GPU's own
   memory. The module holds on to at most 256 MB of GPU memory between calls for this.
 - **GPU queues choose kernels by racing them** (@ref design_rules_and_race) instead of by the tuned
   tables. The first tens of calls of a new shape run different kernels, wait for the queue, and can
   differ in the last bits. Winners are kept in `~/.cache/batchlas`. Set `BATCHLAS_SELECT=rules` for a
-  choice that never varies. CPU queues take the fixed rules.
+  choice that never varies. CPU queues take the fixed rules, except for `gemv` and `potri`.
 - Faster `syev` (`eigh`, `eigvalsh`) on GPUs for float matrices of order 33 to 106 and complex float to 74:
   the reduction to tridiagonal form runs in local memory. On an RTX 4090 at batch 128 eigenvectors take about
   0.7 and eigenvalues alone 0.5 of the time, and the gain shrinks as the batch grows. Results differ in the
