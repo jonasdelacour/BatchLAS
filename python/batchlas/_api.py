@@ -709,7 +709,8 @@ def potrf(
 
     ``return_info=True`` returns ``(factor, info)``: a NumPy int32 array of
     ``batch_size`` entries, 0 for an item that factorised and ``i > 0`` when the
-    leading minor of order ``i`` is not positive definite.
+    leading minor of order ``i`` is not positive definite. It is -1 for a matrix
+    that holds a NaN or an infinity.
     """
     return _unwrap(
         _ext._potrf(
@@ -735,7 +736,8 @@ def gesv(
 
     Returns ``x``; with ``return_factors`` ``(x, lu, pivots)`` in getrf's format.
     ``return_info=True`` appends a NumPy int32 ``info`` array: 0, or ``i > 0`` when
-    ``U[i-1, i-1]`` is exactly zero and that item's ``x`` is meaningless.
+    ``U[i-1, i-1]`` is exactly zero, or -1 when ``a`` holds a NaN or an infinity;
+    that item's ``x`` is then meaningless.
     """
     return _unwrap(
         _ext._gesv(
@@ -883,7 +885,8 @@ def gesvd(
     ``return_info=True`` appends a per-item convergence status as a NumPy int32
     array of ``batch_size`` entries -- ``(s, info)`` or ``(u, s, vh, info)``.
     ``info[b] == 0`` means item ``b`` converged; anything greater is LAPACK-like
-    and means its singular values are not to be trusted. Without it, a batch item
+    and means its singular values are not to be trusted; -1 means that the matrix
+    holds a NaN or an infinity. Without it, a batch item
     that ran out of sweeps is indistinguishable from one that did not: the call
     returns either way. Requesting it costs no extra workspace.
     """
@@ -1048,7 +1051,8 @@ def syev(
     ``(values, vectors, info)``. ``info[b] == 0`` means item ``b`` converged;
     anything greater is LAPACK-like (the number of off-diagonal elements that did
     not converge, or 1 where the route tracks only the fact of failure) and means
-    item ``b``'s eigenvalues are wrong. At batch 16384 that is otherwise
+    item ``b``'s eigenvalues are wrong; -1 means that the matrix holds a NaN or
+    an infinity. At batch 16384 that is otherwise
     invisible: the call returns and the values look like values. Requesting it
     costs no extra workspace.
     """
@@ -1369,7 +1373,8 @@ def syevx(
     ``(values, vectors, m, info, history)``, and so on. It answers a different
     question from ``m``: ``m[b]`` is how many eigenpairs item ``b`` has,
     ``info[b]`` is whether they can be believed -- ``0`` if the iteration
-    converged, a positive LAPACK-like value if it ran out of budget. This is the
+    converged, a positive LAPACK-like value if it ran out of budget, -1 if a
+    dense matrix holds a NaN or an infinity. This is the
     only way to tell an item that hit ``options["iterations"]`` from one that
     genuinely converged; both return values and neither raises.
     """

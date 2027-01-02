@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <type_traits>
 
 namespace batchlas::wy {
@@ -59,8 +60,15 @@ sycl::event larft_forward_columnwise_wg(Queue& q,
 
 }  // namespace detail
 
-// Dispatcher over the work-group ladder. device::gemv needs 32-wide sub-groups: a launch-time
-// check, never an in-kernel test.
+// device::gemv needs 32-wide sub-groups: a launch-time check, never an in-kernel test. A driver whose
+// reflector blocks reach larft after other launches asks here first, so that it refuses with nothing running.
+inline void require_sub_groups(Queue& q, const char* who, const char* instead = nullptr) {
+    if (q.device().supports_sub_group_size(32)) return;
+    throw batchlas::unsupported(std::string(who) + ": the device has no 32-wide sub-groups, which its blocks of "
+                                "reflectors need" + (instead ? std::string("; use ") + instead : std::string()));
+}
+
+// Dispatcher over the work-group ladder.
 template <typename Tag, typename Scalar>
 sycl::event larft_forward_columnwise_batched(Queue& q,
                                              Scalar* t_data, int ld_t, int stride_t,
@@ -69,8 +77,7 @@ sycl::event larft_forward_columnwise_batched(Queue& q,
                                              const Scalar* tau_data, int tau_stride,
                                              int tau_offset, int batch,
                                              const std::uint8_t* mask = nullptr) {
-    if (!q.device().supports_sub_group_size(32))
-        throw batchlas::unsupported("larft: the device has no 32-wide sub-groups");
+    require_sub_groups(q, "larft");
     const auto pick = [&]<int WG>(std::integral_constant<int, WG>) {
         return detail::larft_forward_columnwise_wg<Tag, Scalar, WG>(
             q, t_data, ld_t, stride_t, v_data, ld_v, stride_v, m, ib,

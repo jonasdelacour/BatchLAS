@@ -229,7 +229,8 @@ inline void syfn_from_eigen_validate_params(const MatrixView<Scalar, MatrixForma
 /// @param[out] workspace scratch of at least syfn_buffer_size() bytes; contents undefined on return
 /// @param[out] info      per item (empty = not requested, at least `batch` otherwise): 0 success;
 ///                       \f$1, \ldots, n\f$ the number of out-of-domain eigenvalues (F defined as above);
-///                       \f$ > n \f$ syev() did not converge, `info - n` is syev's status (F unspecified)
+///                       \f$ > n \f$ syev() did not converge, `info - n` is syev's status (F unspecified);
+///                       -1 A holds a NaN or an infinity (F unspecified)
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if syfn_validate_params() rejects the call, @p info is short or the
 ///         weights are host memory on a GPU queue

@@ -68,6 +68,27 @@ def test_a_nan_or_infinity_reaches_every_result_of_its_own_item_only(name, broke
     assert checked
 
 
+PLAIN_CALLS = {
+    "potrf": lambda g, h, s, x: bl.potrf(_break(s, x), return_info=True),
+    "gesv": lambda g, h, s, x: bl.gesv(_break(g, x), np.ones_like(g), return_info=True),
+    "posv": lambda g, h, s, x: bl.posv(_break(s, x), np.ones_like(g), return_info=True),
+    "syev": lambda g, h, s, x: bl.syev(_break(h, x), return_info=True),
+    "syev_values": lambda g, h, s, x: bl.syev(_break(h, x), compute_vectors=False, return_info=True),
+    "gesvd": lambda g, h, s, x: bl.gesvd(_break(g, x), return_info=True),
+    "gesvd_values": lambda g, h, s, x: bl.gesvd(_break(g, x), compute_vectors=False, return_info=True),
+    "syevx": lambda g, h, s, x: bl.syevx(_break(h, x), 2, return_info=True),
+}
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64", "complex64", "complex128"])
+@pytest.mark.parametrize("n", [4, 40])
+@pytest.mark.parametrize("broken", [np.nan, np.inf])
+@pytest.mark.parametrize("name", PLAIN_CALLS)
+def test_the_plain_calls_report_a_nan_or_infinity(name, broken, n, dtype):
+    info = PLAIN_CALLS[name](*_inputs(n, dtype), broken)[-1]
+    assert info.tolist() == [-1 if item == BAD else 0 for item in range(BATCH)]
+
+
 def test_a_nan_in_the_triangle_that_is_not_read_changes_nothing():
     _, h, s = _inputs(6, "float64")
     h_upper, s_upper = h.swapaxes(1, 2).copy(), s.swapaxes(1, 2).copy()

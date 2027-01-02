@@ -4,6 +4,7 @@
 #include <src/ops/syev/kernels/chunk_budget.hh>
 #include <src/select/grid_chunk.hh>
 #include <src/kernels/common/info_span.hh>
+#include <src/kernels/common/larft_wy.hh>
 #include <batchlas/blas/functions.hh>
 #include <batchlas/blas/matrix.hh>
 #include <batchlas/blas/linalg.hh>
@@ -431,6 +432,7 @@ Event syev_blocked(Queue& ctx,
     (void)::batchlas::detail::call_mask("syev_blocked", a_in);  // a_in.batch_range carries each part's slice
     validate_syev_blocked_dims(a_in, eigenvalues, jobz, uplo);
     const int n = static_cast<int>(a_in.rows());
+    if (jobz == JobType::EigenVectors && n > 1) wy::require_sub_groups(ctx, "syev_blocked", "syev");
     const int batch = static_cast<int>(a_in.batch_size());
     // Each part is a complete solve of its items, so the parts are independent; they share the
     // one part-sized workspace on the in-order queue syev_blocked_part requires.

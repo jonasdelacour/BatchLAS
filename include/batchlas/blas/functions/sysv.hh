@@ -54,7 +54,8 @@ using sysv_buffer_size = size_t(Queue&, const MatrixView<Scalar, MatrixFormat::D
 /// @param[out]    work_space  device-accessible scratch of at least sysv_buffer_size() bytes; contents
 ///                            undefined on return
 /// @param[out]    info        per-item status as for sytrf(): 0 on success, \f$i > 0\f$ if
-///                            \f$D_{i,i}\f$ (1-based) is exactly zero. A span with fewer than `batch`
+///                            \f$D_{i,i}\f$ (1-based) is exactly zero, -1 if A holds a NaN or an
+///                            infinity (that item's \f$X\f$ is meaningless). A span with fewer than `batch`
 ///                            entries (including an empty one) = not requested.
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if sytrs_validate_params() rejects the call, or if @p A and

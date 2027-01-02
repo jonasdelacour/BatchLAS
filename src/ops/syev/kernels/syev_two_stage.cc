@@ -14,6 +14,7 @@
 
 #include <src/queue.hh>
 #include <src/kernels/common/info_span.hh>
+#include <src/kernels/common/larft_wy.hh>
 #include <src/util/template-instantiations.hh>
 #include <src/ops/syev/sytrd/sytrd_sb2st_hh.hh>
 #include <src/kernels/common/two_stage_common.hh>
@@ -517,6 +518,7 @@ Event syev_two_stage(Queue& ctx,
     const Span<const std::uint8_t> mask_span = ::batchlas::detail::call_mask("syev_two_stage", a_in);
     validate_syev_two_stage_dims(a_in, eigenvalues, jobz, uplo);
     const int n = static_cast<int>(a_in.rows());
+    if (n > 1) wy::require_sub_groups(ctx, "syev_two_stage", "syev");
     const int batch = static_cast<int>(a_in.batch_size());
     const int chunk = syev_two_stage_chunk<B, Scalar>(ctx, a_in, jobz, uplo, stedc_params);
     if (batch < 2 * chunk) return syev_two_stage_part<B, Scalar>(ctx, a_in, eigenvalues, jobz, uplo, ws, stedc_params,

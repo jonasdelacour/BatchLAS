@@ -94,8 +94,8 @@ inline void gesv_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>& 
 /// @param[out] workspace  device-accessible scratch of at least gesv_buffer_size() bytes;
 ///                        contents undefined on return
 /// @param[out] info       per-item status as for getrf(), one `int32_t` per item: 0 on success,
-///                        \f$i > 0\f$ if \f$U_{ii}\f$ is exactly zero (that item's X is
-///                        meaningless). Empty span = not requested.
+///                        \f$i > 0\f$ if \f$U_{ii}\f$ is exactly zero, -1 if A holds a NaN or
+///                        an infinity (that item's X is then meaningless). Empty span = not requested.
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if gesv_validate_params() rejects the call
 /// @throws batchlas::workspace_error if the composed getrf + getrs route is

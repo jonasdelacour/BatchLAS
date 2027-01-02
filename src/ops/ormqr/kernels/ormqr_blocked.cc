@@ -134,6 +134,7 @@ Event ormqr_blocked_impl(Queue& ctx,
     const int nb = resolved_nb<NB>(block_size);
 
     Queue& q = ctx;
+    if (k > 0) wy::require_sub_groups(q, "ormqr_blocked", "ormqr");
 
     // Chunk by chunk (the queue is in order, so parts sharing the scratch serialise). A caller
     // that sized a larger shape (sytrd's sub-views) may hold less than this shape's part needs,

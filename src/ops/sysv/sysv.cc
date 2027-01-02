@@ -9,6 +9,7 @@
 #include <batchlas/blas/functions/sytrf.hh>
 #include <batchlas/util/mempool.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/sysv/choice.hh>
 #include <src/ops/sytrf/sytrf_native.hh>
@@ -72,7 +73,12 @@ template <Backend Back, class Scalar>
 Event launch(Queue& q, const SysvChoice& c, const MV<Scalar>& A, const MV<Scalar>& Bm, Uplo uplo, Span<int64_t> pivots,
              Span<std::byte> ws, Span<int32_t> info) {
     return std::visit(overloaded{
-        [&](Cta) { return ops::sytrf::sysv_cta_dispatch<Scalar>(q, A, Bm, uplo, pivots, ws, info); },
+        [&](Cta) {
+            const auto looked_at = A.with_batch_mask(detail::call_mask("sysv", A, Bm));
+            return detail::report_broken<Scalar>(q, looked_at, uplo, info, [&](Queue& in_order) {
+                return ops::sytrf::sysv_cta_dispatch<Scalar>(in_order, A, Bm, uplo, pivots, ws, info);
+            });
+        },
         [&](Compose) {
             BumpAllocator pool(ws);
             Span<std::byte> fws, sws;

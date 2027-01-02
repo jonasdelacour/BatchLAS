@@ -10,6 +10,7 @@
 #include <batchlas/blas/functions/getrf.hh>
 #include <batchlas/blas/functions/getrs.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/gesv/choice.hh>
 #include <src/select/select.hh>
@@ -63,7 +64,11 @@ template <Backend B, typename Scalar>
 Event launch(Queue& q, const GesvChoice& c, const MV<Scalar>& A, const MV<Scalar>& Bm, Span<int64_t> pivots,
              Span<std::byte> ws, Span<int32_t> info) {
     return std::visit(overloaded{
-        [&](Tiny) { return ops::gesv::gesv_tiny_dispatch<Scalar>(q, A, Bm, pivots, ws, info); },
+        [&](Tiny) {
+            return detail::report_broken<Scalar>(q, A, std::nullopt, info, [&](Queue& in_order) {
+                return ops::gesv::gesv_tiny_dispatch<Scalar>(in_order, A, Bm, pivots, ws, info);
+            });
+        },
         [&](Blocked) {
             const std::size_t split = getrf_buffer_size<B, Scalar>(q, A);
             if (ws.size() < split)

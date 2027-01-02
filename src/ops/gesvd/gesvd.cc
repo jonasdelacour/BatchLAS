@@ -10,6 +10,7 @@
 #include <batchlas/blas/functions/gesvd.hh>
 #include <batchlas/settings.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/ops/gesvd/choice.hh>
 #include <src/select/select.hh>
 #include <src/util/batch_mask.hh>
@@ -164,7 +165,7 @@ Event run(Queue& ctx, const MV<Scalar>& A, SV<Scalar> s, const MV<Scalar>& U, co
           std::optional<Uplo> herm, Span<std::byte> ws, Span<int32_t> info) {
     // An empty batch is a no-op under any pin, as gemm's is: it never reaches selection.
     if (A.batch_size() == 0) return ctx.create_event_after_external_work();
-    (void)detail::call_mask("gesvd", A, U, Vh);
+    const auto looked_at = A.with_batch_mask(detail::call_mask("gesvd", A, U, Vh));
     const Job j = canonical<Scalar>(A, jobu, jobvh, herm);
     // The coverage row's key: m, n, k = min(m, n); uplo is the Hermitian triangle (general: Lower).
     // The scope opens before sizing, so a driver that refuses the shape still leaves its row, as before.
@@ -180,9 +181,11 @@ Event run(Queue& ctx, const MV<Scalar>& A, SV<Scalar> s, const MV<Scalar>& U, co
             if (!fits(c))
                 throw batchlas::workspace_error("gesvd: insufficient workspace for chosen provider");
             // The native drivers need an in-order queue.
-            return select::on_in_order_queue(ctx,
-                                             [&](Queue& q) { return launch<B, Scalar>(q, c, A, s, U, Vh, j, ws,
-                                                                                      info); });
+            return select::on_in_order_queue(ctx, [&](Queue& in_order) {
+                return detail::report_broken<Scalar>(in_order, looked_at, herm, info, [&](Queue& q) {
+                    return launch<B, Scalar>(q, c, A, s, U, Vh, j, ws, info);
+                });
+            });
         },
         fits);
 }

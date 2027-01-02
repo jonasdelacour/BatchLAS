@@ -232,7 +232,7 @@ BATCHLAS_API size_t ortho_buffer_size(Queue& ctx,
 /// @param[out] V         \f$n \times \mathit{neigs}\f$ eigenvector output per item; used only for `EigenVectors`
 /// @param[in]  params    selection range and algorithm parameters
 /// @param[out] info      per-item convergence status (0 means converged, a positive value is
-///                       LAPACK-like), or an empty span to not request it; see @ref md_docs_2cpp-api
+///                       LAPACK-like, -1 a dense matrix with a NaN or an infinity), or an empty span to not request it; see @ref md_docs_2cpp-api
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument for `SyevxSelect::Value` (use the `m`-taking
 ///         overload); `neigs` above \f$n\f$ with `SyevxSelect::Extremal`; an `Index` block outside \f$[0, n)\f$ or with \f$\mathit{neigs} \ne \mathit{iu} - \mathit{il} + 1\f$;

@@ -67,8 +67,8 @@ template <typename Scalar> using sygvd_vendor_buffer_size = sygvd_buffer_size<Sc
 /// @param[out]    info         per item, LAPACK's convention: 0 success; \f$i \in \{1, \dots, n\}\f$ syev
 ///                             did not converge; \f$n + i\f$ the leading minor of order \f$i\f$ of B is not
 ///                             positive definite (A, B and the eigenvalues of that item are then
-///                             unspecified; the other items are unaffected). An empty span means "not
-///                             requested".
+///                             unspecified; the other items are unaffected); -1 if A or B holds a NaN or
+///                             an infinity. An empty span means "not requested".
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if sygst_validate_params() rejects A, B, itype or uplo
 /// @throws batchlas::workspace_error if @p work_space is shorter than sygvd_buffer_size()

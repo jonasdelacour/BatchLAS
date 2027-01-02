@@ -14,6 +14,7 @@
 #include <batchlas/device.hh>
 #include <batchlas/device/lapack/gesvd.hh>
 #include <src/kernels/common/info_span.hh>
+#include <src/kernels/common/larft_wy.hh>
 #include <src/ops/syev/stedc/stedc_internal.hh>
 #include <src/select/grid_chunk.hh>
 #include <src/util/batch_mask.hh>
@@ -776,6 +777,11 @@ Event gesvd_native_impl(Queue& ctx,
         // A carries the call's mask (the entry adopts it); every view rebuilt from a raw
         // pointer below re-attaches it, so each child and glue kernel skips an inactive item.
         const Span<const std::uint8_t> mask = a_in.batch_mask();
+        // The factor on A's longer side always has reflectors to apply, the other one from k = 2 on.
+        const bool long_side = (m < n ? jobvh : jobu) != SvdVectors::None;
+        const bool short_side = (m < n ? jobu : jobvh) != SvdVectors::None;
+        if (mode == GesvdNativeMode::Blocked && (long_side || (short_side && k > 1)))
+            wy::require_sub_groups(ctx, where, "gesvd");
         // The one clear for this call. gebrd and both back-transforms are direct,
         // so everything that can fail to converge sits under solve_tridiagonal /
         // bdsdc / bdsqr below, and all of those only raise. See info_span.hh.
@@ -1150,6 +1156,7 @@ Event gesvd_native_hermitian_impl(Queue& ctx,
     const bool want_vh = jobvh == SvdVectors::All;
     const bool need_vecs = want_u || want_vh;
     const GesvdStageProfiler profiler{ctx, where, n, batch, gesvd_stage_profile_enabled()};
+    if (mode == GesvdNativeMode::Blocked && need_vecs && n > 1) wy::require_sub_groups(ctx, where, "gesvd");
 
     auto& a = const_cast<MatrixView<Scalar, MatrixFormat::Dense>&>(a_in);
     Span<std::byte> ws_mut(const_cast<std::byte*>(ws.data()), ws.size());

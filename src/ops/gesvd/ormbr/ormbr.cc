@@ -248,6 +248,7 @@ Event ormbr_apply_p_blocked_impl(Queue& ctx,
     if (k == 0 || nq <= 1) {
         return ctx.get_event();
     }
+    wy::require_sub_groups(ctx, "ormbr");
 
     const int mC = c.rows();
     const int nC = c.cols();

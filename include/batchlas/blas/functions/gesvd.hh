@@ -86,7 +86,8 @@ using gesvd_buffer_size_hermitian = size_t(Queue&, const MatrixView<Scalar, Matr
 ///                             arguments; contents undefined on return
 /// @param[out] info            per-item convergence status: 0 converged, \f$> 0\f$ LAPACK-like (the
 ///                             number of off-diagonals that failed to converge, or 1 where the
-///                             kernel that ran tracks only the fact of failure). An
+///                             kernel that ran tracks only the fact of failure), -1 if A
+///                             holds a NaN or an infinity. An
 ///                             EMPTY span means "not requested" and costs nothing;
 ///                             gesvd_buffer_size() is the same either way.
 /// @return event of the last enqueued kernel

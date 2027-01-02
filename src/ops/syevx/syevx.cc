@@ -7,6 +7,7 @@
 #include <src/linalg-impl.hh>
 #include <batchlas/util/sycl-span.hh>
 #include <src/queue.hh>
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/syevx/syevx.hh>
 #include <src/util/internal-api.hh>
@@ -389,13 +390,21 @@ Event syevx(Queue& ctx,
                                               params.method,
                                               syevx_subset_route_allowed<B, Scalar, MFormat>(ctx, mask, params), jobz,
                                               A.batch_size(), params.select);
-    // `info` (converged?) is not `m` (how many); each arm clears and fills info.
+    // `info` (converged?) is not `m` (how many); each arm clears and fills info. Direct's syev looks for
+    // broken input itself; a sparse A is not looked at.
+    const auto checked = [&](auto&& solve) {
+        if constexpr (MFormat == MatrixFormat::Dense)
+            return batchlas::detail::report_broken<Scalar>(ctx, A.with_batch_mask(mask), Uplo::Lower, info, solve);
+        else
+            return solve(ctx);
+    };
     if (chosen == SyevxAlgorithm::Direct) {
         return syevx_direct<B, Scalar, MFormat>(ctx, A, W, m, neigs, workspace, jobz, V, params, info);
     }
     if (chosen == SyevxAlgorithm::DirectSubset) {
-        return syevx_direct_subset<B, Scalar, MFormat>(ctx, A, W, m, neigs, workspace,
-                                                       jobz, V, params, info);
+        return checked([&](Queue& q) {
+            return syevx_direct_subset<B, Scalar, MFormat>(q, A, W, m, neigs, workspace, jobz, V, params, info);
+        });
     }
     // A refusing arm must throw before the m fill writes an active item.
     batchlas::detail::syevx_iterative_refuse_mask<B, Scalar>(ctx, "syevx", mask, params,
@@ -417,9 +426,13 @@ Event syevx(Queue& ctx,
         });
     }
     if (chosen == SyevxAlgorithm::Filtered) {
-        return syevx_filtered<B, Scalar, MFormat>(ctx, A, W, neigs, workspace, jobz, V, params, info);
+        return checked([&](Queue& q) {
+            return syevx_filtered<B, Scalar, MFormat>(q, A, W, neigs, workspace, jobz, V, params, info);
+        });
     }
-    return syevx_lobpcg<B, Scalar, MFormat>(ctx, A, W, neigs, workspace, jobz, V, params, info);
+    return checked([&](Queue& q) {
+        return syevx_lobpcg<B, Scalar, MFormat>(q, A, W, neigs, workspace, jobz, V, params, info);
+    });
 }
 
 template <Backend B, typename Scalar, MatrixFormat MFormat>

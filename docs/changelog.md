@@ -127,7 +127,12 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Python: an item that `batchlas.linalg` cannot solve, because its matrix holds a NaN, is singular or is
   not positive definite, is NaN in every result. It used to keep zeros, the right-hand side or old memory,
   and on a GPU often believable numbers with `info` 0. The other items are unaffected.
-- `linalg`: `info` is -1 for an item whose matrix holds a NaN or an infinity, on every device. Several GPU kernels reported 0. The new `linalg::flag_broken` does the check.
+- `info` is -1 for an item whose matrix holds a NaN or an infinity, on every device, in `linalg` and in
+  the plain calls (`potrf`, `getrf`, `sytrf`, `gesv`, `posv`, `sysv`, `syev`, `syevx`, `sygvd`, `syfn`,
+  `gesvd`). Several GPU kernels reported 0. The new `linalg::flag_broken` does the check.
+- `syev_blocked`, `syev_two_stage`, `gesvd_blocked`, `sytrd_sy2sb`, `ormqr_blocked` and `ormbr` refuse a
+  device without 32-wide sub-groups, such as a CPU under AdaptiveCpp, before they start. They stopped
+  half-way, with work still running, and Python could crash afterwards.
 - `linalg::eigvalsh`, which returns no `info`, gives NaN values for an item that failed.
 - On the CPU a NaN in the input of `geqrf`, `orgqr`, `ormqr`, `getrs`, `getri` or `sytrs` reaches the result. They
   returned their input unchanged, and `linalg::qr` finite wrong factors.

@@ -9,6 +9,7 @@
 #include <batchlas/blas/functions/syev.hh>
 #include <batchlas/settings.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/syev/choice.hh>
 #include <src/ops/syev/vendor.hh>
@@ -161,8 +162,10 @@ Event syev(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A,
             if (!fits(c))
                 throw batchlas::workspace_error("syev: insufficient workspace for chosen provider");
             // Blocked and TwoStage require an in-order queue.
-            return select::on_in_order_queue(ctx, [&](Queue& q) {
-                return ops::syev::launch<Back, Scalar>(q, c, A, eigenvalues, jobtype, uplo, workspace, info);
+            return select::on_in_order_queue(ctx, [&](Queue& in_order) {
+                return batchlas::detail::report_broken<Scalar>(in_order, A, uplo, info, [&](Queue& q) {
+                    return ops::syev::launch<Back, Scalar>(q, c, A, eigenvalues, jobtype, uplo, workspace, info);
+                });
             });
         },
         fits);
