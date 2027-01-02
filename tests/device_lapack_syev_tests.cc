@@ -10,7 +10,7 @@
 //     item bit-identical to its representative;
 //   - ld = n + 3 with NaN in the pad rows (untouched) and in the triangle syev must not read;
 //   - complex Im(diag) != 0 (dropped, as {c,z}heev does).
-// Blocked: sytrd<Lower, Blocked<32>> + steqr<J, Blocked<1>> + ormqr in one work-group, a
+// Blocked: sytrd<Lower, Blocked<32>> + stedc (values only: steqr) + ormqr in one work-group, a
 // tolerance comparison: W against a graded spectrum built on the host (A = H D H^H, H a
 // Householder reflector, D spanning 1 .. 1e-3) and against the host syev on random input;
 // residual ||A0 V - V W|| and ||V^H V - I|| in long double; ascending W; batch items

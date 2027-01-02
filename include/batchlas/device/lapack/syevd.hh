@@ -35,26 +35,6 @@ template <class Real> struct SyevdOptions {
 };
 
 namespace detail {
-// sytrd's and ormqr's level 3 configuration: for a real type stedc's 64 x 64 x 16 tile (4 x 4 per
-// item), whose stage the work-group already holds; a complex 4 x 4 register tile is 2x slower.
-template <class Scalar> using syevd_alg = std::conditional_t<Arith<Scalar>::is_complex, alg::Default, gemm_cfg<real_t<Scalar>>>;
-
-// The divide-and-conquer step of syev_blocked_run: stedc's body writes the eigenvalues over d (it
-// reads d only before it writes w) and the vectors into a real Z, unsorted: syev_blocked_run sorts
-// the pairs itself. The work-group must be stedc's, 256 items.
-template <class R> struct StedcStep {
-    static constexpr bool real_z = true;
-    std::int32_t max_sec_iter;
-    static constexpr WorkspaceSize buffer_size(int n) {
-        return device::buffer_size<routine::stedc<JobType::EigenVectors>, tier::Blocked<1>, R>(n);
-    }
-    template <int WG, class D, class E, class Z>
-    BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z& z, const Workspace& ws) const {
-        static_assert(WG == wg_size, "syevd: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
-        const int n = d.size();
-        return dc_run<false>(ex, d, e, d, l3::global_of(z), ptrs(ws, dc_layout<R>(n, false)), max_sec_iter);
-    }
-};
 // The values-only step, its Z in the step's workspace (stedc<NoEigenVectors>'s). It
 // writes the eigenvalues over d as StedcStep does and leaves z untouched.
 template <class R> struct StedcValuesStep {

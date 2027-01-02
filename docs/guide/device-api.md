@@ -526,7 +526,7 @@ The getrs tiers share getrf's executor and local plan, so both run in one kernel
 | Routine | Tiers |
 | --- | --- |
 | `syev<J, UL, Tier>(ex, A, W, ws, SyevOptions<R>{}, live)` (ascending `W`; `A` holds the eigenvectors) | `Cta<4>`, `Cta<8>`, `Cta<16>`, `Cta<32>`, `Blocked<32>` |
-| `syevd<J, UL, Tier>(ex, A, W, ws, SyevdOptions<R>{}, live)` (as `syev`; divide and conquer with and without vectors, @ref algo_syevd) | `Blocked<32>` |
+| `syevd<J, UL, Tier>(ex, A, W, ws, SyevdOptions<R>{}, live)` (as `syev`, which already divides and conquers for eigenvectors; `syevd` does so for values only too) | `Blocked<32>` |
 | `sytrd<UL, Tier>(ex, A, d, e, tau, ws, live)` | `Cta<4>` .. `Cta<32>`; `Blocked<32>` for `Uplo::Lower` only |
 | `steqr<J, Tier>(ex, d, e, z, ws, SteqrOptions{}, live)` (eigenvalues unsorted in `d`) | `Cta<4>` .. `Cta<32>`, `Blocked<1>` |
 | `stedc<J, Tier>(ex, d, e, w[, z], ws, StedcOptions<R>{})` | `Blocked<1>` |
@@ -623,8 +623,7 @@ the tier `Blocked<32, l3::cfg::ForWidth<T, kW>>` sets the width
 
 ### Divide and conquer for any n: syevd.cc {#device-guide-example-syevd}
 
-`Blocked<32>`, one matrix per `WorkGroup<256>`, fp64; its global workspace is about three times
-`syev`'s.
+`Blocked<32>`, one matrix per `WorkGroup<256>`, fp64.
 
 \include device/syevd.cc
 

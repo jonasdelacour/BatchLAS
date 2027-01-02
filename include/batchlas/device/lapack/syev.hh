@@ -9,10 +9,11 @@
 ///   matrices per 32-item work-group) from load to store: the unblocked tridiagonal reduction,
 ///   steqr and the QL back-transform, with the tile in local memory only.
 /// - `tier::Blocked<NB, Alg>`: any n, one matrix per `WorkGroup<256>` with A in global memory:
-///   `sytrd<Uplo::Lower, tier::Blocked<NB, Alg>>`, `steqr<J, tier::Blocked<1, Alg>>` and `ormqr`
-///   on this matrix's global workspace slice (an Upper input is mirrored into the lower triangle
-///   first). `Alg = l3::cfg::ForWidth<T, W>` runs all three on a `WorkGroup<W>`, W in
-///   {32, 64, 128, 256}.
+///   `sytrd<Uplo::Lower, tier::Blocked<NB, Alg>>`, the tridiagonal solver and `ormqr` on this
+///   matrix's global workspace slice (an Upper input is mirrored into the lower triangle first).
+///   The solver is `stedc` for eigenvectors, as in `syevd`, and `steqr` for values only.
+///   `Alg = l3::cfg::ForWidth<T, W>` runs all three on a `WorkGroup<W>`, W in {32, 64, 128, 256};
+///   below 256 the solver is always `steqr`.
 ///
 /// Both tiers need 32-wide sub-groups (`tier_info::sg_size` is 32): launch the kernel with
 /// `BATCHLAS_REQD_SG_SIZE(L::sg_size)`; `with_tier` skips a tier the device cannot run. The
@@ -31,6 +32,7 @@
 #include <batchlas/device.hh>
 #include <batchlas/device/launch.hh>
 #include <batchlas/device/lapack/ormqr.hh>
+#include <batchlas/device/lapack/stedc.hh>
 #include <batchlas/device/lapack/steqr.hh>
 #include <batchlas/device/lapack/sytrd.hh>
 #include <batchlas/device/sg_partition.hh>
@@ -41,7 +43,8 @@ namespace batchlas::device {
 ///
 /// The fields mean what the host SteqrParams fields of the same name mean; the defaults are the
 /// host syev_cta route's (a larger sweep cap and the Wilkinson shift, against SteqrParams{}).
-/// `tier::Blocked<NB>` reads `max_sweeps` only: the work-group steqr keeps its own shift.
+/// `tier::Blocked<NB>` reads `max_sweeps` only, and only where it runs `steqr`, which keeps its own
+/// shift there.
 /// @tparam Real  the matrix's real type (`float` for `std::complex<float>`)
 /// @ingroup api_device_lapack_eig
 template <class Real> struct SyevOptions {
@@ -371,7 +374,7 @@ template <class Scalar> constexpr int ormqr_nb = larfb_default_nb<Scalar>();
 template <class Scalar, class Alg = alg::Default> using ormqr_tier = tier::Blocked<ormqr_nb<Scalar>, Alg>;
 
 // The tridiagonal step of syev_blocked_run, xSYEV's: steqr<J, Blocked<1>> on Z = I (the real
-// rotations apply to a complex Z directly). syevd.hh has the divide-and-conquer step. A step
+// rotations apply to a complex Z directly); StedcStep is the divide-and-conquer one. A step
 // names its workspace, whether it writes a real Z the driver lifts (real_z), and run(), which
 // leaves the eigenvalues in d (any order) and the vectors of the tridiagonal in z.
 template <bool V, class R, class Alg = alg::Default> struct SteqrStep {
@@ -388,6 +391,27 @@ template <bool V, class R, class Alg = alg::Default> struct SteqrStep {
             ex.barrier(Mem::Global);
         }
         return steqr<J, tier::Blocked<1, Alg>>(ex, d, e, z, ws, opts);
+    }
+};
+
+// sytrd's and ormqr's level 3 configuration: for a real type stedc's 64 x 64 x 16 tile (4 x 4 per
+// item), whose stage the work-group already holds; a complex 4 x 4 register tile is 2x slower.
+template <class Scalar> using syevd_alg = std::conditional_t<Arith<Scalar>::is_complex, alg::Default, gemm_cfg<real_t<Scalar>>>;
+
+// The divide-and-conquer step of syev_blocked_run: stedc's body writes the eigenvalues over d (it
+// reads d only before it writes w) and the vectors into a real Z, unsorted: syev_blocked_run sorts
+// the pairs itself. The work-group must be stedc's, 256 items.
+template <class R> struct StedcStep {
+    static constexpr bool real_z = true;
+    std::int32_t max_sec_iter;
+    static constexpr WorkspaceSize buffer_size(int n) {
+        return device::buffer_size<routine::stedc<JobType::EigenVectors>, tier::Blocked<1>, R>(n);
+    }
+    template <int WG, class D, class E, class Z>
+    BATCHLAS_DEVICE_INLINE int run(const WorkGroup<WG>& ex, const D& d, const E& e, const Z& z, const Workspace& ws) const {
+        static_assert(WG == wg_size, "syev: the divide-and-conquer step runs on stedc's WorkGroup<256> (width-generic tiers are open)");
+        const int n = d.size();
+        return dc_run<false>(ex, d, e, d, l3::global_of(z), ptrs(ws, dc_layout<R>(n, false)), max_sec_iter);
     }
 };
 
@@ -421,6 +445,14 @@ template <bool V, int NB, class Alg, class Scalar, class Step = SteqrStep<V, rea
         sub_g = plan.take<std::byte>(WsSpace::Global, mx(s1.global_bytes, mx(s2.global_bytes, s3.global_bytes)));
         sub_l = plan.take<std::byte>(WsSpace::Local, mx(s1.local_bytes, mx(s2.local_bytes, s3.local_bytes)));
     }
+};
+
+// syev's step and level 3 configuration: with vectors on 256 items (stedc's width) syevd's, else the
+// QL sweep. evidence: docs/perf/stedc.md#stedc-the-in-group-device-stedc-and-syevd
+template <bool V, class Alg, class Scalar> struct syev_method {
+    static constexpr bool divides = V && blocked_cfg<Scalar, Alg>::threads == wg_size;
+    using alg = std::conditional_t<divides, syevd_alg<Scalar>, Alg>;
+    using step = std::conditional_t<divides, StedcStep<real_t<Scalar>>, SteqrStep<V, real_t<Scalar>, Alg>>;
 };
 
 // xSYEV (xSYEVD with the divide-and-conquer step) on one n x n matrix per work-group. Upper input
@@ -626,8 +658,9 @@ template <JobType J, Uplo UL, int N, class Alg, class Scalar> struct tier_info<r
 /// `WorkGroup<wg_size>` (`sg_size` 32), global and local workspace.
 ///
 /// `wg_size` is `Alg::threads` when `Alg` is an `l3::cfg` preset for `Scalar`
-/// (`l3::cfg::ForWidth<Scalar, W>`, W in {32, 64, 128, 256}), else 256; sytrd, steqr and ormqr all
-/// run at it. `buffer_size(n)` holds the preset's level 3 stage, so it is the same for every W of
+/// (`l3::cfg::ForWidth<Scalar, W>`, W in {32, 64, 128, 256}), else 256; all stages run at
+/// it. With vectors at 256 the global workspace is about 3 n^2 elements, else about 1.2 n^2.
+/// `buffer_size(n)` holds the preset's level 3 stage, so it is the same for every W of
 /// a real `ForWidth` and smaller for the complex 16-wide tiles (W = 32; `complex<float>` at 64).
 /// @ingroup api_device_lapack_eig
 template <JobType J, Uplo UL, int NB, class Alg, class Scalar> struct tier_info<routine::syev<J, UL>, tier::Blocked<NB, Alg>, Scalar> {
@@ -637,7 +670,9 @@ template <JobType J, Uplo UL, int NB, class Alg, class Scalar> struct tier_info<
     static constexpr int per_group = 1;
     static constexpr bool admits(int n) { return n >= 1; }
     static constexpr WorkspaceSize buffer_size(int n) {
-        return detail::syev_blocked_plan<J == JobType::EigenVectors, NB, Alg, Scalar>(n).plan.size();
+        constexpr bool V = J == JobType::EigenVectors;
+        using M = detail::syev_method<V, Alg, Scalar>;
+        return detail::syev_blocked_plan<V, NB, typename M::alg, Scalar, typename M::step>(n).plan.size();
     }
 };
 /// @brief The tiers `with_tier` tries for `syev`, smallest first: `tier::Cta<4>`, `<8>`, `<16>`,
@@ -658,7 +693,7 @@ template <JobType J, Uplo UL, class Scalar> struct tiers<routine::syev<J, UL>, S
 /// - `tier::Cta<N>`: n <= N, one matrix per `SgpPartition<N>`. COLLECTIVE over the whole
 ///   sub-group: every lane calls, each with its own partition's matrix. Local workspace only.
 /// - `tier::Blocked<NB, Alg>`: any n, one matrix per `WorkGroup<tier_info::wg_size>`, COLLECTIVE over the
-///   work-group. `ws.global` is this matrix's slice; only `opts.max_sweeps` is read.
+///   work-group. `ws.global` is this matrix's slice; only `opts.max_sweeps` is read, by `steqr`.
 ///
 /// Both tiers run at sub-group size 32 (`BATCHLAS_REQD_SG_SIZE(L::sg_size)` on the kernel).
 /// @tparam J     `JobType::EigenVectors` or `JobType::NoEigenVectors`
@@ -673,8 +708,8 @@ template <JobType J, Uplo UL, class Scalar> struct tiers<routine::syev<J, UL>, S
 /// @param[in]     live  false for a dead slot of a packed launch (same n): A and W are neither
 ///                      read nor written, `ws` is used as scratch and every collective is reached
 /// @retval 0   success, and always when `live` is false
-/// @retval k   (k > 0) the QL/QR iteration did not converge: 1 for `tier::Cta<N>`, the number
-///             of off-diagonal entries left nonzero for `tier::Blocked<NB>`
+/// @retval k   (k > 0) not converged: 1, or for a `tier::Blocked<NB>` that runs `steqr` the number
+///             of off-diagonal entries left nonzero
 /// @retval -2  A is not square, or n < 1 (or n > N for `tier::Cta<N>`)
 /// @return     The value is uniform over the executor.
 /// @ingroup api_device_lapack_eig
@@ -694,9 +729,11 @@ BATCHLAS_DEVICE_INLINE int syev(const Ex& ex, const MA& A, const WV& W, const Wo
         if (!live) return 0;  // one matrix per work-group: the whole group is dead
         const auto a = l3::global_of(A);
         if (a.m < 1 || a.n != a.m) return -2;
-        using Alg = typename Tr::alg_type;
-        return detail::syev_blocked_run<kVecs, UL, Tr::nb, Alg>(ex, a, W, ws,
-                                                                detail::SteqrStep<kVecs, real_t<T>, Alg>{SteqrOptions{opts.max_sweeps, opts.shift}});
+        using M = detail::syev_method<kVecs, typename Tr::alg_type, T>;
+        typename M::step step{};
+        if constexpr (M::divides) step.max_sec_iter = StedcOptions<Re>{}.max_sec_iter;
+        else step.opts = SteqrOptions{opts.max_sweeps, opts.shift};
+        return detail::syev_blocked_run<kVecs, UL, Tr::nb, typename M::alg>(ex, a, W, ws, step);
     } else {
         constexpr int N = Tr::n_max;
         constexpr std::size_t P = N;

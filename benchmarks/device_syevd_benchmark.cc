@@ -3,7 +3,7 @@
 // matrices, and device::stedc against device::steqr on the same tridiagonals (sytrd's d, e of
 // those matrices). Args: n, batch, arm, input (0 random, 1 graded +-1e-6 .. 1e6, 2 multiplicity
 // 8, 3 random with real entries; 1-3 as H2 H1 D H1 H2 or real, 64 distinct items over the batch):
-//   0 syev Blocked, whole       1 sytrd only
+//   0 syev Blocked, whole (since January 2027 the same kernel as 5)   1 sytrd only
 //   2 syev Blocked without steqr (Z = I into ormqr, then the sort and copy-out)
 //   3 stedc<EigenVectors, Blocked<1>> alone   4 steqr<EigenVectors, Blocked<1>> alone (Z = I)
 //   5 syevd Blocked, whole   6, 7 gone (the secular partition widths)

@@ -6,7 +6,8 @@
 Hermitian matrix per `WorkGroup<256>`, the eigenvalues ascending and, with
 `JobType::EigenVectors`, the eigenvectors over A. It is the `tier::Blocked<NB>` body of
 `device::syev` (@ref algo_syev) with the tridiagonal QL/QR (@ref algo_steqr) replaced by divide and
-conquer (@ref algo_stedc). Timings are in @ref perf_stedc.
+conquer (@ref algo_stedc). With eigenvectors `syev` on a `WorkGroup<256>` runs this same
+kernel; only narrower groups and values-only `syev` use QL. Timings are in @ref perf_stedc.
 
 ## syevd: the pipeline
 
@@ -31,7 +32,7 @@ complex input, where the kernel holds one work-group per SM
 workspace and W that is no longer `syev`'s.
 
 `syev_blocked_run` (`syev.hh`) is the one driver: it takes the tridiagonal step as a type
-(`SteqrStep` for `syev`, `StedcStep` for `syevd`), which names the step's workspace and whether it
+(`SteqrStep` or `StedcStep`), which names the step's workspace and whether it
 writes a real \f$Z\f$.
 
 ## syevd: the in-group stedc
@@ -71,7 +72,7 @@ reaches `max_sec_iter` (now also when a leaf does not converge).
 
 Per matrix: \f$Z\f$ (\f$n^2\f$), then one slice the stages take in turn, the largest of `sytrd`'s,
 `stedc`'s (\f$2n^2 + 19n\f$ reals and integers: \f$Q'\f$, the gathered columns and the per-merge
-vectors) and `ormqr`'s. That is about \f$3n^2\f$ elements against `syev` Blocked's \f$1.2n^2\f$
+vectors) and `ormqr`'s. That is about \f$3n^2\f$ elements against \f$1.2n^2\f$ with the QL solver
 (0.8 MB more per matrix at \f$n = 320\f$, fp64). A complex matrix adds a real \f$n^2\f$ for
 `stedc`'s \f$Z\f$. Without vectors there is no \f$Z\f$ outside the slice, but `stedc`'s part of it
 holds its own \f$Z\f$: \f$3n^2 + 19n\f$ reals and integers. Local memory is `stedc`'s gemm
