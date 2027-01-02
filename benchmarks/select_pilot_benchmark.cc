@@ -4,6 +4,9 @@
 //
 //   select_pilot_benchmark [shapes=30] [seed=1] [ops=all] [device=gpu] [mib=512]
 //
+// With "sizes=8,64,512" for shapes, every op runs once per size n on n x n operands (one right-hand side
+// for the solves), float, or complex where the op is complex only: the data of docs/pages/speed.csv.
+//
 // One CSV line per shape, then a summary per op and dtype. Shapes share one race state, as in an
 // application; two seeds give two independent races. evidence: docs/design/rules-and-race.md
 
@@ -53,6 +56,7 @@
 #include <iostream>
 #include <memory>
 #include <random>
+#include <sstream>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -107,18 +111,22 @@ std::vector<std::string> spellings(const Candidates& cs) {
 class Shapes {
 public:
     explicit Shapes(unsigned seed) : rng_(seed) {}
+    void fix(int n) { fixed_ = n; }  // every size is n from here on, and coin() is the plain case
+    bool fixed() const { return fixed_ > 0; }
     int log_uniform(int lo, int hi) {
+        if (fixed()) return fixed_;
         std::uniform_real_distribution<double> d(std::log(double(lo)), std::log(double(hi) + 1.0));
         return std::clamp(int(std::exp(d(rng_))), lo, hi);
     }
-    bool coin() { return (rng_() & 1u) != 0; }
+    bool coin() { return fixed() || (rng_() & 1u) != 0; }
     // A batch of 128 to 16384 items that keeps the operands under g_max_bytes.
     int batch(double bytes_per_item) {
-        return std::min(log_uniform(128, 16384), std::max(1, int(g_max_bytes / bytes_per_item)));
+        return std::min(fixed() ? 16384 : log_uniform(128, 16384), std::max(1, int(g_max_bytes / bytes_per_item)));
     }
 
 private:
     std::mt19937 rng_;
+    int fixed_ = 0;
 };
 
 template <typename Scalar>
@@ -225,7 +233,8 @@ Problem square_problem(Queue& q, Shapes& s, const std::string& op, std::vector<s
     using V = MatrixView<Scalar>;
     constexpr Backend B = kBackend;
     const bool wide_range = op == "trmm" || op == "potrs" || op == "getrs" || op == "sytrs";
-    const int n = s.log_uniform(2, wide_range ? 768 : 512), r = s.log_uniform(1, 256);
+    const int n = s.log_uniform(2, wide_range ? 768 : 512);
+    const int r = s.fixed() && op != "trmm" ? 1 : s.log_uniform(1, 256);
     const bool pencil = op == "sygst" || op == "sygvd"; // B is a second n x n matrix
     const int cols = pencil || op == "getri" ? n : r;
     const int batch = std::min(s.batch(item_bytes<Scalar> * (6.0 * n * n + 3.0 * n * cols)), n > 128 ? 512 : 16384);
@@ -389,7 +398,7 @@ template <typename Scalar>
 Problem spmm_problem(Queue& q, Shapes& s) {
     using Csr = Matrix<Scalar, MatrixFormat::CSR>;
     using M = Matrix<Scalar>;
-    const int n = s.log_uniform(16, 1024), r = s.log_uniform(1, 64);
+    const int n = s.log_uniform(16, 1024), r = s.fixed() ? 1 : s.log_uniform(1, 64);
     const int batch = std::min(s.batch(item_bytes<Scalar> * (0.2 * n * n + 2.0 * n * r)), 2048);
     auto A = std::make_shared<Csr>(Csr::RandomSparseHermitian(n, 0.05f, batch));
     auto X = std::make_shared<M>(M::Random(n, r, false, batch, 2));
@@ -436,7 +445,8 @@ const std::vector<std::string> kModes{"rules", "race"};
 #endif
 
 // Seconds per mode over the best arm's, appended to `scores` and printed.
-void measure(const Problem& p, std::string_view dtype, std::vector<Score>& scores) {
+// keep_vendor: time the vendor library to the end, however far behind it is.
+void measure(const Problem& p, std::string_view dtype, std::vector<Score>& scores, bool keep_vendor) {
     struct Row {
         std::string name;
         bool pinned;
@@ -488,7 +498,8 @@ void measure(const Problem& p, std::string_view dtype, std::vector<Score>& score
             if (row.s.size() > std::size_t(r) && (lead == 0.0 || row.s.back() < lead)) lead = row.s.back();
         if (r == 0)
             for (Row& row : rows)
-                if (row.pinned && row.s.back() > kDropArm * lead) row.s.clear();
+                if (row.pinned && row.s.back() > kDropArm * lead && !(keep_vendor && row.name == "vendor"))
+                    row.s.clear();
     }
     const Row* best = nullptr;
     for (const Row& row : rows)
@@ -506,12 +517,15 @@ void measure(const Problem& p, std::string_view dtype, std::vector<Score>& score
     }
     // Lost time in calls of the best kernel: what the race cost over always knowing the answer.
     if (kRaces) std::printf(",%d,%.1f", race_calls, race_s / b - race_calls);
+    std::printf(",");
+    for (const Row& row : rows)
+        if (row.name == "vendor" && row.s.size() == kRounds) std::printf("%.4f", median(row.s) * 1e3);
     std::printf("\n");
     std::fflush(stdout);
 }
 
 template <typename Scalar>
-void run(Queue& q, const std::string& ops, int shapes, unsigned seed) {
+void run(Queue& q, const std::string& ops, int shapes, unsigned seed, const std::vector<int>& sizes) {
     using Make = std::function<Problem(Queue&, Shapes&)>;
     std::vector<std::pair<std::string, Make>> all{{"gemm", gemm_problem<Scalar>},
                                                   {"trsm", trsm_problem<Scalar>},
@@ -535,7 +549,10 @@ void run(Queue& q, const std::string& ops, int shapes, unsigned seed) {
         if (ops != "all" && ("," + ops + ",").find("," + op + ",") == std::string::npos) continue;
         Shapes s(seed);
         std::vector<Score> scores(kModes.size());
-        for (int i = 0; i < shapes; ++i) measure(make(q, s), select::dtype_name<Scalar>(), scores);
+        for (int i = 0; i < shapes; ++i) {
+            if (!sizes.empty()) s.fix(sizes[std::size_t(i)]);
+            measure(make(q, s), select::dtype_name<Scalar>(), scores, !sizes.empty());
+        }
         for (std::size_t m = 0; scores[0].count > 0 && m < kModes.size(); ++m)
             std::printf("# %s %s %-6s geomean %+.1f%%  over 1.1x %d/%d  over 1.5x %d/%d\n", op.c_str(),
                         std::string(select::dtype_name<Scalar>()).c_str(), kModes[m].c_str(),
@@ -547,16 +564,21 @@ void run(Queue& q, const std::string& ops, int shapes, unsigned seed) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const int shapes = argc > 1 ? std::stoi(argv[1]) : 30;
+    std::vector<int> sizes;
+    if (argc > 1 && std::string(argv[1]).rfind("sizes=", 0) == 0) {
+        std::istringstream list(argv[1] + 6);
+        for (std::string n; std::getline(list, n, ',');) sizes.push_back(std::stoi(n));
+    }
+    const int shapes = !sizes.empty() ? int(sizes.size()) : argc > 1 ? std::stoi(argv[1]) : 30;
     const unsigned seed = argc > 2 ? unsigned(std::stoul(argv[2])) : 1u;
     const std::string ops = argc > 3 ? argv[3] : "all";
     if (argc > 5) g_max_bytes = std::stod(argv[5]) * 1024 * 1024;
     ScopedEnvVar cache("BATCHLAS_RACE_CACHE", "off");
     ScopedEnvVar reference("BATCHLAS_SELECT", "rules");  // inside the pinned runs; each mode sets its own
     Queue q(Device(argc > 4 ? argv[4] : kRaces ? "gpu" : "cpu"), kBackend);
-    std::printf("# device %s seed %u\nop,dtype,shape,best_arm,best_ms,rules%s\n",
+    std::printf("# device %s seed %u\nop,dtype,shape,best_arm,best_ms,rules%s,vendor_ms\n",
                 q.device().get_name().c_str(), seed, kRaces ? ",race,race_calls,race_lost_calls" : "");
-    run<float>(q, ops, shapes, seed);
-    run<std::complex<float>>(q, ops, shapes, seed);
+    run<float>(q, ops, shapes, seed, sizes);
+    run<std::complex<float>>(q, !sizes.empty() && ops == "all" ? "hemm,herk,her2k" : ops, shapes, seed, sizes);
     return 0;
 }

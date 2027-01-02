@@ -30,18 +30,13 @@ Every entry point enqueues and returns an Event. Matrices are column-major in de
 Supported operations, backends and install: the @ref md__8github_2README "project README".
 BLAS and LAPACK inside your own SYCL kernel, header-only: @ref guide_device_api.
 
-## Performance against cuSOLVER
+## Speed
 
-Float, RTX 4090, CUDA backend, large batch.
+Many matrices in one call on an RTX 4090, by matrix size. Higher is faster; the number says how many times as fast as NVIDIA.
 
-| Op | BatchLAS | cuSOLVER | Speed-up | Conditions |
-| --- | --- | --- | --- | --- |
-| syev with eigenvectors, \f$n = 320\f$, batch 819 | 67.8 µs/matrix | 203.0 µs/matrix | 3.0× | [measurement](../perf/syev.md#syev-the-blocked-over-cusolver-headline-measurement) |
-| syev with eigenvectors, \f$n = 448\f$, batch 585 | (ratio only) | (ratio only) | 2.1× | same |
-| gesvd vs `cusolverDnXgesvdjBatched`, \f$n = 8\f$, batch 16384 | 0.0064 µs/matrix | 0.339 µs/matrix | 53× | [comparison](../perf/gesvd.md#gesvd-readme-headline-jacobi-vs-gesvdjbatched-per-matrix) |
-| gesvd vs `cusolverDnXgesvdjBatched`, \f$n = 32\f$ | 0.468 µs/matrix | 0.768 µs/matrix | 1.6× | same |
+\htmlinclude speed_front.html
 
-Where the vendor library is faster for a shape, it runs instead (@ref design_rules_and_race).
+[Charts for 28 functions](speed.md), and how they were measured.
 
 Source, issues and releases: [github.com/jonasdelacour/BatchLAS](https://github.com/jonasdelacour/BatchLAS).
 
@@ -50,6 +45,8 @@ Source, issues and releases: [github.com/jonasdelacour/BatchLAS](https://github.
 @subpage architecture_index
 
 @subpage algorithms_index
+
+@subpage speed_charts
 
 @subpage perf_evidence
 

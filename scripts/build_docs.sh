@@ -32,6 +32,7 @@ fi
 mkdir -p "$out/generated"
 cd "$root"
 python3 docs/tools/gen_db_pages.py --out "$out/generated"
+python3 docs/tools/speed_charts.py --out "$out/generated"
 
 BATCHLAS_VERSION=$(sed -n 's/^project(BatchLAS[^)]*VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)
 BATCHLAS_DOCS_OUT=$out
