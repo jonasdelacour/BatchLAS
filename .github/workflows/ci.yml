@@ -636,6 +636,13 @@ jobs:
       CUDA_PATH: /usr/local/cuda-13.3
 
     steps:
+      - name: Keep temporary files out of /tmp
+        # /tmp is shared with the workstation's users, and a full one fails the tests that build
+        # there. The runner empties RUNNER_TEMP, which is on disk, before and after every job.
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2  # .github/ci/full_run.sh compares with the parent
