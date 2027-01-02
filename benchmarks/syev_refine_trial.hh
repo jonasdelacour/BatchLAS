@@ -223,7 +223,7 @@ private:
                         for (int i = t; i < n; i += W) {
                             float y = 0;
                             for (int j = 0; j < n; ++j) {
-                                const F2 m = (which ? G : S)[j + std::size_t(n) * i];
+                                const F2 m = (which ? G : S)[i + std::size_t(n) * j];  // symmetric: neighbouring lanes read neighbouring rows
                                 if (j != i) y += m.x() * v[j];
                                 else if (which) y += ((m.x() - 1.f) + m.y()) * v[j];
                             }

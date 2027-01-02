@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
         using T = std::remove_reference_t<decltype(*a)>;
         MatrixView<T, MatrixFormat::Dense> view(a, n, n, n, n * n, batch);
         Span<T> ws(w, std::size_t(n) * batch);
-        const std::size_t bytes = syev_buffer_size(ctx, view, ws, JobType::EigenVectors, Uplo::Lower);
+        const std::size_t bytes = syev_buffer_size(ctx, view, ws, JobType::EigenVectors, Uplo::Lower) / 2 * 3;
         auto* mem = sycl::malloc_device<std::byte>(bytes, q);
         return [&ctx, view, ws, mem, bytes] {
             syev(ctx, view, ws, JobType::EigenVectors, Uplo::Lower, Span<std::byte>(mem, bytes));
