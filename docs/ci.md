@@ -203,6 +203,7 @@ or Intel GPUs. The report lists:
 
 - shapes over 1.15x the time of the previous weekly run, and the average per op;
 - shapes where the default choice trails the fastest kernel, and what racing cost;
+- routines called inside a kernel (`device_api_benchmark`, RTX 4090 only) over 1.15x their previous time;
 - headroom: shapes that run at a lower Gflop/s than a smaller problem of the same op, which points at a
   weak or missing kernel. Cache effects show up here too, so profile before believing a row.
 

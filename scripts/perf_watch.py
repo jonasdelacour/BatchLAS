@@ -3,6 +3,7 @@
 """Rank where BatchLAS is slow, from select_pilot_benchmark output (docs/ci.md, "The performance check").
 
   perf_watch.py NEW.csv... [--against OLD.csv...] [--top N]     a Markdown report
+  perf_watch.py --device-api NEW.csv [--against OLD.csv]        the same for device_api_benchmark
   perf_watch.py --self-test
 
 Three lists: shapes slower than the older run; shapes where the default choice trails the fastest
@@ -145,6 +146,25 @@ def report(new, device, old=None, top=20):
     return "\n".join(out)
 
 
+def read_device_api(path):
+    """{(routine, type, n): (us per matrix, tier)} of a device_api_benchmark file."""
+    with open(path, encoding="utf-8") as f:
+        rows = csv.DictReader(x for x in f if x.strip() and not x.startswith("#"))
+        return {(r["routine"], r["type"], int(r["n"])): (float(r["us_per_matrix"]), r["tier"]) for r in rows}
+
+
+def device_api_report(new, old=None, top=20):
+    out = [f"## Routines inside a kernel\n\n{len(new)} timings of the device API.\n"]
+    if old is not None:
+        slow = sorted(((new[k][0] / old[k][0], k) for k in new if k in old and old[k][0] > 0), reverse=True)
+        slow = [(x, k) for x, k in slow if x > SLOWER]
+        out.append(f"{len(slow)} are over {SLOWER}x the previous run:\n")
+        out.append(table(["routine", "type", "n", "before", "now", "ratio", "tier before, now"],
+                         [(*k, f"{old[k][0]:.4g} us", f"{new[k][0]:.4g} us", f"{x:.2f}x", f"`{old[k][1]}`, `{new[k][1]}`")
+                          for x, k in slow[:top]]))
+    return "\n".join(out)
+
+
 def self_test():
     def row(op, shape, best, race, arm="a", dtype="float", lost="1"):
         return Row(dict(op=op, dtype=dtype, shape=shape, best_arm=arm, best_ms=best, race=race, race_lost_calls=lost))
@@ -163,6 +183,9 @@ def self_test():
     # A CPU run has no race columns.
     cpu = Row(dict(op="potrf", dtype="float", shape="n=9 r=1 batch=200", best_arm="a", best_ms="2", rules="1.5"))
     assert cpu.ms == 3 and "racing" not in report({cpu.key: cpu}, "c")
+    was, now = {("inv", "float", 8): (1.0, "Cta<8>")}, {("inv", "float", 8): (1.2, "Blocked<32>")}
+    assert "| inv | float | 8 | 1 us | 1.2 us | 1.20x | `Cta<8>`, `Blocked<32>` |" in device_api_report(now, was)
+    assert "0 are over" in device_api_report(was, was)
     print("perf_watch self-test: ok")
 
 
@@ -171,12 +194,15 @@ def main():
     p.add_argument("new", nargs="*")
     p.add_argument("--against", nargs="+", default=[])
     p.add_argument("--top", type=int, default=20)
+    p.add_argument("--device-api", action="store_true")
     p.add_argument("--self-test", action="store_true")
     a = p.parse_args()
     if a.self_test:
         return self_test()
     if not a.new:
         p.error("no input file")
+    if a.device_api:
+        return print(device_api_report(read_device_api(a.new[0]), read_device_api(a.against[0]) if a.against else None, a.top))
     new, device = read(a.new)
     old = None
     if a.against:

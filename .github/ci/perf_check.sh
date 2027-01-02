@@ -44,7 +44,8 @@ cmake "${configure[@]}" -S . -B "$tree" > "$out/configure.log" 2>&1 || { tail -n
 grep "$want" "$out/configure.log" || { echo "perf: configure did not report '$want'" >&2; exit 1; }
 targets=()
 for d in $devices; do
-    case $d in gpu) targets+=(select_pilot_benchmark) ;; cpu) targets+=(select_pilot_cpu_benchmark) ;;
+    case $d in gpu) targets+=(select_pilot_benchmark)
+        [ "$os" = Darwin ] || targets+=(device_api_benchmark) ;; cpu) targets+=(select_pilot_cpu_benchmark) ;;
         *) echo "perf: unknown device $d" >&2; exit 64 ;; esac
 done
 scripts/b -B "$tree" "${targets[@]}"
@@ -89,6 +90,12 @@ for d in $devices; do
         against=(--against "$previous/$d"-seed*.csv)
     fi
     python3 scripts/perf_watch.py "$out/$d"-seed*.csv ${against[@]+"${against[@]}"} >> "$out/report.md"
+    if [ "$d" = gpu ] && [ "$os" != Darwin ] && [ "$ops" = all ]; then
+        "${run[@]/%*select_pilot_benchmark/$(binary device_api_benchmark)}" > "$out/device-api.csv"
+        against_api=()
+        [ ! -f "$previous/device-api.csv" ] || against_api=(--against "$previous/device-api.csv")
+        python3 scripts/perf_watch.py --device-api "$out/device-api.csv" ${against_api[@]+"${against_api[@]}"} >> "$out/report.md"
+    fi
     [ "${#against[@]}" = 0 ] || printf '\nPrevious run: %s\n\n' "$(basename "$previous")" >> "$out/report.md"
 done
 
@@ -102,5 +109,6 @@ if [ "${BATCHLAS_PERF_KEEP:-0}" = 1 ] && ls "$out"/*-seed*.csv > /dev/null 2>&1;
     name=$(date -u +%Y%m%dT%H%M)-$(git rev-parse --short=8 HEAD)
     mkdir "$history/$name.part"
     cp "$out"/*-seed*.csv "$out/report.md" "$history/$name.part/"
+    [ ! -f "$out/device-api.csv" ] || cp "$out/device-api.csv" "$history/$name.part/"
     mv "$history/$name.part" "$history/$name"
 fi
