@@ -48,6 +48,8 @@ CALLS = {
     "solve, vectors": lambda d: la.solve(spd((2, 4)), matrices((2, 4))[..., 0], device=d),
     "solve, one vector for all": lambda d: la.solve(spd((7,)), np.arange(N, dtype=np.float32), device=d),
     "solve_spd": lambda d: la.solve_spd(spd((7,)), matrices((7,), 2), device=d),
+    "solve_banded": lambda d: la.solve_banded((1, 1), spd((2, 4))[..., 1:4, :], matrices((2, 4))[..., 0], device=d),
+    "solve_banded, one ab for all": lambda d: la.solve_banded((2, 1), spd(())[1:], matrices((7,), 2), device=d),
     "solve_triangular": lambda d: la.solve_triangular(spd((7,)), matrices((7,), 2), alpha=2, device=d),
     "cholesky": lambda d: la.cholesky(spd((7,)), device=d),
     "eigvalsh": lambda d: la.eigvalsh(spd((7,)), device=d),

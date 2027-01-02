@@ -9,36 +9,19 @@ requirements: @ref design_symbol_visibility.
 
 ## error model: why a hierarchy exists
 
-- Each leaf keeps its `std::` base, so existing handlers match. The Python classes keep the
-  builtin base each arm mapped to before (`ValueError`, `IndexError`, `RuntimeError`); see
-  [Python exception classes](#error-model-python-exception-classes).
-- The runtime arm must derive from `std::runtime_error`. In-tree code catches that type around calls
-  that now throw into this arm.
+Each leaf keeps its `std::` base, so existing handlers match, in Python too. The runtime arm must derive from `std::runtime_error`.
 
 ## error model: failures that stay outside the hierarchy
 
-Not wrapped, so `catch (const batchlas::exception&)` does not see them:
-
-- `std::bad_alloc` from null `sycl::malloc_*` returns (`src/util/sycl-util-impl.cc`, `src/queue.hh`,
-  `src/ops/syev/sytrd/sytrd_sy2sb.cc`). Wrapping it would lose pybind11's `MemoryError`.
-- `sycl::exception`, from the SYCL runtime.
+`std::bad_alloc` and `sycl::exception` are not wrapped, so `catch (const batchlas::exception&)` does not see them.
 
 ## error model: kernel selection throws {#error-model-kernel-selection-throws-outside-the-hierarchy}
 
-Flat kernel selection (`src/select/`, see `docs/design/flat-kernel-selection.md`) throws only
-`batchlas::` types.
+Flat kernel selection (`src/select/`) throws only `batchlas::` types:
 
-| Site | Thrown | When |
-| --- | --- | --- |
-| `select::detail::resolve_pin` (`src/select/select.hh`) | `invalid_argument` | `BATCHLAS_<OP>_ROUTE` (or `ScopedPin`) does not parse, is not a compiled candidate, or cannot run the shape. `native` and `vendor` warn and fall back to Auto (a `StrictPin` throws). |
-| `select::detail::walk` | `unsupported` | No candidate in the op's order or the last-resort list can run the call. |
-| `select::detail::walk` | `internal_error` | A rule names an unknown spelling or a kernel that is not a compiled candidate. |
-| `select::throw_no_vendor_route` (`src/select/vendor.hh`) | `NoRouteError` (`include/batchlas/no_route.hh`), an `unsupported` | No vendor library and no native kernel for the request, typically `-DBATCHLAS_ENABLE_VENDOR_BLAS=OFF`. |
-
-- `select::pick` turns only an `unsupported` from the walk into `NoRouteError`; a rule defect
-  propagates unchanged.
-- Ops that parse pin words outside `src/select` throw `invalid_argument` for an unknown word and
-  `unsupported` for a known pin this build cannot serve.
+- `invalid_argument`: `BATCHLAS_<OP>_ROUTE` or a `ScopedPin` does not parse, is not a compiled candidate, or cannot run the shape.
+- `NoRouteError`, an `unsupported`: no vendor library and no native kernel for the request.
+- `internal_error`: a rule names an unknown spelling.
 
 ## error model: the three tag-base rules
 
@@ -54,9 +37,6 @@ asserts them.
    stop matching it. The cost is one vptr on the error path.
 3. **Do not declare `what()` on the tag.** It does not override a pure virtual, so every leaf becomes
    abstract and the build fails. Use `message()` to read the text from a tag handler.
-
-The tag's copy operations are public, so no access check sits between a leaf's copy constructor and
-the virtual base. The pure virtual `message()` keeps the tag abstract.
 
 Rule four (every class carries `BATCHLAS_API`) is in
 [symbol visibility: exception typeinfo must be exported](symbol-visibility.md#symbol-visibility-exception-typeinfo-must-be-exported).
@@ -75,11 +55,7 @@ Rule four (every class carries `BATCHLAS_API`) is in
 | `internal_error` | BatchLAS is internally inconsistent. | Never; report it. |
 | `api_misuse` | A valid call in the wrong state, order or thread. | Reorder the calls, or confine the object to one thread. |
 
-- `error` is the catchable base and the home for a failure that fits no child.
-- `internal_error` covers library invariants (formerly `std::logic_error`). Selection throws are
-  [listed above](#error-model-kernel-selection-throws-outside-the-hierarchy).
-- `gesv`, `posv`, `potrs`, `potri` and `sysv` throw `invalid_argument` for a heterogeneous batch
-  before selection runs, so a pin cannot change it. An empty problem is a no-op, not an error.
+`gesv`, `posv`, `potrs`, `potri` and `sysv` throw `invalid_argument` for a heterogeneous batch. An empty problem is a no-op, not an error.
 
 ## error model: Python exception classes {#error-model-python-exception-classes}
 
@@ -95,15 +71,10 @@ exported from `batchlas`.
 | `unsupported`, `device_error`, `workspace_error`, `convergence_error`, `internal_error`, `api_misuse` | `UnsupportedError`, `DeviceError`, `WorkspaceError`, `ConvergenceError`, `InternalError`, `ApiMisuseError` (each a `BatchLASError`) | `RuntimeError` |
 | `NoRouteError` | `NoRouteError` (an `UnsupportedError`), with `op`, `backend` and `dtype` attributes | `RuntimeError` |
 
-- The `std::` arms also map a plain `std::invalid_argument` or `std::out_of_range` from outside
-  BatchLAS.
-- A `std::runtime_error` outside the hierarchy stays a plain `RuntimeError`.
-
 ## error model: batch-wide convergence errors
 
 A `convergence_error` says some item failed, not which. Per-item status is reported by `potrf`, `getrf`
 and `getri` (factorisation) and by `syev`, `syevx`, `gesvd`, `steqr` and `stedc` (convergence). See
 [Convergence status](../cpp-api.md#convergence-status-syev-syevx-gesvd-steqr-stedc).
 
-- Gap: a leaf `steqr` under `stedc` is not reported through `stedc`'s `info`.
-- Gap: `stein` has no convergence test.
+`info` is an accumulator: the called entry point zeroes it and nested solves only raise it. `stein` has no convergence test.

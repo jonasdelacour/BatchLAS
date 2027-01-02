@@ -4,8 +4,7 @@
 > or raw file.
 
 `src/ops/iluk/iluk.cc` runs the numeric phase on the host or the device, by batch size alone. All
-items share one pattern: pattern-only work runs once on the host. No flat selection op
-or `BATCHLAS_ILUK_ROUTE` (see [flat kernel selection](../design/flat-kernel-selection.md)).
+items share one pattern: pattern-only work runs once on the host. There is no `BATCHLAS_ILUK_ROUTE`.
 
 ## iluk: the host-versus-device crossover
 
@@ -42,8 +41,3 @@ On a 2D Laplacian they cross near 32 items. Re-measure before moving the thresho
 
 One work-group per (item, right-hand side); rows of a level are split across work-items with a
 barrier between levels, so the serial chain is the level count, not `n`.
-
-## iluk: open debts
-
-- The ~32-item crossover has no recorded grid. Sweep batch size on a 2D Laplacian and a denser
-  pattern to see whether the threshold should depend on `n` or the level count.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The device API guide's worked example (docs/guide/device-api.md#device-guide-example-potrf):
+// The device API, for any n (docs/guide/device-api.md):
 // a user kernel that factors a batch of n x n SPD matrices with device::potrf, for any n.
 // with_tier picks ONE tier on the host from n and the device's limits; each tier is a separate
 // kernel, so no kernel carries the registers of a path it never takes. Potrf, the
@@ -29,7 +29,6 @@ int run(sycl::queue& q, int n, int batch) {
     q.copy(host.data(), a, host.size()).wait();
 
     const char* tier = "";
-    // [device-guide-frame] begin: the launch frame docs/guide/device-api.md quotes
     using PotrfRoutine = device::routine::potrf<Uplo::Lower>;
     device::with_tier<PotrfRoutine, T>(q.get_device(), n, [&]<class Tier>(Tier) {
         tier = device::tier::is_reg_v<Tier>   ? "Reg"
@@ -53,7 +52,6 @@ int run(sycl::queue& q, int n, int batch) {
          }).wait_and_throw();
         if (gws) sycl::free(gws, q);
     });
-    // [device-guide-frame] end
 
     std::vector<T> l(host.size());
     std::vector<int> hinfo(batch);

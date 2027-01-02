@@ -98,7 +98,7 @@ Lower-level functions (algorithm-specific variants, workspace queries, validatio
 sub-group or work-group, in namespace batchlas::device.
 
 The device API is header-only: it needs a SYCL compiler and the `include/` directory, not the
-built library (see "The device API without building BatchLAS" in @ref guide_cpp_api). A kernel
+built library (@ref guide_device_api). A kernel
 picks an *executor* (who cooperates on one matrix), wraps its memory in *operands* (typed int32
 views), and calls routines whose sizes, layouts and algorithms are template parameters, so a
 kernel compiles only the path it takes. LAPACK-level routines run in a *tier* (`tier::Reg`,
@@ -150,7 +150,7 @@ says which rule its routines follow, and each routine lists its values under "Re
 - @ref design_device_la &ndash; the design record: why the API looks the way it does.
 
 @par Compatibility
-The semantic-versioning promise ("Versioning and compatibility" in @ref guide_cpp_api) covers
+The semantic-versioning promise (@ref guide_compatibility) covers
 the members of the child groups above except @ref api_device_lowlevel. Anything in
 batchlas::device that is in none of them, and everything in `batchlas::device::detail` and
 `<batchlas/device/detail/...>`, is not API.
@@ -182,6 +182,23 @@ that tier. Include `<batchlas/device.hh>` (`tier.hh`, `launch.hh`, `workspace.hh
 `<batchlas/device/sparse_run.hh>` for a sparse one. `tier_name`, `explain_tier`, `describe_info`
 and `check_info` (`<batchlas/device/diagnose.hh>`) explain a tier choice and an `info` on the
 host. Guide: @ref guide_device_api.
+
+@par The tiers
+| Tier | Where the matrix lives | Bound |
+| --- | --- | --- |
+| `tier::Reg<N>` | registers of a `Partition<N>` or `SubGroup` | \f$n \le N \le 32\f$ (complex<double>: 16) |
+| `tier::Cta<N, Alg>` | local memory of one `WorkGroup` or `SgpPartition<N>` | \f$n \le N\f$, if it fits the device |
+| `tier::Blocked<NB, Alg>` | global memory, with an NB-wide panel in local memory | any n |
+
+- `with_tier` skips a tier that the device cannot run (local memory, work-group size, sub-group size,
+  fp64) and throws `batchlas::invalid_argument` when none is left. Pass your own `tier::list` to
+  compile fewer kernels; do not choose between tiers inside a kernel.
+- Every tier runs at sub-group size 32.
+- `getrf`, `getrs`, `gesv` and `syev` also run on work-groups of 32, 64 or 128 items: name
+  `tier::Blocked<32, l3::cfg::ForWidth<T, W>>`. Small matrices and `syev` run faster
+  on few items (@ref perf_device_la). The other Blocked tiers run at 256, the sparse ones at 128.
+- Name the sub-group size on the kernel with `BATCHLAS_REQD_SG_SIZE(n)`, and call routines from the
+  kernel lambda or a named function, never first through a functor's `operator()`.
 */
 
 /**
@@ -194,6 +211,19 @@ An executor's size is a type constant, so strides, trip counts and team counts f
 time, and every routine distributes its work over the executor's cyclic layout; only `WorkGroup`
 has a work-group barrier. Include `<batchlas/device.hh>` (`exec.hh`, `sg_partition.hh`,
 `grid.hh`). Guide: @ref guide_device_api.
+
+| Executor | Work-items |
+| --- | --- |
+| `WorkGroup<WG, SG>` | the whole work-group |
+| `Teams<WG, P, Order, SG>` | `WG / P` teams of `P` items |
+| `SubGroup<SG>` | one sub-group |
+| `Partition<P>`, `SgpPartition<P>` (`make_partition<P>(sg)`) | `P` lanes of a sub-group: `32 / P` matrices each |
+| `Thread` | one item |
+| `RtGroup<Scope, SG>` | a group whose width is a run-time value |
+
+Every item of the executor calls a routine with the same arguments; one that returns early deadlocks
+the next barrier. `ex.leader()` writes a uniform result such as `info`. `sync(ex)` is the barrier of
+the executor's scope.
 */
 
 /**
@@ -275,6 +305,14 @@ the workspace; `potri`, `trtri` and `lauum` return -2 for `A` and -3 for the wor
 `potri` and `trtri` return `i > 0` for an exactly zero diagonal entry. Include
 `<batchlas/device/lapack/potrf.hh>` (or `potrs.hh`, `posv.hh`, and `potri.hh` for `potri`,
 `trtri` and `lauum`), or `<batchlas/device/lapack.hh>` for all routines. Guide: @ref guide_device_api.
+
+@par Tiers
+| Routine | Tiers |
+| --- | --- |
+| `potrf` | `Reg<8>`, `Reg<16>`, `Reg<32>` (not complex<double>), `Cta<64>`, `Cta<128>`, `Blocked<32>` (complex<double>: 16) |
+| `potrs`, `posv`, `potri`, `trtri`, `lauum` | `Blocked<32>` (`posv` complex<double>: 16) |
+
+`potrf`'s `Cta` tiers run on any `WorkGroup` of a multiple of 32 items, its `Blocked` tier on 256.
 */
 
 /**
@@ -289,6 +327,12 @@ negative `info`: `getrf`, `gesv`, `getri` and `inv` return 0 or `k > 0` for the 
 zero \f$U_{kk}\f$, and `getrs` always returns 0 (the host getrs has no info). Include
 `<batchlas/device/lapack/getrf.hh>` (or `getrs.hh`, `gesv.hh`, `getri.hh`, `inv.hh`), or
 `<batchlas/device/lapack.hh>`. Guide: @ref guide_device_api.
+
+@par Tiers
+| Routine | Tiers |
+| --- | --- |
+| `getrf` | `Reg<8>`, `Reg<16>`, `Reg<32>` (not complex<double>), `Cta<64>`, `Cta<96>`, `Cta<128>`, `Blocked<32>` |
+| `getrs`, `gesv`, `getri`, `inv` | `Blocked<32>` |
 */
 
 /**
@@ -304,6 +348,12 @@ or n outside the tier, -4 (`sytrf`) or -5 (`sytrs`, `sysv`) for `A`'s leading di
 `sytrs` and `sysv`, -7 for `B` without n rows and -8 for `B`'s leading dimension. Include
 `<batchlas/device/lapack/sytrf.hh>` (or `sytrs.hh`, `sysv.hh`), or
 `<batchlas/device/lapack.hh>`. Guide: @ref guide_device_api.
+
+@par Tiers
+| Routine | Tiers |
+| --- | --- |
+| `sytrf`, `sysv` | `Cta<32>`, `Blocked<1>` |
+| `sytrs` | `Cta<32>`, `Cta<64>`, `Cta<128>`, `Blocked<1>` |
 */
 
 /**
@@ -322,6 +372,17 @@ Cholesky algorithms. The unblocked panels (`geqr2`, `gebd2`, `labrd` and the res
 @ref api_device_lowlevel. Include `<batchlas/device/lapack/geqrf.hh>` (or `larft.hh`, `larfb.hh`, `orgqr.hh`, `ormqr.hh`,
 `gebrd.hh`, `ormbr.hh`, `ortho.hh`), or `<batchlas/device/lapack.hh>`. Guide:
 @ref guide_device_api.
+
+@par Tiers
+| Routine | Tiers |
+| --- | --- |
+| `geqrf`, `orgqr`, `ormqr` | `Blocked<32>` (`double`: 16) |
+| `gebrd` (m >= n) | real types first `Cta<4>` to `Cta<32>`, which also take the `nd_item`; then `Blocked<16>` |
+| `ormbr` | `Blocked<1>` |
+| `ortho` | no list: name `Cta<N>`, or for CGS2 `Blocked<NB>` |
+| `larft`, `larfb` | none; `larfb` takes an `l3::cfg` preset |
+
+For complex types `ormqr` and `larfb` take `Transpose::ConjTrans`, not `Trans`.
 */
 
 /**
@@ -342,6 +403,19 @@ return no negative value. The kernels `stedc` and `stein` are built from (`laed2
 `laed4`, `lagtf`, `lagts`) are in @ref api_device_lowlevel. Include
 `<batchlas/device/lapack/syev.hh>` (or the stage's header, e.g. `steqr.hh`), or
 `<batchlas/device/lapack.hh>`. Guide: @ref guide_device_api.
+
+@par Tiers
+| Routine | Tiers |
+| --- | --- |
+| `syev` (ascending values) | `Cta<4>` to `Cta<32>`, `Blocked<32>` |
+| `syevd` (divide and conquer, @ref algo_syevd) | `Blocked<32>` |
+| `sytrd` | `Cta<4>` to `Cta<32>`; `Blocked<32>` for `Uplo::Lower` |
+| `steqr` (values unsorted) | `Cta<4>` to `Cta<32>`, `Blocked<1>` |
+| `stedc`, `stebz`, `stein` (real only) | `Blocked<1>` |
+| `sygst` | `Cta<8>` to `Cta<32>`, `Blocked<32>`, `Blocked<16>` where that one doesn't fit |
+| `sy2sb` (`Uplo::Lower`) | `Blocked<32>` |
+| `sb2st` | `Cta<4096>`, `Blocked<32>` |
+| `ritz_values` | no list: name `Blocked<NB>` |
 */
 
 /**
@@ -355,6 +429,12 @@ conquer), and applies the transforms with `ormbr`; non-convergence is reported a
 `U` or `Vh` of the wrong shape. `bdsqr` and `bdsdc` return 0 or 1. Include
 `<batchlas/device/lapack/gesvd.hh>` (or `bdsqr.hh`, `bdsdc.hh`), or
 `<batchlas/device/lapack.hh>`. Guide: @ref guide_device_api.
+
+@par Tiers
+| Routine | Tiers |
+| --- | --- |
+| `gesvd` | `Blocked<16>` |
+| `bdsqr`, `bdsdc` (real only) | `Blocked<1>` |
 */
 
 /**
@@ -379,6 +459,16 @@ operations on the same executor without a barrier. Include `<batchlas/device.hh>
 Each operation runs one batch item on one executor for any extent; the host sparse routes launch
 the same bodies. Include `<batchlas/device/sparse.hh>`, which neither umbrella includes. Guide:
 @ref guide_device_api.
+
+@par Tiers
+| Routine | Tiers |
+| --- | --- |
+| `spmm` | `Blocked<64 / sizeof(T)>` |
+| `iluk_factorize`, `iluk_apply` | `Blocked<1>` |
+
+`spmm` with a transposed `A` adds with atomics, so the last bits may differ between runs.
+`iluk_factorize` needs an `IlukPlan`, for which no builder is installed; `iluk_apply` also takes a
+factor the host ILU(k) made.
 */
 
 /**
@@ -388,7 +478,7 @@ the same bodies. Include `<batchlas/device/sparse.hh>`, which neither umbrella i
 They are **not** covered by the compatibility promise.
 
 A member of this group may change its signature or disappear in any release, minor or patch
-("Versioning and compatibility" in @ref guide_cpp_api). They are documented so that the public
+(@ref guide_compatibility). They are documented so that the public
 routines' signatures can be read; do not build on them. Among them are the divide-and-conquer
 merge kernels `laed2`, `laed3` and `laed4` and the inverse-iteration pair `lagtf` and `lagts`
 (`<batchlas/device/lapack/laed2.hh>` and siblings, all included by `lapack.hh`): `stedc`, `stein`

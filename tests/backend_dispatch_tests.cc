@@ -465,7 +465,7 @@ TEST(MetalAdaptivityGuard, LevelZeroRefusesAGpuQueue) {
 // <batchlas.hh>; compiling it here is half the point, since a header nothing
 // includes is a header nothing notices breaking. The include sits at the bottom
 // rather than the top so the rest of the file keeps proving that the public API
-// needs no SYCL types. See docs/cpp-api.md "Interop with CUDA and with your own
+// needs no SYCL types. See docs/cpp-api.md "With your own
 // SYCL".
 // ---------------------------------------------------------------------------
 #include <batchlas/sycl_interop.hh>

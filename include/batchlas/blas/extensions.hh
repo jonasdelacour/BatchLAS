@@ -2833,7 +2833,7 @@ BATCHLAS_API Event lascl(Queue& ctx, const MatrixView<Real, MType>& mat, Real cf
 namespace batchlas {
 
 // Backend-deducing overloads (BATCHLAS_DISPATCH_ON_QUEUE); see blas/queue-dispatch.hh.
-// evidence: docs/cpp-api.md#which-type-each-parameter-takes
+// evidence: docs/design/api-conventions.md#api-conventions-a-matrix-is-a-matrixview
 
 BATCHLAS_DISPATCH_ON_QUEUE(ortho)
 BATCHLAS_DISPATCH_ON_QUEUE(ortho_buffer_size)
