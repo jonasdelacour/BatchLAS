@@ -225,9 +225,13 @@ BATCHLAS_DEVICE_INLINE int gesvd_cta(const SgpPartition<N, M>& ex, const MA& A, 
     if constexpr (Pl::vectors) v = Tile{carve_local(ws, P.v), {}, {}, {}, 0};
     const auto nrm = carve_vec(ws, P.nrm);
     const auto pairs = carve_vec(ws, P.pairs);
+    const auto phases = [&]() BATCHLAS_DEVICE_BODY {
+        if constexpr (Arith<Scalar>::is_complex) return carve_vec(ws, P.phases);
+        else return None{};
+    }();
     gesvdj_pairs_run<N>(pairs, cols, ex.lid(), N);
     bool ok = false;
-    gesvdj_run<Scalar, N, Pl::vectors>(ex, a, v, nrm, carve_vec(ws, P.inv), carve_vec(ws, P.coefs), carve_vec(ws, P.phases), pairs, A, S, U, Vh,
+    gesvdj_run<Scalar, N, Pl::vectors>(ex, a, v, nrm, carve_vec(ws, P.inv), carve_vec(ws, P.coefs), phases, pairs, A, S, U, Vh,
                                        rows, cols, left_cols, flip ? wv : wu, flip ? wu : wv, flip, live, 30, R(1), R(1),
                                        [&](int, bool converged) BATCHLAS_DEVICE_BODY { ok = converged; });
     // A NaN or an infinite entry stops the rotations at once; it is still in the norms.

@@ -155,8 +155,10 @@ BATCHLAS_DEVICE_INLINE void gesvdj_run(const SgpPartition<P, M>& ex, const TA& A
             // A round is a perfect matching, so its chunks of K pairs touch disjoint columns.
             for (int32_t ch = 0; ch < kChunks; ++ch) {
             // Real Scalar never names `phases`, so the host kernel does not capture it.
-            std::conditional_t<kPhase, decltype(phases.tail(0)), None> rd{};
-            if constexpr (kPhase) rd = phases.tail(ch * K);
+            const auto rd = [&]() BATCHLAS_DEVICE_BODY {
+                if constexpr (kPhase) return phases.tail(ch * K);
+                else return None{};
+            }();
             const auto rnd = rot_round<Scalar>(coefs.tail(ch * K),
                                                                rd,
                                               pairs.tail(t * kRotSlots + ch * K));
