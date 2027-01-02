@@ -45,6 +45,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 
 - `packaging/conda/recipe.yaml` builds a Linux conda package of the library and the Python module from
   conda-forge's AdaptiveCpp ([building guide](guide/build.md#guide_build_conda)).
+- A nightly release: the newest `main` that passed the nightly tests, as a Linux conda package
+  ([install it](guide/build.md#guide_build_conda)).
 - AdaptiveCpp: `-DBATCHLAS_ENABLE_CUDA=ON` builds the CUDA backend on a machine without an NVIDIA GPU
   when `acpp` has its CUDA runtime backend. It was a configure error.
 - `geev`, `linalg::eigvals` and Python's `linalg.eigvals(a)` find the eigenvalues of general, not only

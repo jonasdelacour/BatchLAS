@@ -75,7 +75,7 @@ with the versions above, and a changelog section that is missing, undated, `[YAN
 `@ref`. Nothing is published then: fix the tree on `main`, delete
 a refused tag, and push the tag by hand at the fixed commit.
 
-The release carries no built binaries: its assets are GitHub's own "Source code" zip and tar.gz.
+The release carries no built binaries (the [nightly](../ci.md#the-nightly-release) does): its assets are GitHub's own "Source code" zip and tar.gz.
 
 ## Releasing: Git LFS objects in the source archives {#releasing-git-lfs-in-archives}
 

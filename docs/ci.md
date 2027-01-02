@@ -24,6 +24,8 @@ Triggers: push to `main`, pull requests, `workflow_dispatch` (input `run_nightly
 | `acpp-cuda-consumer` | `ubuntu-24.04` | always | Vendor-free BatchLAS for `cuda:sm_89` via acpp, installed, consumed as C++23. Nothing runs. 120 min |
 | `gpu-gate` | `[self-hosted, linux, x64, cuda]` | push, pull requests from this repository's branches, cron | `scripts/gate.sh --only full --reachable` ([locally](#running-all-of-it-locally)): CUDA required at configure, the [selected](#which-tests-run) tests, the ledger; the Python package with [PyTorch, JAX and CuPy](#python-on-the-gpu); asserts `nvidia_gpu_sm_89`; `cmake --install` + `run_local_checks.sh <prefix>`. Cron and `run_nightly` run every test and add the vendor-free tree (build gated, tests reported). The gate summary is on the run page |
 | `gpu-coverage` | `ubuntu-latest` | always | Named "CUDA NOT TESTED (no GPU runner)", with a warning, when `gpu-gate` cannot run |
+| `nightly-package` | `ubuntu-24.04` | cron, `run_nightly` | The [conda package](guide/build.md#guide_build_conda), once every test job has passed |
+| `nightly-release` | `ubuntu-latest` | cron | Publishes that package as the [nightly release](#the-nightly-release) |
 
 Doxygen version bumps: [Building the site](developer/documentation.md#building-the-site).
 
@@ -74,6 +76,16 @@ It waits on `jrhnbr` until nobody uses the machine (`.github/ci/wait_until_quiet
 free, both GPUs idle, at most an eighth of the cores busy, twice a minute apart. After two hours it gives
 up until the next night, with a warning on the run page. It also skips a night when `main` is still the
 commit of the last full run that passed (`~/.cache/batchlas-ci/full-run-passed`).
+
+### The nightly release
+
+When every test job of the scheduled run has passed, CI builds the conda package and replaces the
+[`nightly` pre-release](https://github.com/jonasdelacour/BatchLAS/releases/tag/nightly) with it. There is
+one nightly at a time, and the `nightly` tag moves to its commit. After a failed test, on a night when the
+workstation was busy, and while `main` is unchanged, the previous nightly stays.
+
+To try the packaging from a branch, run the CI workflow on it with `run_nightly`: that builds the package
+and uploads it to the run page, and publishes nothing.
 
 ### The acpp-compile job
 

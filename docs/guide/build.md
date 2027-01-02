@@ -253,7 +253,16 @@ takes PyTorch, JAX and CuPy arrays on an NVIDIA GPU), the C++ exception hierarch
 
 `packaging/conda/recipe.yaml` builds one Linux x86-64 package with the library, headers, CMake package
 and Python module. The compiler is conda-forge's AdaptiveCpp 25.10 (LLVM 19), so nothing else has to be
-installed, and no GPU is needed to build. It is not published yet; build and install it locally:
+installed, and no GPU is needed to build. Install last night's build:
+
+```bash
+curl -L https://github.com/jonasdelacour/BatchLAS/releases/download/nightly/batchlas-nightly-linux-64.tar | tar x
+conda create -n batchlas-nightly -c ./batchlas-nightly -c conda-forge batchlas
+conda activate batchlas-nightly
+python -m batchlas
+```
+
+Or build it yourself:
 
 ```bash
 rattler-build build --recipe packaging/conda -c conda-forge      # about 16 min on 4 cores
