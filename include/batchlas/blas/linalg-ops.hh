@@ -52,8 +52,8 @@
  * Every function here **enqueues and returns without waiting**, including the
  * value-returning ones: a returned matrix is readable only after `ctx.wait()`.
  * The exceptions are norm(), cond(), svd(), solve(), solve_spd(), solve_symmetric(),
- * inv(), qr(), slogdet(), lstsq(), eigvals(), the full eigvalsh() and the generalized eigh() and eigvalsh(), which
- * wait because they free local scratch on return. A
+ * solve_banded(), inv(), qr(), slogdet(), lstsq(), eigvals(), the full eigvalsh() and the generalized eigh() and
+ * eigvalsh(), which wait because they free local scratch on return. A
  * wrapper with more than one launch orders them itself, so an out-of-order Queue
  * is safe. Factorisations and solves return a per-item `info`, which is -1 for an item whose
  * matrix holds a NaN or an infinity. Inputs are never
@@ -897,11 +897,11 @@ inline EighSubset<Scalar> eigvalsh(Queue& ctx,
     return detail::eigh_subset(ctx, A, subset, JobType::NoEigenVectors);
 }
 
-/// @brief Result of solve(), solve_spd() and solve_symmetric().
+/// @brief Result of solve(), solve_spd(), solve_symmetric() and solve_banded().
 template <typename Scalar>
 struct Solve {
     Matrix<Scalar, MatrixFormat::Dense> x;  ///< the solution, \f$n \times n_{rhs}\f$ per item
-    /// Per-item status of the factorisation: getrf's for solve() (\f$i > 0\f$: \f$U_{ii}\f$ is
+    /// Per-item status of the factorisation: getrf's for solve() and solve_banded() (\f$i > 0\f$: \f$U_{ii}\f$ is
     /// exactly zero), potrf's for solve_spd() (\f$i > 0\f$: not positive definite), sytrf's for
     /// solve_symmetric() (\f$i > 0\f$: \f$D_{ii}\f$ is exactly zero). That item's `x` is not meaningful. Always filled; a near-singular item still reports 0.
     UnifiedVector<int32_t> info;
@@ -1360,6 +1360,27 @@ template <typename Scalar>
 BATCHLAS_API Lstsq<Scalar> lstsq(Queue& ctx,
                                  const MatrixView<Scalar, MatrixFormat::Dense>& A,
                                  const MatrixView<Scalar, MatrixFormat::Dense>& B);
+
+/// @brief Solves \f$A_iX_i = B_i\f$ for general band matrices by LU with partial pivoting: gtsv() for
+///        \f$k_l = k_u = 1\f$, otherwise gbtrf() and gbtrs().
+///
+/// @p AB holds one diagonal per row, as SciPy's `solve_banded`: \f$A_{ij}\f$ is entry \f$(k_u + i - j, j)\f$
+/// (0-based). That is LAPACK's band storage without the \f$k_l\f$ extra rows gbtrf() needs. Entries outside
+/// the matrix are not read. Neither AB nor B is modified.
+/// **Blocks** before returning (its factors must outlive the kernels).
+/// @param[in] ctx  queue; supplies the backend
+/// @param[in] AB   band storage, \f$k_l + k_u + 1\f$ rows and \f$n\f$ columns per item
+/// @param[in] kl   number of subdiagonals, \f$k_l \ge 0\f$
+/// @param[in] ku   number of superdiagonals, \f$k_u \ge 0\f$
+/// @param[in] B    right-hand sides, \f$n \times n_{rhs}\f$ per item, same batch size
+/// @return         solution and per-item info, ready on return
+/// @throws batchlas::invalid_argument if the shapes, the bandwidths or the batch sizes do not fit together
+template <typename Scalar>
+BATCHLAS_API Solve<Scalar> solve_banded(Queue& ctx,
+                                        const MatrixView<Scalar, MatrixFormat::Dense>& AB,
+                                        int kl,
+                                        int ku,
+                                        const MatrixView<Scalar, MatrixFormat::Dense>& B);
 
 /// @}
 

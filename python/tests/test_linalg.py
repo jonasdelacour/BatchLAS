@@ -8,6 +8,8 @@ nonzero imaginary parts; status tests break exactly one item and expect `info` n
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -206,6 +208,79 @@ def test_solve_spd_and_non_spd_item_info(dtype, lower):
     r = L.solve_spd(_strided(_poison(a, lower)), b, lower=lower)
     assert r.info[0] > 0 and list(r.info[1:]) == [0, 0]
     _close(a[1:] @ r.x[1:], b[1:], dtype, scale=100)
+
+
+def _banded(rng, lower, upper, n, dtype, batch=()):
+    """Random band matrices with small diagonals, so that rows get interchanged, and their SciPy band storage
+    with NaN in the cells outside the matrix."""
+    a = np.tril(np.triu(_rand(rng, (*batch, n, n), dtype), -lower), upper)
+    if lower:
+        a[..., np.arange(n), np.arange(n)] *= 0.1
+    ab = np.full((*batch, lower + upper + 1, n), np.nan, dtype)
+    for i in range(n):
+        for j in range(max(0, i - lower), min(n, i + upper + 1)):
+            ab[..., upper + i - j, j] = a[..., i, j]
+    return a, ab
+
+
+def _backward_stable(a, x, b, dtype):
+    size = np.abs(a) @ np.abs(x) + np.abs(b)
+    assert np.all(np.abs(a @ x - b) <= _tol(dtype) * size.max(axis=-2, keepdims=True))
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("l_and_u, n", [((1, 1), 1), ((1, 1), 40), ((0, 2), 5), ((3, 0), 40), ((7, 6), 5)])
+def test_solve_banded(dtype, l_and_u, n):
+    rng = np.random.default_rng(31)
+    a, ab = _banded(rng, *l_and_u, n, dtype, (2, 3))
+    b = _rand(rng, (2, 3, n, 2), dtype)
+    r = L.solve_banded(l_and_u, _strided(ab), b)
+    assert r.x.dtype == dtype and r.info.shape == (2, 3) and not r.info.any()
+    _backward_stable(a, r.x, b, dtype)
+    vectors = L.solve_banded(l_and_u, ab, b[..., 0]).x
+    assert vectors.shape == (2, 3, n)
+    _backward_stable(a, vectors[..., None], b[..., :1], dtype)
+
+
+@pytest.mark.parametrize("l_and_u", [(1, 1), (2, 1)])
+def test_solve_banded_matches_scipy_and_shares_one_operand(l_and_u):
+    scipy_linalg = pytest.importorskip("scipy.linalg")
+    rng = np.random.default_rng(32)
+    _, ab = _banded(rng, *l_and_u, 6, np.float64, (3,))
+    ab = np.nan_to_num(ab)
+    b = _rand(rng, (3, 6), np.float64)
+    before = ab.copy(), b.copy()
+    want = [[scipy_linalg.solve_banded(l_and_u, x, y) for y in b] for x in ab]
+    _close(L.solve_banded(l_and_u, ab, b).x, [want[i][i] for i in range(3)], np.float64, 100)
+    _close(L.solve_banded(l_and_u, ab, b[1]).x, [want[i][1] for i in range(3)], np.float64, 100)
+    _close(L.solve_banded(l_and_u, ab[1], b[..., None]).x[..., 0], want[1], np.float64, 100)
+    single = L.solve_banded(l_and_u, ab[0], b[0])
+    assert single.x.shape == (6,) and np.ndim(single.info) == 0
+    _close(single.x, want[0][0], np.float64, 100)
+    assert np.array_equal(ab, before[0]) and np.array_equal(b, before[1])
+
+
+@pytest.mark.parametrize("dtype", ALL)
+@pytest.mark.parametrize("l_and_u", [(1, 1), (2, 1)])
+def test_solve_banded_reports_failed_items(dtype, l_and_u):
+    rng = np.random.default_rng(33)
+    a, ab = _banded(rng, *l_and_u, 6, dtype, (4,))
+    b = _rand(rng, (4, 6, 2), dtype)
+    upper = l_and_u[1]
+    ab[1, upper:, 0] = 0  # an empty first column
+    ab[2, upper, 3] = np.inf
+    r = L.solve_banded(l_and_u, ab, b)
+    assert list(r.info) == [0, 1, -1, 0]
+    assert np.isnan(r.x[1:3]).all()
+    _backward_stable(a[[0, 3]], r.x[[0, 3]], b[[0, 3]], dtype)
+
+
+@pytest.mark.parametrize("l_and_u, rows, rhs, error", [
+    ((1, 1), 4, 5, "expected kl + ku + 1"), ((2, 0), 2, 5, "expected kl + ku + 1"), ((1, 1), 3, 4, "B has 4 rows"),
+    ((-1, 3), 3, 5, "must not be negative"), ((1, 1, 1), 3, 5, "unpack")])
+def test_solve_banded_refuses_what_does_not_fit(l_and_u, rows, rhs, error):
+    with pytest.raises(ValueError, match=re.escape(error)):
+        L.solve_banded(l_and_u, np.ones((2, rows, 5)), np.ones((2, rhs, 1)))
 
 
 @pytest.mark.parametrize("dtype", ALL)

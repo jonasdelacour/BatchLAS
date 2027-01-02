@@ -38,6 +38,7 @@ result.
 | Product | `linalg::matmul(ctx, A, B)` | the matrix |
 | Solve, any square matrix | `linalg::solve(ctx, A, B)` | `x`, `info` |
 | Solve, positive definite | `linalg::solve_spd(ctx, A, B)` | `x`, `info` |
+| Solve, banded or tridiagonal | `linalg::solve_banded(ctx, AB, kl, ku, B)`, one diagonal per row of `AB` | `x`, `info` |
 | Least squares | `linalg::lstsq(ctx, A, B)` | `x`, `residuals`, `info` |
 | Inverse | `linalg::inv(ctx, A)` | `inverse`, `info` |
 | Eigenvalues and vectors, symmetric | `linalg::eigh(ctx, A)` | `values`, `vectors`, `info` |

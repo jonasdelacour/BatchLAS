@@ -108,6 +108,7 @@ def test_functions(stand_in, dtype, batch):
         (L.eigh, (spd,), {}), (L.eigh, (spd, _spd(batch + (6, 6), dtype, 3)), {}),
         (L.eigvalsh, (spd,), {}), (L.eigvalsh, (spd, _spd(batch + (6, 6), dtype, 3)), {}),
         (L.solve, (general, rhs), {}), (L.solve, (general, rhs[..., 0]), {}), (L.solve_spd, (spd, rhs), {}),
+        (L.solve_banded, ((1, 1), general[..., :3, :], rhs), {}), (L.solve_banded, ((2, 1), general[..., :4, :], rhs[..., 0]), {}),
         (L.solve_triangular, (spd, rhs), {}), (L.inv, (general,), {}), (L.lu, (general,), {}), (L.qr, (tall,), {}), (L.slogdet, (general,), {}),
         (L.eigvals, (general,), {}),
         (L.lstsq, (tall, _rand(batch + (7, 2), dtype, 5)), {}), (L.lstsq, (tall, _rand(batch + (7,), dtype, 5)), {}),

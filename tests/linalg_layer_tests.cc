@@ -15,6 +15,7 @@
 #include <tests/test_utils.hh>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -1240,6 +1241,43 @@ TYPED_TEST(LinalgTyped, LuSolveSolveSpdInvReportSingularItems) {
     }
 }
 
+// Small diagonals, so that most steps interchange rows, and NaN in the cells of AB outside the matrix.
+TYPED_TEST(LinalgTyped, SolveBandedFromDiagonals) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int nrhs = 2, batch = 6, singular = 2, broken = 4;
+    const T nan(std::numeric_limits<Real<T>>::quiet_NaN());
+    for (const auto [n, kl, ku] : {std::array{1, 1, 1}, {40, 1, 1}, {40, 2, 1}, {5, 7, 6}}) {
+        SCOPED_TRACE("n " + std::to_string(n) + ", kl " + std::to_string(kl) + ", ku " + std::to_string(ku));
+        auto A = make<T>(q, n, n, batch, Fill::general, 84);
+        const auto B = make<T>(q, n, nrhs, batch, Fill::general, 85);
+        Matrix<T> AB(kl + ku + 1, n, batch);
+        for (int b = 0; b < batch; ++b)
+            for (int j = 0; j < n; ++j) {
+                if (kl > 0 && j < n - 1) elem<T>(A, j, j, b) *= T(Real<T>(0.1));
+                for (int r = 0; r <= kl + ku; ++r) {
+                    const int i = j + r - ku;
+                    elem<T>(AB, r, j, b) = i < 0 || i >= n ? nan : elem<T>(A, i, j, b);
+                }
+                for (int i = 0; i < n; ++i)
+                    if (i - j > kl || j - i > ku) elem<T>(A, i, j, b) = T(0);
+            }
+        const auto r = linalg::solve_banded(q, padded<T>(q, AB), kl, ku, padded<T>(q, B));
+        EXPECT_VERIFY(T, verify::Check::solve, n, MV<T>::solve_residual(q, A, r.x, B, A.all_items()));
+        expect_info(r.info, batch, -1, "well-posed");
+
+        for (int k = ku; k <= std::min(kl, n - 1) + ku; ++k) elem<T>(AB, k, 0, singular) = T(0);
+        elem<T>(AB, ku, n - 1, broken) = nan;
+        const auto s = linalg::solve_banded(q, AB.view(), kl, ku, B.view());
+        for (int b = 0; b < batch; ++b) EXPECT_EQ(s.info[b], b == singular ? 1 : b == broken ? -1 : 0) << "item " << b;
+    }
+    const Matrix<T> AB(4, 5, 2), B(5, 1, 2), short_b(4, 1, 2), one(5, 1, 1);
+    EXPECT_THROW((void)linalg::solve_banded(q, AB.view(), 1, 1, B.view()), batchlas::invalid_argument);
+    EXPECT_THROW((void)linalg::solve_banded(q, AB.view(), 4, -1, B.view()), batchlas::invalid_argument);
+    EXPECT_THROW((void)linalg::solve_banded(q, AB.view(), 2, 1, short_b.view()), batchlas::invalid_argument);
+    EXPECT_THROW((void)linalg::solve_banded(q, AB.view(), 2, 1, one.view()), batchlas::invalid_argument);
+}
+
 // Symmetric indefinite A (complex symmetric, not Hermitian), then with one zero item.
 TYPED_TEST(LinalgTyped, SolveSymmetricBothTrianglesAndInfo) {
     using T = TypeParam;
@@ -1512,6 +1550,9 @@ TYPED_TEST(LinalgTyped, WrappersHonourABatchMask) {
     check("solve", [&](auto f) { return linalg::solve(q, f(G), Bm); }, solved);
     check("solve^H", [&](auto f) { return linalg::solve(q, G, f(Bm), Transpose::ConjTrans); }, solved);
     check("solve_spd", [&](auto f) { return linalg::solve_spd(q, f(S), Bm); }, solved);
+    const auto band = [](const MV<T>& M, int rows) { return M(Slice(0, rows), Slice()); };
+    check("solve_banded, 3 diagonals", [&](auto f) { return linalg::solve_banded(q, f(band(G, 3)), 1, 1, Bm); }, solved);
+    check("solve_banded, 4 diagonals", [&](auto f) { return linalg::solve_banded(q, band(G, 4), 1, 2, f(Bm)); }, solved);
     check("solve_symmetric", [&](auto f) { return linalg::solve_symmetric(q, G, f(Bm)); }, solved);
     check("inv", [&](auto f) { return linalg::inv(q, f(G)); },
           [&](Bytes& o, const auto& r) { matrix(o, r.inverse); items(o, r.info); });
