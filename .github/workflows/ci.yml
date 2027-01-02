@@ -27,7 +27,11 @@
 #
 # The hosted `docs` job builds the Doxygen site (docs/developer/documentation.md)
 # with a pinned Doxygen, warnings as errors, and `docs-deploy` publishes it to
-# GitHub Pages on a push to main. It is the only hosted job that installs a tool.
+# GitHub Pages on a push to main.
+#
+# When every test job of the scheduled run passed, `nightly-package` builds the conda package,
+# `nightly-gpu-test` runs it on the workstation's GPU, and `nightly-release` replaces the `nightly`
+# pre-release with it (docs/ci.md#the-nightly-release).
 #
 # Every check is a script under .github/ci/ so it is runnable locally:
 #   .github/ci/run_local_checks.sh                 # static only
@@ -601,6 +605,8 @@ jobs:
   # ---------------------------------------------------------------------------
   gpu-gate:
     name: CUDA build and tests (self-hosted, sm_89)
+    outputs:
+      state: ${{ steps.quiet.outputs.state }}
     runs-on: [self-hosted, linux, x64, cuda]
 
     # The runner executes the job as its owner, so it takes this repository's own branches only.
@@ -762,6 +768,146 @@ jobs:
           else
             echo "::warning title=CUDA not tested::No GPU job ran, so a green result says nothing about CUDA (docs/ci.md)."
             echo "**CUDA was not tested.** No GPU job ran (docs/ci.md)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # ---------------------------------------------------------------------------
+  # NIGHTLY RELEASE. Only what the whole scheduled run passed is published.
+  # ---------------------------------------------------------------------------
+  nightly-package:
+    name: Nightly conda package
+    # A failed or skipped job here skips this one, and a busy workstation tested nothing.
+    needs: [cmake-lint, exported-package, public-headers, comment-density, docs, lfs-pointers,
+            acpp-compile, acpp-cuda-consumer, gpu-gate]
+    if: (github.event_name == 'schedule' || inputs.run_nightly) && needs.gpu-gate.outputs.state != 'busy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      skip: ${{ steps.published.outputs.skip }}
+    env:
+      RATTLER_BUILD_VERSION: 0.82.0
+      # sha256 of rattler-build-x86_64-unknown-linux-musl as published on the release page.
+      RATTLER_BUILD_SHA256: bb190b3d366f064586f18efcaac4c06bed9d1a5b34a413706972e0561f410431
+    steps:
+      - name: Is this commit the published nightly already
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          skip=false
+          if gh release view nightly --json body --jq .body 2>/dev/null | grep -q "$GITHUB_SHA"; then
+            skip=true
+            echo "::notice title=Nightly release skipped::$GITHUB_SHA is the published nightly already."
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.published.outputs.skip != 'true'
+      - name: Install pinned rattler-build ${{ env.RATTLER_BUILD_VERSION }}
+        if: steps.published.outputs.skip != 'true'
+        run: |
+          set -eu
+          curl -fsSL -o "$RUNNER_TEMP/rattler-build" \
+            "https://github.com/prefix-dev/rattler-build/releases/download/v$RATTLER_BUILD_VERSION/rattler-build-x86_64-unknown-linux-musl"
+          echo "$RATTLER_BUILD_SHA256  $RUNNER_TEMP/rattler-build" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/rattler-build"
+      - name: Build the package and run its tests
+        if: steps.published.outputs.skip != 'true'
+        # The date as build number: conda then prefers a later nightly of the same version.
+        run: >-
+          "$RUNNER_TEMP/rattler-build" build --recipe packaging/conda -c conda-forge
+          --build-num "$(date -u +%Y%m%d)" --output-dir "$RUNNER_TEMP/batchlas-nightly"
+      - name: Pack it as a conda channel
+        if: steps.published.outputs.skip != 'true'
+        # A channel, not the bare .conda file: conda installs no dependencies for a bare file.
+        run: >-
+          tar -cf "$RUNNER_TEMP/batchlas-nightly-linux-64.tar" -C "$RUNNER_TEMP"
+          batchlas-nightly/linux-64 batchlas-nightly/noarch
+      - uses: actions/upload-artifact@v4
+        if: steps.published.outputs.skip != 'true'
+        with:
+          name: nightly-package
+          path: ${{ runner.temp }}/batchlas-nightly-linux-64.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  nightly-gpu-test:
+    name: Nightly conda package on the GPU
+    # The gate tests the DPC++ build; this is the package that people install.
+    needs: nightly-package
+    if: needs.nightly-package.outputs.skip != 'true'
+    runs-on: [self-hosted, linux, x64, cuda]
+    timeout-minutes: 240
+    env:
+      MICROMAMBA_VERSION: 2.10.0-1
+      # sha256 of micromamba-linux-64 as published on the release page.
+      MICROMAMBA_SHA256: 73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-package
+          path: ${{ runner.temp }}/nightly
+      - name: Install the package in a fresh environment and run the Python tests
+        # RUNNER_TEMP is emptied after the job, so nothing stays on the workstation.
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/tmp" "$RUNNER_TEMP/scratch"
+          curl -fsSL -o "$RUNNER_TEMP/bin/micromamba" \
+            "https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA_VERSION/micromamba-linux-64"
+          echo "$MICROMAMBA_SHA256  $RUNNER_TEMP/bin/micromamba" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/micromamba"
+          export PATH="$RUNNER_TEMP/bin:$PATH" TMPDIR="$RUNNER_TEMP/tmp"
+          .github/ci/package_gpu_test.sh "$RUNNER_TEMP/nightly/batchlas-nightly-linux-64.tar" "$RUNNER_TEMP/scratch"
+
+  nightly-release:
+    name: Publish the nightly release (schedule only)
+    needs: [nightly-package, nightly-gpu-test]
+    if: github.event_name == 'schedule' && needs.nightly-package.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    # Job-level: the write token exists in this job only, which runs no repository code.
+    permissions:
+      contents: write
+    concurrency:
+      group: nightly-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-package
+          path: ${{ runner.temp }}/nightly
+      - name: Replace the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE: ${{ runner.temp }}/nightly/batchlas-nightly-linux-64.tar
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        # The notes name the commit and change last, so a run that stops halfway is done again.
+        run: |
+          set -eu
+          title="BatchLAS nightly, $(date -u +%Y-%m-%d)"
+          cat > notes.md <<EOF
+          The newest \`main\` that passed the nightly tests, built from $GITHUB_SHA. It is replaced by the
+          next one and may change without notice; the numbered releases are the stable ones.
+
+          Linux x86-64, Python 3.12, CPU and NVIDIA GPUs (driver 580 or newer):
+
+          \`\`\`bash
+          curl -L $REPO_URL/releases/download/nightly/batchlas-nightly-linux-64.tar | tar x
+          conda create -n batchlas-nightly -c ./batchlas-nightly -c conda-forge batchlas
+          conda activate batchlas-nightly
+          python -m batchlas
+          \`\`\`
+
+          [What is new since the last release]($REPO_URL/blob/$GITHUB_SHA/docs/changelog.md) ·
+          [Test run]($REPO_URL/actions/runs/$GITHUB_RUN_ID), on a CPU and an RTX 4090.
+          EOF
+          if gh release view nightly >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release upload nightly "$PACKAGE" --clobber
+            gh release edit nightly --prerelease --title "$title" --notes-file notes.md
+          else
+            gh release create nightly "$PACKAGE" --target "$GITHUB_SHA" --prerelease \
+              --title "$title" --notes-file notes.md
           fi
 
 # ---------------------------------------------------------------------------

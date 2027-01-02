@@ -6,6 +6,7 @@
 // (narrow bands), and Team<32>, the lanes of a work-group on one item, working in place (wide bands,
 // whose window does not fit). evidence: docs/algorithms/band.md#band-window
 
+#include <batchlas/util/group-collectives.hh>
 #include <src/kernels/common/batch_tile.hh>
 
 #include <algorithm>
@@ -84,14 +85,15 @@ struct Team {
     void group_sync() const { device::sync<device::Scope::Group>(device::RtGroup<>(it), device::Mem::Global); }
 
     template <typename Real>
-    Real sum(Real x) const { return P == 1 ? x : sycl::reduce_over_group(it.get_group(), x, sycl::plus<Real>()); }
+    Real sum(Real x) const { return P == 1 ? x : portable::reduce_over_group(it.get_group(), x, sycl::plus<Real>()); }
     template <typename Real>
     sycl_device::Cx<Real> sum(sycl_device::Cx<Real> x) const { return {sum(x.re), sum(x.im)}; }
-    /// The smallest i of the largest v; 0 if no v compares (all NaN).
+    /// The smallest i of the largest v; 0 if no v compares (all NaN). `v == top` needs the exact maximum,
+    /// which AdaptiveCpp's own reduce does not return (docs/design/sycl-implementations.md).
     template <typename Real>
     int argmax(Real v, int i) const {
         if (P == 1) return i;
-        const Real top = sycl::reduce_over_group(it.get_group(), v, sycl::maximum<Real>());
+        const Real top = portable::reduce_over_group(it.get_group(), v, sycl::maximum<Real>());
         const int none = std::numeric_limits<int>::max();
         const int at = sycl::reduce_over_group(it.get_group(), v == top ? i : none, sycl::minimum<int>());
         return at == none ? 0 : at;
