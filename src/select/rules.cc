@@ -12,6 +12,9 @@ namespace {
 
 constexpr std::array gemm{
     Rule{"m<=12", "direct small wide:m=64:n=64:k=8 tiled wide:m=16:n=16:k=16"},
+    Rule{"k>192 m>16 n>16 batch<=16 m*n*batch<=65536",
+         "splitk:m=16:n=16:k=16:s=8 splitk:m=32:n=64:k=16:s=8 splitk:m=32:n=64:k=16:s=4 vendor "
+         "splitk:m=16:n=16:k=16:s=4 wide:m=16:n=16:k=16"},
     Rule{"tb=C n<=32", "wide:m=16:n=16:k=16 wide:m=64:n=32:k=16 small wide:m=32:n=32:k=16"},
     Rule{"ta=C n<=48 k>8", "wide:m=16:n=16:k=16 wide:m=32:n=32:k=16 wide:m=64:n=64:k=16 small"},
     Rule{"n>512 m<=32 batch>96",
@@ -223,17 +226,22 @@ constexpr std::array symm{
 };
 
 constexpr std::array syr2k{
+    Rule{"complex n<=512 k>8", "fold triangular vendor"},
+    Rule{"complex", "vendor fold triangular"},
+    Rule{"n<=512 k>8 n*n*batch<=2097152", "fold triangular vendor"},
     Rule{"n>1024 batch>1", "triangular vendor"},
-    Rule{"k>1024 n<=512", "vendor"},
     Rule{"batch<=2 k>48", "vendor triangular"},
-    Rule{"", "triangular vendor"},
+    Rule{"", "triangular vendor fold"},
 };
 
 constexpr std::array syrk{
-    Rule{"bytes<=4 k<=512 n<=64", "gram triangular vendor"},
-    Rule{"batch<=2", "vendor triangular gram"},
+    Rule{"complex n<=512 k>8", "fold vendor gram triangular"},
+    Rule{"complex", "vendor triangular fold"},
+    Rule{"n<=512 k>64 n*n*batch<=1048576", "fold vendor gram triangular"},
+    Rule{"bytes<=4 k<=512 n<=64", "gram triangular vendor fold"},
+    Rule{"batch<=2", "vendor triangular gram fold"},
     Rule{"n<=64 k<=512", "gram vendor triangular"},
-    Rule{"batch<=4 n>8", "vendor triangular gram"},
+    Rule{"batch<=4 n>8", "vendor triangular gram fold"},
     Rule{"", "gram triangular vendor"},
 };
 

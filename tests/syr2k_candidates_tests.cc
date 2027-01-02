@@ -251,6 +251,7 @@ protected:
     // The limit oracle, from the kernel's launch geometry rather than syr2k.cc's can_run.
     static bool expect_runs(const C& c, const Spec& s) {
         if (std::holds_alternative<s2::Vendor>(c)) return kVendor;
+        if (std::holds_alternative<s2::Fold>(c)) return s.n >= 1 && s.k >= 1 && s.batch >= 1;  // the scratch fits here
         const long t = (s.n + 127) / 128;
         return (B == Backend::CUDA || B == Backend::SYCL) && s.n >= 1 && s.k >= 1 && s.batch >= 1 &&
                t * (t + 1) / 2 <= grid_yz;
@@ -295,7 +296,7 @@ TYPED_TEST_SUITE(Syr2kCandidates, Types);
 // correct; refused ones throw from the pin; the vendor word without a vendor runs Auto.
 TYPED_TEST(Syr2kCandidates, PinnedCandidatesStraddleTheirLimits) {
     using T = typename TestFixture::T;
-    for (const C& c : {C{s2::Triangular{}}, C{s2::Vendor{}}})
+    for (const C& c : {C{s2::Triangular{}}, C{s2::Fold{}}, C{s2::Vendor{}}})
         for (int n : {1, 127, 128, 129, 257})
             for (int k : {1, 7, 8, 9})
                 for (int batch : {1, 2, 3}) {
@@ -391,9 +392,11 @@ TYPED_TEST(Syr2kCandidates, SaturatingBatchIsBitIdentical) {
     if constexpr (!TestFixture::kNative) GTEST_SKIP() << "no native family for this dtype";
     for (const Spec& s : {Spec{Uplo::Lower, Transpose::NoTrans, 256, 64, 1024, 3, true, 5u},
                           Spec{Uplo::Upper, Transpose::Trans, 200, 53, 1024, 3, false, 6u}}) {
-        auto p = make_prob<T>(s);
-        this->run_pinned(C{s2::Triangular{}}, p);
-        expect_syr2k(*this->ctx, p, name(C{s2::Triangular{}}, s));
+        for (const C& c : {C{s2::Triangular{}}, C{s2::Fold{}}}) {
+            auto p = make_prob<T>(s);
+            this->run_pinned(c, p);
+            expect_syr2k(*this->ctx, p, name(c, s));
+        }
     }
 }
 
@@ -500,7 +503,6 @@ TYPED_TEST(Syr2kCandidates, UnknownPinsThrow) {
 TYPED_TEST(Syr2kCandidates, CanRunFalsePinsThrow) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
-    const C tri{s2::Triangular{}};
     const int n = 16, k = 3, batch = 4;
     Matrix<T, MatrixFormat::Dense> A(n, k, batch), Bm(n, k, batch), Cm(n, n, batch);
     A.fill(T(0.5));
@@ -515,16 +517,17 @@ TYPED_TEST(Syr2kCandidates, CanRunFalsePinsThrow) {
     const Case cases[] = {{"A heterogeneous", hetA, Bm.view(), Cm.view()},
                           {"B heterogeneous", A.view(), hetB, Cm.view()},
                           {"C heterogeneous", A.view(), Bm.view(), hetC}};
-    for (const auto& kc : cases) {
-        const Pin pin("syr2k", tri);
-        try {
-            (void)syr2k<B, T>(*this->ctx, kc.a, kc.b, kc.c, T(1), T(0), Uplo::Lower, Transpose::NoTrans);
-            this->ctx->wait();
-            ADD_FAILURE() << kc.what << " triangular was accepted";
-        } catch (const std::invalid_argument& e) {
-            EXPECT_NE(std::string(e.what()).find("cannot run this shape"), std::string::npos) << kc.what << ": " << e.what();
+    for (const auto& kc : cases)
+        for (const C& c : {C{s2::Triangular{}}, C{s2::Fold{}}}) {
+            const Pin pin("syr2k", c);
+            try {
+                (void)syr2k<B, T>(*this->ctx, kc.a, kc.b, kc.c, T(1), T(0), Uplo::Lower, Transpose::NoTrans);
+                this->ctx->wait();
+                ADD_FAILURE() << kc.what << " " << select::to_string(c) << " was accepted";
+            } catch (const std::invalid_argument& e) {
+                EXPECT_NE(std::string(e.what()).find("cannot run this shape"), std::string::npos) << kc.what << ": " << e.what();
+            }
         }
-    }
 }
 
 // A heterogeneous operand on CUDA (expect_heterogeneous_has_no_route).
@@ -583,16 +586,16 @@ TYPED_TEST(Syr2kCandidates, InvalidShapesThrowBeforeChoosing) {
 // their class fall back to Auto with a warning.
 TYPED_TEST(Syr2kCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
-    const Spec s{Uplo::Lower, Transpose::NoTrans, 40, 64, 1};  // batch 1, k > 48: the vendor's rule
+    const Spec s{Uplo::Lower, Transpose::NoTrans, 40, 64, 1};  // one small C, k > 8: fold's rule
     const bool routed = TestFixture::kNative || TestFixture::kVendor;
-    const std::string auto_pick = !routed ? "<no route>" : (TestFixture::kVendor ? "vendor" : "triangular");
-    const std::string native_pick = TestFixture::kNative ? "triangular" : auto_pick;
+    const std::string auto_pick = !routed ? "<no route>" : (TestFixture::kNative ? "fold" : "vendor");
+    const std::string vendor_pick = TestFixture::kVendor ? "vendor" : auto_pick;
     struct Want { const char* word; bool env; std::string pick; bool warns; };
     std::vector<Want> wants{{"auto", false, auto_pick, false},         {"auto", true, auto_pick, false},
-                            {" Auto ", true, auto_pick, false},        {"vendor", false, auto_pick, !TestFixture::kVendor},
-                            {"VENDOR", true, auto_pick, !TestFixture::kVendor},
-                            {"native", false, native_pick, !TestFixture::kNative},
-                            {"native", true, native_pick, !TestFixture::kNative}};
+                            {" Auto ", true, auto_pick, false},        {"vendor", false, vendor_pick, !TestFixture::kVendor},
+                            {"VENDOR", true, vendor_pick, !TestFixture::kVendor},
+                            {"native", false, auto_pick, !TestFixture::kNative},
+                            {"native", true, auto_pick, !TestFixture::kNative}};
     if constexpr (TestFixture::kNative) {
         wants.push_back({"triangular", false, "triangular", false});
         wants.push_back({" Triangular", true, "triangular", false});
@@ -663,7 +666,7 @@ TYPED_TEST(Syr2kCandidates, AutoFollowsTheRules) {
             select::Key{{"n", c.n}, {"k", c.k}, {"batch", c.batch}}, [&] { (void)this->auto_choice(s); });
         // A vendor-only row vendor-free (double): the last resort, triangular, serves the shape.
         if (want == test_utils::kNoRuleRuns) want = "triangular";
-        if constexpr (!TestFixture::kVendor) EXPECT_EQ(want, "triangular") << label(s);
+        if constexpr (!TestFixture::kVendor) EXPECT_NE(want, "vendor") << label(s);
         std::string got;
         try {
             got = this->auto_choice(s);

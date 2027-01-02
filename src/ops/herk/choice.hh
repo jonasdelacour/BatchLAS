@@ -46,7 +46,7 @@ constexpr std::int64_t gram_slm_bytes(std::int64_t n) {  ///< the staged [KC][ti
     return std::int64_t(32) * gram_tile(n) * std::int64_t(sizeof(Scalar));
 }
 
-inline constexpr int kFoldWg = 256;  ///< fold_hermitian's work-group (expand_group_shape)
+inline constexpr int kFoldWg = 256;  ///< fold_triangle's work-group (expand_group_shape)
 inline constexpr int kTriangularWg = 256;  ///< syrk_triangular_tiles' \f$16 \times 16\f$ work-group
 template <typename Scalar>
 constexpr std::int64_t triangular_slm_bytes() {  ///< two staged \f$8 \times 128\f$ operand tiles

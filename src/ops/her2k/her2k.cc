@@ -42,7 +42,7 @@ Event launch(Queue& q, const Her2kChoice& c, const MV<Scalar>& A, const MV<Scala
         },
         [&](Fold) -> Event {
             if constexpr (select::native_backend<B> || B == Backend::ROCM)
-                return level3::gemm_fold<B, Scalar, /*TwoSided=*/true>(q, A, Bm, C, alpha, beta, uplo, transA);
+                return level3::gemm_fold<B, Scalar, /*TwoSided=*/true>(q, A, Bm, C, alpha, Scalar(beta), uplo, transA);
             else
                 throw batchlas::internal_error("her2k: fold is wired for native backends and ROCm only");  // can_run refuses it
         },

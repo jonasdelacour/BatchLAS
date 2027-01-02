@@ -106,6 +106,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   batch 128, in float up to order 107 and in complex float up to 75 (@ref perf_lu).
 - Faster `gemv` without transposition for one or a few wide matrices on GPUs: a new kernel, `split`. On an RTX 4090
   one 1024 x 1024 matrix takes about a third (float) or a quarter (complex float) of the older kernel's time.
+- Faster `syrk` and `syr2k` for one or a few matrices with a long inner size on GPUs: a new kernel family, `fold`. On an
+  RTX 4090 one 128 x 4096 product takes a quarter (float) or less (complex float 1/14) of the older kernels' time
+  ([measurements](perf/level3.md#level3-syrk-fold-measured-sm89)).
 - \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,
   `posv`, `potrs`, `potri` and `trsm` threw; `sytrf`, `sysv`, `sygvd` and `syfn` left `info` unwritten;
   on the CPU `potrf`, `getrf`, `syev` and `syevx` reported a negative `info`, because LAPACK refuses a
