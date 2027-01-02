@@ -440,12 +440,12 @@ template <class Scalar, class Real, class F> double left_residual(F A0, int m, i
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < m; ++i) w[std::size_t(p) * n + j] += std::conj(lc(U.at(b, i, p))) * lc(A0(i, j));
     const auto sv = [&](int p) { return static_cast<long double>(s[std::size_t(b) * ss + p]); };
-    long double worst = 0;
+    double worst = 0;
     for (int p = 0; p < k; ++p)
         for (int q = 0; q < k; ++q) {
             LC x = p == q ? LC(-sv(p) * sv(p)) : LC(0);
             for (int j = 0; j < n; ++j) x += w[std::size_t(p) * n + j] * std::conj(w[std::size_t(q) * n + j]);
-            worst = std::fmax(worst, std::abs(x));
+            worst = batchlas::verify::nanmax(worst, static_cast<double>(std::abs(x)));
         }
     return static_cast<double>(worst / std::max(sv(0) * sv(0), std::numeric_limits<long double>::min()));
 }
