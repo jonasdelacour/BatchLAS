@@ -193,8 +193,8 @@ TEST(RaceRules, EveryOpHasRulesThatParseAndNameCandidates) {
     EXPECT_EQ(race::rules_of("iluk"), nullptr);
 }
 
-// A CPU queue has rules for gemv, potri and spmm; every other op takes its last resort there.
-TEST(RaceRules, CpuQueuesHaveRulesForGemvPotriAndSpmmOnly) {
+// A CPU queue has rules for gemv, potri, spmm and sygst; every other op takes its last resort there.
+TEST(RaceRules, CpuQueuesHaveRulesForFourOpsOnly) {
     const race::RuleSet* gemv = race::rules_of("gemv", false);
     ASSERT_NE(gemv, nullptr);
     const auto gemv_first = [&](int out, int red, int batch, const char* dtype) {
@@ -223,6 +223,14 @@ TEST(RaceRules, CpuQueuesHaveRulesForGemvPotriAndSpmmOnly) {
     EXPECT_EQ(potri_order(33, 1024, "double"), alone);
     EXPECT_EQ(potri_order(128, 1024, "cfloat"), raced);
     EXPECT_EQ(potri_order(129, 1024, "cfloat"), alone);
+
+    const race::RuleSet* sygst = race::rules_of("sygst", false);
+    ASSERT_NE(sygst, nullptr);
+    const auto sygst_order = [&](int n) { return race::ranked(*sygst, "float", {{"itype", 1}, {"uplo", "L"}, {"n", n}, {"batch", 9}}); };
+    EXPECT_EQ(sygst_order(2), alone);
+    EXPECT_EQ(sygst_order(3), (std::vector<std::string>{"twosided", "vendor"}));
+    EXPECT_EQ(sygst_order(256).front(), "twosided");
+    EXPECT_EQ(sygst_order(257), alone);
 
     const race::RuleSet* set = race::rules_of("spmm", false);
     ASSERT_NE(set, nullptr);
@@ -506,12 +514,13 @@ TEST_F(RaceTest, AThrowingArmReleasesTheClock) {
     std::thread([&] { EXPECT_TRUE(race::enter(set, "gpu", "float", syev_key(100, 64), any).timed()); }).join();
 }
 
-TEST(RaceMode, UnsetRacesOnGpusAndGemvAndPotriOnCpus) {
+TEST(RaceMode, UnsetRacesOnGpusAndThreeOpsOnCpus) {
     ScopedEnvVar unset("BATCHLAS_SELECT", nullptr);
     EXPECT_EQ(race::mode("syev", true), race::Mode::race);
     EXPECT_EQ(race::mode("syev", false), race::Mode::rules);
     EXPECT_EQ(race::mode("gemv", false), race::Mode::race) << "a CPU queue races the ops with more than one arm";
     EXPECT_EQ(race::mode("potri", false), race::Mode::race);
+    EXPECT_EQ(race::mode("sygst", false), race::Mode::race);
     EXPECT_EQ(race::mode("spmm", false), race::Mode::rules) << "one arm";
     EXPECT_EQ(race::race_rules("gemv", false), race::rules_of("gemv", false));
     EXPECT_EQ(race::race_rules("syev", false), race::rules_of("syev"));

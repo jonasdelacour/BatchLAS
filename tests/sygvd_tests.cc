@@ -452,6 +452,9 @@ TYPED_TEST(SygvdTest, SaturatingBatchIsBitIdenticalToItemZeroAndWorkspaceIsExact
     for (const std::string& fam : this->sygvd_families())
         for (int n : {12, 40}) {
             select::ScopedPin<ops::sygvd::SygvdChoice> pin("sygvd", fam);
+            // A threaded BLAS need not round trsm alike for every item, which the host's `twosided` would show.
+            std::optional<select::ScopedPin<ops::sygst::SygstChoice>> host;
+            if (BK == Backend::NETLIB && select::kHasNetlib) host.emplace("sygst", ops::sygst::SygstChoice{ops::sygst::Vendor{}});
             auto g = this->gen(n, 1024, Uplo::Lower, 4242u + n, true);
             UnifiedVector<R> w;
             UnifiedVector<int32_t> info;

@@ -1,6 +1,6 @@
 # Rules and race: how a kernel is chosen {#design_rules_and_race}
 
-> **Status:** current · GPU queues race; CPU queues take the rules, except that gemv and potri race.
+> **Status:** current · GPU queues race; CPU queues take the rules, except that gemv, potri and sygst race.
 
 A short rule list per op is compiled into the library. On a GPU the caller's own calls settle the close cases while the program runs,
 so a new device needs no tuning run. `BATCHLAS_SELECT` picks the mode, `rules` or `race`. A pinned route and `can_run` behave the same in both.
@@ -11,7 +11,7 @@ so a new device needs no tuning run. `BATCHLAS_SELECT` picks the mode, `rules` o
 matches leads, and later matches fill in behind it. The first kernel that `can_run` accepts is the choice in `rules` mode. A rule can stand
 alone: with one kernel there is no race.
 
-The rules were fitted on GPUs, to timings from an RTX 4090, a Blackwell and an M5 Max. On a CPU queue only gemv, potri and spmm have rules, and
+The rules were fitted on GPUs, to timings from an RTX 4090, a Blackwell and an M5 Max. On a CPU queue only gemv, potri, spmm and sygst have rules, and
 every other op takes its last-resort order. her2k and sygvd were never timed, so their lists are the least certain. The vendor arms of
 orgqr, sygvd and sytrf call cuSOLVER once per matrix, so they race only up to batch 4 or near a shape one has won.
 
@@ -23,7 +23,7 @@ is a correct kernel, so no result is thrown away; the cost is that some early ca
 
 - Each arm runs once untimed (JIT, module load), then twice timed, or five times where the fastest arm takes under 0.2 ms. An arm 1.5x
   behind the leader after two timed runs leaves, or 8x behind after one. The fastest wins; within 3% the earlier arm does.
-- **On a CPU queue** (gemv, potri) the first eight times of each arm only drop clear losers.
+- **On a CPU queue** (gemv, potri, sygst) the first eight times of each arm only drop clear losers.
 - **A race pays its way.** Once a shape's race has lost 0.2 s, it may lose no more than its calls would have taken with the leader. The first
   runs of new arms share one such budget over all shapes, because a build that compiles each kernel at its first launch can lose seconds
   per arm.

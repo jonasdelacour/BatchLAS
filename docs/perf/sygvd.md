@@ -35,6 +35,8 @@ solves \f$ H C = S C \varepsilon \f$ (itype 1, `jobz = V`, `uplo = U`) per molec
 | sygvd | `compose` | `potrf(B)`, the failed-item identity, `sygst`, `syev`, a `trsm` or `trmm` back-transform, then the info merge |
 | sygvd | `vendor` | cuSOLVER or LAPACKE `?sygvd` per item; not `sygvd_factored` |
 
+On a CPU queue `sygst` races `twosided` against LAPACK's `?sygst` for orders 3 to 256 (`sygst_cpu` in `src/select/rules.cc`).
+
 Every child of `blocked`, `twosided` and `compose` is a public op, so `BATCHLAS_SYEV_ROUTE`, `BATCHLAS_TRSM_ROUTE` and the rest apply
 inside them. rocSOLVER's batched `?sygvd` is not wired, so ROCm runs `compose`.
 

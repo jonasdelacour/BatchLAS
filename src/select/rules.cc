@@ -204,6 +204,13 @@ constexpr std::array spmm_cpu{
     Rule{"", "vendor direct"},
 };
 
+// On a CPU queue. LAPACK's ?sygst calls a small BLAS routine per column, so two trsm beat it up to order 100 to 250.
+constexpr std::array sygst_cpu{
+    Rule{"n<=2", "vendor", true},
+    Rule{"n>256", "vendor", true},
+    Rule{"", "twosided vendor"},
+};
+
 constexpr std::array sygst{
     Rule{"n<=8 uplo=L n>2", "blocked:nb=32 blocked:nb=256 twosided blocked:nb=128"},
     Rule{"bytes<=4 n>32 n<=256", "twosided blocked:nb=64 blocked:nb=128"},
@@ -316,7 +323,8 @@ constexpr std::array sets{
 const RuleSet* rules_of(std::string_view op, bool gpu) {
     static constexpr std::array cpu{RuleSet{"gemv", "out:1 red:1 batch:1", 4, gemv_cpu, true},
                                     RuleSet{"potri", "n:3 batch:1", 2, potri_cpu, true},
-                                    RuleSet{"spmm", "m:1 nrhs:1 batch:1", 1, spmm_cpu}};
+                                    RuleSet{"spmm", "m:1 nrhs:1 batch:1", 1, spmm_cpu},
+                                    RuleSet{"sygst", "n:3 batch:1", 2, sygst_cpu, true}};
     for (const RuleSet& s : gpu ? std::span<const RuleSet>(sets) : cpu)
         if (s.op == op) return &s;
     return nullptr;

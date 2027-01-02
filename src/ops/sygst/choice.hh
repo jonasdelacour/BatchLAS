@@ -32,7 +32,7 @@ constexpr auto candidates() {
     return std::array<SygstChoice, 6>{Blocked{32}, Blocked{64}, Blocked{128}, Blocked{256}, TwoSided{}, Vendor{}};
 }
 
-/// The CPU (no rules) takes the library first; blocked needs a GPU.
+/// Without rules the library goes first; blocked needs a GPU.
 inline constexpr std::array<std::string_view, 3> kLastResort{"vendor", "blocked", "twosided"};
 
 inline constexpr select::OpSpec spec{Op::sygst, select::Lib::solver, select::Rules{kLastResort}};
