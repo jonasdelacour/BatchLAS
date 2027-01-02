@@ -56,7 +56,7 @@ cannot. RTX 4090, one matrix, \f$n=128\f$, \f$k=4096\f$, microseconds (2027-01-0
 | syr2k | cfloat | 2883 | 117 | 414 |
 
 It computes both triangles, so it loses, by up to 3.9x in float, to `triangular` from \f$n = 1024\f$, or from \f$n = 512\f$ with many
-matrices. The rules stop it at \f$n \le 512\f$ and a bound on \f$n^2\f$ times the batch.
+matrices. The rules start it above \f$k = 8\f$ and stop it at \f$n \le 512\f$ and a bound on \f$n^2\f$ times the batch.
 
 ## Level-3: the mirror family {#level-3-the-mirror-family}
 

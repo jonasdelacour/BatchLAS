@@ -225,16 +225,16 @@ constexpr std::array symm{
 };
 
 constexpr std::array syr2k{
-    Rule{"complex n<=512", "fold triangular vendor"},
+    Rule{"complex n<=512 k>8", "fold triangular vendor"},
     Rule{"complex", "vendor fold triangular"},
-    Rule{"n<=512 n*n*batch<=2097152", "fold triangular vendor"},
+    Rule{"n<=512 k>8 n*n*batch<=2097152", "fold triangular vendor"},
     Rule{"n>1024 batch>1", "triangular vendor"},
     Rule{"batch<=2 k>48", "vendor triangular"},
     Rule{"", "triangular vendor fold"},
 };
 
 constexpr std::array syrk{
-    Rule{"complex n<=512", "fold vendor gram triangular"},
+    Rule{"complex n<=512 k>8", "fold vendor gram triangular"},
     Rule{"complex", "vendor triangular fold"},
     Rule{"n<=512 k>64 n*n*batch<=1048576", "fold vendor gram triangular"},
     Rule{"bytes<=4 k<=512 n<=64", "gram triangular vendor fold"},

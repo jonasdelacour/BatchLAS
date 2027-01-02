@@ -586,16 +586,16 @@ TYPED_TEST(Syr2kCandidates, InvalidShapesThrowBeforeChoosing) {
 // their class fall back to Auto with a warning.
 TYPED_TEST(Syr2kCandidates, ClassWordsAndSpellings) {
     using T = typename TestFixture::T;
-    const Spec s{Uplo::Lower, Transpose::NoTrans, 40, 64, 1};  // batch 1, k > 48: the vendor's rule
+    const Spec s{Uplo::Lower, Transpose::NoTrans, 40, 64, 1};  // one small C, k > 8: fold's rule
     const bool routed = TestFixture::kNative || TestFixture::kVendor;
-    const std::string auto_pick = !routed ? "<no route>" : (TestFixture::kVendor ? "vendor" : "triangular");
-    const std::string native_pick = TestFixture::kNative ? "triangular" : auto_pick;
+    const std::string auto_pick = !routed ? "<no route>" : (TestFixture::kNative ? "fold" : "vendor");
+    const std::string vendor_pick = TestFixture::kVendor ? "vendor" : auto_pick;
     struct Want { const char* word; bool env; std::string pick; bool warns; };
     std::vector<Want> wants{{"auto", false, auto_pick, false},         {"auto", true, auto_pick, false},
-                            {" Auto ", true, auto_pick, false},        {"vendor", false, auto_pick, !TestFixture::kVendor},
-                            {"VENDOR", true, auto_pick, !TestFixture::kVendor},
-                            {"native", false, native_pick, !TestFixture::kNative},
-                            {"native", true, native_pick, !TestFixture::kNative}};
+                            {" Auto ", true, auto_pick, false},        {"vendor", false, vendor_pick, !TestFixture::kVendor},
+                            {"VENDOR", true, vendor_pick, !TestFixture::kVendor},
+                            {"native", false, auto_pick, !TestFixture::kNative},
+                            {"native", true, auto_pick, !TestFixture::kNative}};
     if constexpr (TestFixture::kNative) {
         wants.push_back({"triangular", false, "triangular", false});
         wants.push_back({" Triangular", true, "triangular", false});
