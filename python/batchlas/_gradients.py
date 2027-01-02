@@ -54,7 +54,7 @@ class _Cholesky(Function):
         factor, info = _run(linalg.cholesky, a, lower=lower, **options)
         ctx.save_for_backward(factor)
         ctx.mark_non_differentiable(info)
-        ctx.lower, ctx.options = lower, options
+        ctx.lower = lower
         return factor, info
 
     @staticmethod
@@ -64,8 +64,9 @@ class _Cholesky(Function):
         low, grad_low = (factor, grad) if ctx.lower else (factor.mH, grad.mH)
         half = (low.mH @ grad_low).tril()
         half.diagonal(dim1=-2, dim2=-1).mul_(0.5)
-        x = _run(linalg.solve_triangular, low, (half + half.mH) / 2, trans="c", **ctx.options)
-        x = _run(linalg.solve_triangular, low, x, side="right", **ctx.options)
+        # PyTorch's triangular solve: with ours, a training step takes twice as long on an RTX 4090.
+        x = torch.linalg.solve_triangular(low.mH, (half + half.mH) / 2, upper=True)
+        x = torch.linalg.solve_triangular(low, x, upper=False, left=False)
         return _for_used_items(x, grad), None, None
 
 
@@ -113,10 +114,8 @@ def eigh(a: torch.Tensor, b: Any = None, subset_by_index: Any = None, subset_by_
 class _Solve(Function):
     @staticmethod
     def forward(ctx: Any, a: torch.Tensor, b: torch.Tensor, trans: str, options: dict[str, Any]) -> Any:
-        factors, pivots, info = _run(linalg.lu, a, **options)
-        x = _run(linalg._lu_solve, factors, pivots, b, trans=trans, **options)
-        info = info.expand(x.shape[:-2]).clone()  # one matrix for many right-hand sides
-        ctx.save_for_backward(factors, pivots, x)
+        x, info = _run(linalg.solve, a, b, trans=trans, **options)
+        ctx.save_for_backward(a, x)
         ctx.mark_non_differentiable(info)
         ctx.plain, ctx.options = trans.lower().startswith("n"), options
         return x, info
@@ -124,8 +123,8 @@ class _Solve(Function):
     @staticmethod
     @_first_derivative_only
     def backward(ctx: Any, grad: torch.Tensor, _: Any) -> Any:
-        factors, pivots, x = ctx.saved_tensors
-        grad_b = _run(linalg._lu_solve, factors, pivots, grad, trans="c" if ctx.plain else "n", **ctx.options)
+        a, x = ctx.saved_tensors
+        grad_b, _ = _run(linalg.solve, a, grad, trans="c" if ctx.plain else "n", **ctx.options)
         grad_b = _for_used_items(grad_b, grad)
         grad_a = None
         if ctx.needs_input_grad[0]:
