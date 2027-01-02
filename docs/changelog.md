@@ -101,12 +101,14 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - `device::stedc` and `device::syevd` return 1 whenever the tridiagonal holds a NaN or an infinity.
 - Faster at odd and prime sizes on NVIDIA GPUs: eigenvectors of 105 x 105 matrices take about half the
   time. Some kernels ran one thread per work-group there, which also slowed `sygvd`, `orgqr` and `getri`.
-- Faster `getri`, and so `inv`, for small and medium matrices on GPUs: one kernel (`fused`) inverts a
-  matrix that fits in local memory. On an RTX 4090 it takes half the time of the older kernel, or less, at
-  batch 128, in float up to order 107 and in complex float up to 75 (@ref perf_lu).
 - Faster `potrf` of one or a few large matrices on GPUs (lower triangle): a new kernel, `tiled`. On an
   RTX 4090 one matrix of order 512 takes about 0.4 (float) and 0.3 (complex float) of the time the other
   native kernels take ([measurements](perf/potrf.md#potrf-the-tiled-tier)).
+- Faster `getri`, and so `inv`, for small and medium matrices on GPUs: one kernel (`fused`) inverts a
+  matrix that fits in local memory. On an RTX 4090 it takes half the time of the older kernel, or less, at
+  batch 128, in float up to order 107 and in complex float up to 75 (@ref perf_lu).
+- Faster `gemv` without transposition for one or a few wide matrices on GPUs: a new kernel, `split`. On an RTX 4090
+  one 1024 x 1024 matrix takes about a third (float) or a quarter (complex float) of the older kernel's time.
 - \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,
   `posv`, `potrs`, `potri` and `trsm` threw; `sytrf`, `sysv`, `sygvd` and `syfn` left `info` unwritten;
   on the CPU `potrf`, `getrf`, `syev` and `syevx` reported a negative `info`, because LAPACK refuses a
