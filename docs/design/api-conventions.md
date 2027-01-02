@@ -14,18 +14,9 @@ passes it to `f`:
 with_backend(ctx, [&](auto B) { return gemm<B.value, T>(ctx, ...); });
 ```
 
-- Only backends compiled into the build have a `case` (`CUDA`, `ROCM`, `SYCL`, `NETLIB`); any other,
-  including the reserved `Backend::MKL` and `Backend::MAGMA`, throws `batchlas::unsupported`
-  (`include/batchlas/blas/queue-dispatch.hh`).
-- `Backend::SYCL` is a GPU with no vendor library (AdaptiveCpp Metal). In a build without device
-  fp64 a `double` or `complex<double>` call on it throws `batchlas::unsupported` before dispatch
-  (`with_backend_for<T>`); the plain `with_backend` callable must not name those types for it.
-- Naming a backend never pins a kernel. Flat selection inside the entry point picks the kernel;
-  `BATCHLAS_<OP>_ROUTE` pins it. See [flat kernel selection](flat-kernel-selection.md) and
-  @ref op_kernels.
-- Two spellings: `gemm(ctx, ...)` takes the backend from the queue, `gemm<B>(ctx, ...)` fixes it.
-  Library code under `src/ops/` must use `<B>`, because the runtime spelling reads
-  `ctx.backend()` instead of the `B` the algorithm was instantiated for.
+- Only backends compiled into the build have a `case`; any other throws `batchlas::unsupported`.
+- Naming a backend never pins a kernel. `BATCHLAS_<OP>_ROUTE` pins it ([flat kernel selection](flat-kernel-selection.md)).
+- Two spellings: `gemm(ctx, ...)` takes the backend from the queue, `gemm<B>(ctx, ...)` fixes it. Library code under `src/ops/` must use `<B>`.
 
 ## api conventions: the variadic dispatch overload and its requires-clause
 
@@ -33,28 +24,17 @@ with_backend(ctx, [&](auto B) { return gemm<B.value, T>(ctx, ...); });
 `template <Backend Back, ...> R NAME(Queue&, ...)`, so callers write `NAME(ctx, ...)`.
 
 - It forwards a pack. The signature is not restated, and the primary's default arguments still apply.
-- The inner call always passes `Backend` explicitly, so it never re-enters the macro.
-- The requires-clause is mandatory. Without it the overload accepts any argument list, beats
-  more specific overloads, and fails inside its body. The probe uses `detail::kProbeBackend`.
-- Even constrained, the pack binds prvalues and non-const lvalues better than `const MA&`.
-  `getrf(ctx, A.view(), pivots)` therefore reaches `getrf<Backend>` past the option overload's
-  checks. Repeat checks on both overloads, and test per-call checks through the ordinary spelling.
+- The requires-clause is mandatory. Without it the overload accepts any argument list and fails inside its body.
+- Even constrained, the pack binds prvalues better than `const MA&`, so `getrf(ctx, A.view(), pivots)` reaches `getrf<Backend>` past the option
+  overload's checks. Repeat checks on both overloads.
 
 ## api conventions: shape checks live on both option overloads
 
-- Shape preconditions (`detail::require_square`, `require_same_rows`, `require_same_batch`,
-  `require_span_at_least`, `require_info_span`; `blas/options.hh`) throw `batchlas::invalid_argument`
-  (a `std::invalid_argument`). Environment, device and backend failures are `batchlas::error`
-  subclasses (a `std::runtime_error`).
-- Checks sit on both the deducing overload and `template <Backend B, ...>`.
-- Output spans use `>=`, not `==`. A caller may slice one arena across several calls.
-- `geqrf` has no squareness check. Every backend indexes `tau.data() + i * min(m, n)`, so a
-  shorter `tau` is read out of bounds.
-- `ormqr` also checks the order of `C` on `opts.side`, and `orgqr` that \f$m \ge n\f$: the host LAPACK
-  returns an error code for either, which the call does not report.
-- `gesvd` checks only `A`. A default-constructed `U` or `Vh` means `SvdVectors::None`.
-- Positional primaries in `blas/functions/*.hh` that take an explicit workspace are unchecked.
-  Native drivers under `src/ops/` call them per iteration.
+- Shape preconditions (`detail::require_square`, `require_same_rows`, `require_span_at_least`, ...; `blas/options.hh`) throw
+  `batchlas::invalid_argument`, on both the deducing overload and `template <Backend B, ...>`.
+- Output spans use `>=`, not `==`: a caller may slice one arena across several calls.
+- `geqrf` has no squareness check, and its `tau` must hold `min(m, n)` entries per item.
+- Positional primaries that take an explicit workspace are unchecked: native drivers call them per iteration.
 
 ## api conventions: a Matrix is a MatrixView
 
@@ -63,11 +43,7 @@ with_backend(ctx, [&](auto B) { return gemm<B.value, T>(ctx, ...); });
 accepts it (derived-to-base deduction), so every entry point and every `MatrixView` member takes
 it with no forwarder and no `.view()`.
 
-- The owning class holds the `UnifiedVector`s and re-points the view half (`bind()`) after every
-  allocation: constructors, copy, move and `Matrix::set_active_dims()`. A copy gets its own
-  backend handle; a move leaves the source empty.
-- Members the owning class redefines on purpose: `Matrix::fill(T)` waits, `Matrix::astype<U>()`
-  keeps the layout (the view's packs it), `Vector::operator[]` is a raw storage index.
+- The owning class holds the storage and re-points the view half after every allocation.
 - A generic parameter (`auto v`, `const T&`, a CTAD or braced context) takes the `Matrix` itself:
   by value that is a deep copy, and a catch-all `f(const T&)` beats `f(const MatrixView<T>&)`.
   Pass `.view()` there.
@@ -80,34 +56,19 @@ Checked spellings throw `batchlas::invalid_argument` naming the argument
 (`Queue::require_device_accessible`): by position from the dispatch macro, by name from option
 overloads (`BATCHLAS_CHECK_ARGS`, e.g. `gemm: A`).
 
-- Cost: one USM query per pointer argument, about 70 ns.
-- Not checked: an empty `Span`, and a view or vector that addresses no element (a zero extent or
-  batch). A default-constructed view is the spelling for an unused optional matrix, e.g.
-  `syevx(..., JobType::NoEigenVectors, MatrixView<T>(), params)`.
-- On a CPU device any non-null pointer passes: ordinary host memory is what its kernels read.
-- Off switch: `BATCHLAS_SKIP_POINTER_CHECKS=1`. It is honoured only when `BATCHLAS_ALLOW_UNSAFE_ENV`
-  is ON; otherwise the setting is false whatever the environment says.
-- It is an ordinary on/off variable: `=0`, `=false` or `=off`, and any unrecognised value, leave the
-  checks on. Before 2.1 `=false` and `=off` disabled them.
-- The setting is latched on first use (`detail::pointer_checks_enabled()`). A settings reload does
-  not reach it.
+- Not checked: an empty `Span`, and a view that addresses no element (`MatrixView<T>()` is the spelling for an unused optional matrix).
+- Cost: about 70 ns per pointer argument. On a CPU device any non-null pointer passes.
+- Off switch: `BATCHLAS_SKIP_POINTER_CHECKS=1`, honoured only when `BATCHLAS_ALLOW_UNSAFE_ENV` is ON and latched on first use.
 
 ## api conventions: two workspace spellings, never a defaulted span
 
 Option overloads come in pairs: one takes `Span<std::byte> ws`, the other leases scratch from the
 queue's arena, sized by the matching `*_buffer_size`.
 
-- Do not merge them with `Span<std::byte> ws = {}` and a null check. A `BumpAllocator` sizing pass
-  hands out non-null, unbacked pointers while the inputs stay real, so a null check cannot tell a
-  sizing pass from a caller's workspace (@ref design_workspace). A wrong guess runs kernels on live
-  data or on unbacked scratch; the damage shows up later, as non-convergence or a fault.
-- `getrf`, `getri`, `geqrf` and `orgqr` take no options and no workspace parameter. Their only
-  option-layer spelling is the arena one.
-- Sizing branches exactly as the call does. `ormqr` sizes with the same `block_size_hint`, and
-  `gesvd` takes the same Hermitian-or-general branch. Both sizing and running call `select::pick`
-  and `select::run`.
-- On an out-of-order queue, releasing an arena lease drains the queue. Pass your own span to stay
-  asynchronous. See `batchlas/util/workspace.hh`.
+- Do not merge them with `Span<std::byte> ws = {}` and a null check: a `BumpAllocator` sizing pass hands out non-null, unbacked pointers, so a null
+  check cannot tell a sizing pass from a caller's workspace (@ref design_workspace).
+- Sizing branches exactly as the call does.
+- On an out-of-order queue, releasing an arena lease drains the queue. Pass your own span to stay asynchronous.
 
 ## api conventions: T comes from the matrices, never from the option struct
 
@@ -131,14 +92,8 @@ A deleted overload taking `detail::EmptyBracesAreAmbiguous` makes the bare `{}` 
 
 A trailing `Span<int32_t> info` receives one `int32` per batch item: `0` for success, and for
 `potrf` a value `> 0` is the leading minor at which positive definiteness failed. It is the
-caller's USM, written in place.
-
-- An empty span means "no status wanted". A non-empty span shorter than the batch is rejected
-  (`detail::require_info_span`). Otherwise the backend writes to its own scratch and the caller
-  reads stale data, usually zeros, which look like "all factorised".
-- Every `linalg` factorisation and solve (`cholesky`, `lu`, `solve`, `solve_spd`, `inv`, `eigh`,
-  `svd`) always requests `info` and returns it in the result. At batch 16384 a single failed item
-  is otherwise invisible.
+caller's USM, written in place. An empty span means "no status wanted"; a non-empty span shorter than the batch is rejected. Every
+`linalg` factorisation and solve requests `info` and returns it in the result.
 
 ## api conventions: the linalg layer
 
@@ -147,43 +102,26 @@ caller's USM, written in place.
 - Qualify every forwarding alias as `\::batchlas::`. An unqualified `inv` inside `linalg::inv`
   recurses forever. Inside `batchlas::linalg`, `detail::` means `linalg::detail`, so write
   `\::batchlas::detail::require_square`.
-- Pivots and workspace come from the arena or move into the result. `~Matrix` and
-  `~UnifiedVector` free USM without waiting, so a wrapper that owns a local copy of `A` (`svd`,
-  `solve`, `solve_spd`, `solve_symmetric`, `inv`, the full `eigvalsh`, the generalized `eigh`) waits
-  before returning.
-- A batch mask on any operand is the call's mask: `detail::shared_mask` finds it, and every work copy
-  and result carries it. Results are zeroed first (`detail::result`, `detail::per_item`), so an
-  inactive item never exposes uninitialised memory.
-- `MatmulOptions` is not `GemmOptions`. `matmul` allocates `C`, so a caller `beta` would read
-  uninitialised memory, and the field is left out.
-- `svd` calls the positional spelling because `GesvdOptions` has no `info` field. `eigh` calls the positional `syev` too, and
-  keeps the squareness check that spelling would otherwise lose.
-- Option structs are reused, not mirrored: `solve_triangular` takes `TrsmOptions`, `svd` takes
-  `GesvdOptions`, the subset `eigh` takes `SyevxParams`.
+- `~Matrix` and `~UnifiedVector` free USM without waiting, so a wrapper that owns a local copy of `A` waits before returning.
+- A batch mask on any operand is the call's mask. Results are zeroed first, so an inactive item never exposes uninitialised memory.
+- `MatmulOptions` has no `beta`: `matmul` allocates `C`. Other option structs are reused, not mirrored.
 
 ### api conventions: linalg wrappers order their own launches
 
 A wrapper that launches more than once (copy, then factor) runs its body through
 `detail::on_in_order_queue` (`batchlas/util/sycl-device-queue.hh`), the mechanism the multi-launch
-drivers use. On an out-of-order `Queue` the factorisation would otherwise read the copy before it is
-written. Guard: `LinalgWrappers.OutOfOrder*` in `tests/linalg_layer_tests.cc`. The Hermitian
-wrappers mirror the named triangle onto their copy (`hermitize`), a guard from before the syev and
-gesvd drivers read only the named triangle ([defect 14](known-defects.md#defect-14-the-hermitian-drivers-read-the-unreferenced-triangle)).
+drivers use. On an out-of-order `Queue` the factorisation would otherwise read the copy before it is written. Guard:
+`LinalgWrappers.OutOfOrder*`.
 
 ### api conventions: linalg::solve keeps its Transpose branch
 
 `gesv` takes only `NoTrans`. `Trans` and `ConjTrans` use the hand-composed `getrf` + `getrs`.
-Do not flatten the branch.
-
-- `gesv` chooses between its fused `tiny` kernel and the `blocked` composition through its own
-  table (`src/ops/gesv/gesv.cc`). Do not copy that choice into `batchlas::linalg`.
-- An empty problem never reaches selection: `n = 0` or `batch = 0` is a no-op, `nrhs = 0` only factors.
+Do not flatten the branch. An empty problem is a no-op.
 
 ### api conventions: linalg::solve_spd is a separate entry point
 
-`solve_spd` is spelled on `posv`. `solve` (LU with partial pivoting) is backward stable for any
-nonsingular `A`. `solve_spd` costs about half the arithmetic but makes the SPD claim the caller's.
-A non-positive-definite item gives an undefined `x`, as LAPACK `?POSV` does, and a non-zero `info`.
+`solve_spd` is spelled on `posv`. It costs about half the arithmetic of `solve` but makes the SPD claim the caller's; a
+non-positive-definite item gives a non-zero `info`.
 
 ## api conventions: cond generators default to CGS2
 
@@ -197,25 +135,13 @@ non-finite. Householder leaves some items singular. Neither reliably hits the re
 The `random_*_with_log10_cond_metric` generators in `blas/extra.hh` have no
 `BATCHLAS_DISPATCH_ON_QUEUE`. Their `T` is non-deduced, so the macro would create an overload that
 can never be selected. Call them as
-`f<Backend, T>(...)`; see [which spelling each entry point takes](../cpp-api.md#which-spelling-each-entry-point-takes).
+`f<Backend, T>(...)`.
 
 ## api conventions: bitwise repeatability under a pinned route
 
-Two calls with identical arguments (the same input bits, `ld`, batch `stride`, batch size, `uplo`
-and jobz) return the same bits when they run on the same device, under the same route and from the
-same build. The route is the same under a pin (`BATCHLAS_<OP>_ROUTE`, `select::ScopedPin`), or under
-Auto with `BATCHLAS_SELECT=rules` and the same settings. A race, the default on GPU queues, changes the
-route between calls until it settles, a different device can change it too, and a different route gives different rounding. Nothing is promised across
-devices, builds, compilers or vendor-library versions.
+Two calls with identical arguments (the same input bits, `ld`, `stride`, batch size) return the same bits when they run on the same device,
+under the same route and from the same build. Pin the route, or use `BATCHLAS_SELECT=rules`: a race changes the route between calls until it
+settles. Nothing is promised across devices, builds, compilers or vendor-library versions.
 
-- **Tested:** `SyevTest.PinnedRouteIsBitwiseRepeatable` and its heavy-tier
-  `...AtSaturatingBatch` (`tests/syev_tests.cc`) pin `cta`, `blocked` and `two_stage` (batch 64
-  and 1024), both `uplo`, both jobz, four dtypes, and `memcmp` the eigenvalues and the buffer. A
-  1-ulp perturbation per route fails exactly that route's cases. The vendor family is not covered.
-- **Why it holds for syev:** its kernels use no floating-point atomics; the only atomics are
-  integer (the `info` `fetch_max` and the grid-barrier word in `latrd_lower_panel.cc`), and every
-  reduction has a fixed order for a given work-group size, which the route and device fix.
-- **Other ops:** untested. Floating-point atomic sums break the property and exist in the native
-  `spmm` scatter (`src/ops/spmm/kernels/spmm_native.cc`), the LOBPCG projections
-  (`src/ops/syevx/kernels/syevx_lobpcg.cc`) and the column sums of `norm`
-  (`src/util/lange_norm.cc`, work-group local): those results may differ in the last bits between runs.
+Tested for syev only (`SyevTest.PinnedRouteIsBitwiseRepeatable`). Floating-point atomic sums break the property in the native `spmm` scatter,
+the LOBPCG projections and the column sums of `norm`.

@@ -77,20 +77,12 @@ sh .github/ci/run_local_checks.sh [PREFIX]         # touched cmake/, include/ or
 - `scripts/b`: named targets only (none = exit 64), `-j8` cap (`BATCHLAS_ALLOW_WIDE=1` lifts it),
   memory admission (§7), exit 70 when a requested binary is missing, log in `<build>/logs/`.
 - `scripts/gate.sh` owns two persistent trees: `build-gate` (full targets, full ctest, ledger diff)
-  and `build-gate-vf` (vendor-free, `-LE slow`), both relinking every executable
-  (`BATCHLAS_LINK_DEPENDS_NO_SHARED=OFF`). It holds the build lock through ctest and sets
-  `ONEAPI_DEVICE_SELECTOR` (§8). After both builds it runs the two ctests at once, vf on the
-  first visible GPU and full on the second, each serial with `DPCPP_CPU_NUM_CUS`=cores/2 and its
-  own `TMPDIR`; without `CUDA_VISIBLE_DEVICES` it skips busy GPUs as `ctest_gpus.sh` does.
-  `CUDA_VISIBLE_DEVICES=0`, one idle GPU, a busy box (load above `BATCHLAS_GATE_MAX_LOAD`, default
-  cores/4, or a process above 200% CPU) or `--serial` runs them one after the other. Ctrl-C
-  kills both ctests. Read the peak RSS line
-  (`<tree>/gate/rss.tsv`, `docs/ci.md`). Seed a missing gate tree only from a `dev-tests` tree
-  (plain `build/` differs in `BATCHLAS_ALLOW_UNSAFE_ENV`). Never `--parallel` (§8) here: it was
-  validated only on threadripper02, where `scripts/agent/dispatch.sh` now forbids it.
-- `run_local_checks.sh PREFIX` adds the `--package` checks CI cannot run (needs
-  `cmake --install build --prefix PREFIX`); `ctest -R '^consumer_package_tests$'` builds
-  `examples/consumer/` against an install.
+  and `build-gate-vf` (vendor-free, `-LE slow`). It holds the build lock through ctest, sets
+  `ONEAPI_DEVICE_SELECTOR` (§8), and runs the two ctests side by side on two idle GPUs, or one after the
+  other (`--serial`, one GPU, a busy box). Seed a missing gate tree only from a `dev-tests` tree. Never
+  `--parallel` here. Peak memory: `<tree>/gate/rss.tsv` (`docs/ci.md`).
+- `run_local_checks.sh PREFIX` adds the package checks CI cannot run (needs
+  `cmake --install build --prefix PREFIX`).
 
 ## Known Pitfalls
 
@@ -141,51 +133,32 @@ sh .github/ci/run_local_checks.sh [PREFIX]         # touched cmake/, include/ or
 
 Findings and before/after tables: @ref design_build_performance.
 
-- **Device-link-bound.** The unit of device linking is the `.so` (`ls build/src/*.so`): one changed
-  object re-runs `sycl-post-link`, ptxas and CPU AOT for every object in its library, and `-j`
-  cannot shorten it. One-line edits rebuild in 12-22 s (small `.so`) to 200-275 s (cta, posv, gemm
-  kernels); a fresh tree ~5 min with a warm ccache (4090 box, 2026-10-24). Critical path: the
-  `libbatchlas_sycl` relink (194 s) and headers ~280 of 318 objects include (`matrix.hh` & co).
-- **CPU AOT** was 942 of 1,186 CPU-seconds of the old `libbatchlas_sycl` link: kernels whose every
-  native `can_run` arm needs `d.is_gpu` go in a `NO_CPU_TARGETS` library; a TU a CPU queue can run
-  (gemm, gemv, spmm, NETLIB) keeps its CPU image, so gemm's reg/wide rows are shard TUs
-  (`BATCHLAS_GEMM_SHARDS`; a `static_assert` catches an unsharded row).
-- **Fast-loop options** default on (table in @ref guide_build): `BATCHLAS_SYCL_GLOBAL_OFFSET=OFF`
-  (no `_with_offset` twins, ~half of every NVPTX link), `BATCHLAS_PRIVATE_TMPDIR=ON` (leaked device
-  temporaries filled a tmpfs `/tmp`; `rm -rf <build>/.tmp` is safe while no build runs),
-  `BATCHLAS_LINK_DEPENDS_NO_SHARED=ON` (no executable relinks; links are `-z now`, so a removed
-  symbol fails at load), `CMAKE_BUILD_RPATH_USE_ORIGIN=ON` (a seeded tree loads its own `.so`).
+- **Device-link-bound.** One changed object re-links every object in its `.so`, and `-j` cannot shorten
+  that: 12-22 s for a small library, 200-275 s for cta, posv and the gemm kernels, ~5 min for a fresh
+  tree with a warm ccache (4090 box).
+- **CPU images** dominate link time. Kernels whose every native `can_run` arm needs `d.is_gpu` go in a
+  `NO_CPU_TARGETS` library; what a CPU queue can run (gemm, gemv, spmm, NETLIB) keeps its CPU image, and
+  gemm's rows are sharded (`BATCHLAS_GEMM_SHARDS`).
+- **Fast-loop options** default on (table in @ref guide_build). `rm -rf <build>/.tmp` is safe while no
+  build runs. Executables do not relink, so a removed symbol fails at load.
 - **New trees**: `scripts/seed_build_tree.sh SRC DST` (9 s) before editing, from a tree with the
   same preset (`--allow-dirty` for a dirty seed). `scripts/prewarm_cache.sh --print-cron` keeps
   ccache warm for origin/main. Reconfigure an existing tree rather than configuring a fresh one.
-- **Disk**: a tree is 1-3 GB and 50 forgotten ones filled the 4090 box. `scripts/b` lists every tree it
-  builds from nothing, `seed_build_tree.sh` every tree it makes, and `scripts/build_trees.py` empties a
-  listed tree (objects, libraries, programs, `.tmp`; logs and results stay) when its job ends, after 3
-  days without use, or after 6 hours once all exceed 40 GB. Start an unattended job with
-  `scripts/build_trees.py run -- CMD`: its trees go when it ends, fails or is stopped. End a task with
-  `scripts/build_trees.py empty <worktree>`. For a tree needed longer: `keep TREE`. A tree that plain
-  `cmake --build` or `ninja` fills is not listed: use `scripts/b`, or `build_trees.py add TREE`. Rules: @ref dev_ci, "Disk space".
-- **Cap at `-j8`**: heavy SYCL TUs exceed 14 GB. RAM is the only limit on concurrent builds:
-  `scripts/b` admits a build while `MemAvailable` >= `BATCHLAS_ADMIT_MEM_GB` (36), staggers starts
-  by `BATCHLAS_ADMIT_RAMP_S` (120 s), and below `BATCHLAS_PAUSE_MEM_GB` (10) SIGSTOPs all but the
-  oldest until `BATCHLAS_RESUME_MEM_GB` (24). `BATCHLAS_BUILD_LOCK_MODE=exclusive` (the default
-  where there is no `/proc/meminfo`, i.e. macOS) is one build per box; `scripts/gate.sh` always
-  takes the exclusive lock.
-- **ccache** (`BATCHLAS_USE_CCACHE`, on when `ccache` is on `PATH` or in `~/.local/bin`): the
-  generated `<build>/batchlas-ccache` wrapper lets a second tree hit the first tree's cache
-  (187/196 hits). Misses are TUs with an absolute path in a `-D`. Links are never cached.
+- **Disk**: a tree is 1-3 GB. `scripts/b` and `seed_build_tree.sh` list the trees they make, and
+  `scripts/build_trees.py` empties a listed one (logs and results stay) when its job ends, after 3 days
+  without use, or after 6 hours once all exceed 40 GB. Unattended job: `scripts/build_trees.py run -- CMD`.
+  End of a task: `scripts/build_trees.py empty <worktree>`. Needed longer: `keep TREE`. Filled by plain
+  `cmake --build`: `add TREE`. Rules: @ref dev_ci, "Disk space".
+- **Cap at `-j8`**: heavy SYCL TUs exceed 14 GB. `scripts/b` admits a build while `MemAvailable` is at
+  least `BATCHLAS_ADMIT_MEM_GB` (36) and pauses all but the oldest below `BATCHLAS_PAUSE_MEM_GB` (10).
+  `BATCHLAS_BUILD_LOCK_MODE=exclusive` (default on macOS) is one build per box.
+- **ccache** is on when installed; a second tree hits the first one's cache. Links are never cached.
 - **GPU-only iteration**: `-DBATCHLAS_CPU_TARGET=none` (`dev-gpu*` presets; 248 s cold vs 284-334 s)
   lacks the NETLIB/CPU instantiations, so it is never the gate. Vendor-free builds only at the gate.
-- `BATCHLAS_SYCL_LINK_JOBS` (`auto` = cores, 4..32): a link costs the sum of its batch maxima; a
-  one-module `.so` gains nothing. Profile per module by replaying the driver's `-###` stages.
-- **x86 AOT flake**: the Intel CPU runtime's `sycl-kernel-reduce-cross-barrier-values` pass, run
-  by opencl-aot in every `spir64_x86_64` link, corrupts the heap at random on barrier kernels
-  (`malloc(): unsorted double linked list corrupted`, SIGSEGV, SIGALRM, a 40-min spin) at any
-  `BATCHLAS_SYCL_LINK_JOBS`, with either runtime (2026.22 often, 2025.20 once seen). Links run with
-  `CL_CONFIG_LLVM_OPTIONS=-opt-disable=<that pass>` (RULE_LAUNCH_LINK) when a configure probe shows
-  the runtime takes it: 2026.22 does, 2025.20 rejects the option and stays exposed. With 2026.22 a
-  `device_lapack_sygst_tests` module failed 4/12 runs and single `device_lapack_chol_tests` kernels
-  3/500; with the pass off, 0/12 and 0/1000. Per-kernel splitting does not help; ASLR off hides it.
+- `BATCHLAS_SYCL_LINK_JOBS` (`auto` = cores, 4..32); a one-module `.so` gains nothing.
+- **x86 AOT flake**: one pass of the Intel CPU runtime corrupts the heap at random when it links barrier
+  kernels (`malloc(): unsorted double linked list corrupted`, SIGSEGV, or a 40-minute spin). The build
+  turns the pass off where the runtime accepts that (2026.22 does, 2025.20 does not): rerun the link.
 - `cmake --build --target A B C` can exit 0 and skip links: `scripts/b` checks (exit 70); by hand
   `test -x build/tests/<name>`.
 - Time a rebuild by appending a line, not `touch` (a ccache hit times only the link).
@@ -214,14 +187,9 @@ Findings and before/after tables: @ref design_build_performance.
   `X_slow` too. Both tiers fold onto `X::` in the ledger.
 - **Full-target tree on the 4090 box**: `ONEAPI_DEVICE_SELECTOR='cuda:*;opencl:cpu'` and
   `CUDA_VISIBLE_DEVICES=0`, else CPU backends land on `native_cpu` ("No kernel named").
-- **`scripts/ctest_gpus.sh`** (ctest's arguments) runs one test per GPU slot from
-  `<build>/ctest_resources.json` (`BATCHLAS_TEST_GPUS`, `BATCHLAS_TEST_GPU_SLOTS` default 2; only
-  with a `[cuda:gpu]` at configure). threadripper02, 4x RTX PRO 6000, `-LE slow`: 469 s serial,
-  126 s at 1 slot/GPU, 78 s at 2. Those GPUs are now hidden from agents (GPU load crashed the box)
-  and the 2x4090 box was OOM-killed beside a build or a second ctest (`docs/ci.md`), so each gate
-  ctest stays serial; the two trees overlap only after both builds, under the lock (§6).
-- A process that sees several GPUs is slow (threadripper02: 132 s with 4 visible, 18 s with 1;
-  cause unknown): run a binary by hand with `CUDA_VISIBLE_DEVICES=<n>`.
+- **`scripts/ctest_gpus.sh`** (ctest's arguments) runs one test per GPU slot (`BATCHLAS_TEST_GPUS`,
+  `BATCHLAS_TEST_GPU_SLOTS`). Not for the gate: the 2x4090 box ran out of memory beside a second ctest.
+- Run a binary by hand with `CUDA_VISIBLE_DEVICES=<n>`: a process that sees several GPUs is slow.
 - `BATCHLAS_TEST_BACKEND=CUDA` / `BATCHLAS_TEST_FLOAT_TYPE=float` turn the other instantiations
   into GTEST_SKIPs: same case list, coverage silently gone.
 - **main is not green.** Compare failing test **names**, never counts, against
@@ -254,31 +222,19 @@ dozen times. Every new or rewritten test needs:
 11. Verify with `batchlas::verify` (`EXPECT_VERIFY(T, Check::kind, n, value)`,
     `tests/test_utils.hh`; @ref design_verification); no local residual or tolerance helpers.
 
-**Writing fast tests.** Kernels under test were 4-7% of wall in the slowest gate cases (2026-10
-audit); the harness took the rest. Keep every guard above and spend nothing beside it:
+**Writing fast tests.** Keep every guard above and spend nothing beside it:
 
-1. Observe in-process. A threadsafe death-test child replays the body up to its call and pays
-   0.5-1.4 s of startup, so reading state through children is quadratic. If one is unavoidable:
-   one per TEST, as its first statement.
-2. Generate a deterministic input once per test (cache by type, n, batch, seed); copy and
-   re-poison it per axis value. A graded fill at \f$n \ge 1024\f$ costs 12-46 s.
-3. Prefer a device-side check against `usm_bulk::Pristine` (reps on the host, buffer written by
-   device copies) to host loops over `malloc_shared`. Bulk copies are no free win on the 4090
-   box: a `q.memcpy` out of shared pages the host wrote and no kernel touched migrates them to the
-   device first (an ormqr guard check moved 22 GB to read 4 KB), a pageable host <-> shared
-   copy runs at ~0.9 GB/s, while the host faults touched pages back at ~20 GB/s. Download only
-   the bytes you read; `usm_bulk::download` uses pinned scratch. ABBA a conversion before keeping it.
-4. Allocate outside loops: one problem or workspace per test at the largest size, poisoned per
-   run. No per-candidate rebuild of an identical problem; no `UnifiedVector` copy-assign in a hot
-   loop (it builds a `sycl::queue`).
+1. Observe in-process. A death-test child costs 0.5-1.4 s: at most one per TEST, as its first statement.
+2. Generate a deterministic input once per test (cache by type, n, batch, seed) and copy it.
+3. Prefer a device-side check against `usm_bulk::Pristine` to host loops over `malloc_shared`, and download
+   only the bytes you read.
+4. Allocate outside loops: one problem or workspace per test at the largest size, poisoned per run. No
+   `UnifiedVector` copy-assign in a hot loop (it builds a `sycl::queue`).
 5. Verify in batch: one `EXPECT_VERIFY` over all items; per-item loops only to name failures.
-6. Saturating batches (guard 5) generate a few representatives (`period` 1-7) and copy them; no
-   RNG draw per item.
-7. Drop an axis or a backend only after reading the predicate or kernel that ignores it (NETLIB
-   ignores `cta_*`); four "independent" axes in the audit were not.
-8. Budget: a quick case over ~2 s or a binary over ~15 s goes to `heavy`/`slow` with a reason in
-   `tests/CMakeLists.txt`. Time from per-case gtest XML or the gate junit, never
-   `CTestCostData.txt` (a serial ctest skews it). No assertion-free cases in ctest.
+6. Saturating batches (guard 5) copy a few representatives; no RNG draw per item.
+7. Drop an axis or a backend only after reading the predicate or kernel that ignores it.
+8. A quick case over ~2 s or a binary over ~15 s goes to `heavy`/`slow` with a reason in
+   `tests/CMakeLists.txt`. Time from per-case gtest XML or the gate junit. No assertion-free cases.
 
 ## 9. Architecture: Routing and Dispatch
 
@@ -337,7 +293,7 @@ and race: @ref design_rules_and_race.
   objects held in statics (destruction after the runtime hangs).
 - Host pivots are 1-based int64 on every backend and route; int32 vendor calls go through
   `src/backends/pivot_width.hh`. Device-API pivot operands are a `Vec` of `int` or `std::int64_t`.
-- In-kernel `batchlas::device` ops follow the conventions C1-C11 of @ref guide_device_api (netlib
+- In-kernel `batchlas::device` ops follow the conventions C1-C11 of @ref design_device_la (netlib
   name and argument order, ws then opts then live, `int info`, one `buffer_size<R, Tier, T>`);
   write a call from its launch frame and the checked programs in `examples/device/`, and read
   an exact signature on the generated @ref design_device_la_api page, never from memory. Design
@@ -349,10 +305,8 @@ and race: @ref design_rules_and_race.
 - **Compare and tune only at saturation, batch >= 128** (doubling the batch buys <10% per item);
   batch 1 does not matter. Still profile across batch: a work-group count equal to the batch is a
   bug.
-- **Time cold operands**: the minibench harnesses reset, scrub L2 (`bench::scrub_l2`), wait, then
-  time one call per sample (`protocol=lean-cold`). L2-warm `lean` data read up to 1.9x (gemm) or 3x
-  (gemv) fast below the L2 edge
-  (`docs/perf/batch-sensitivity.md#batch-sensitivity-the-cold-protocol`).
+- **Time cold operands**: the minibench harnesses do (`protocol=lean-cold`). L2-warm data read up to 1.9x
+  (gemm) or 3x (gemv) fast (`docs/perf/batch-sensitivity.md#batch-sensitivity-the-cold-protocol`).
 - **Do not tune or optimise FP64 on a 1:64 GPU** (sm_89, sm_120): keep it correct, skip it in
   retunes (`--dtype float,cfloat`), defer its performance to 1:2 hardware or the CPU backend.
 - **One measuring process on the box at a time**, whatever the device pin (5.5x errors with stable
@@ -372,14 +326,11 @@ and race: @ref design_rules_and_race.
   in their own TU). Check an argument is used: time scales with it.
 - Sanity anchors (RTX 4090): FP32 SGEMM ~47-54 TFLOP/s (~80 means TF32), FP64 ~1.44 TFLOP/s, DRAM
   ~950 GB/s achievable; cuBLAS gemv is at the DRAM roof. A cost non-monotonic in n is a routing bug.
-- nsys sees cuBLAS kernels, `BATCHLAS_KERNEL_TRACE` does not. Also: `BATCHLAS_KERNEL_TRACE_PATH`,
-  `BATCHLAS_GESVD_PROFILE=1`, `BATCHLAS_TUNE_*` (A/B a constant without a rebuild), `BATCHLAS_BENCH_*`.
-- Confirm a GEMM at \f$\beta = 1\f$ with a strided `ld` (panel updates carry the parent's `ld`).
-  Pin one kernel with `BATCHLAS_GEMM_ROUTE=<spelling>` (`reg:m=128:n=128:k=8:u=1`, `wide:m=64:n=64:k=16`,
-  `splitk:m=16:n=16:k=16:s=4`, `small`, `tiled`, `direct`); compare kernels with
-  `select_pilot_benchmark`.
-- benchviz (`python3 benchmarks/benchviz`) measures *its checkout's* `build/`: run `benchviz info`
-  first. Its batchlas arm pins the native walk. Figures follow `benchmarks/benchviz/style.py`.
+- nsys sees cuBLAS kernels, `BATCHLAS_KERNEL_TRACE` does not. `BATCHLAS_TUNE_*` A/Bs a constant without
+  a rebuild.
+- Confirm a GEMM at \f$\beta = 1\f$ with a strided `ld` (panel updates carry the parent's `ld`). Pin one
+  kernel with `BATCHLAS_GEMM_ROUTE=<spelling>`.
+- benchviz (`python3 benchmarks/benchviz`) measures *its checkout's* `build/`: run `benchviz info` first.
 - Raw grids go in `benchmarks/results/` (Git LFS: `git lfs install` on every machine, or CI's
   `check_lfs_pointers.py` fails); older evidence at tag `perf-evidence/vendor-independence`.
 - `include/batchlas/tuning_params.hh` is checked in, tuned on float only (`evaluation/tuning/`):
@@ -410,17 +361,12 @@ and race: @ref design_rules_and_race.
 - CTA kernels are capped at \f$n \le 32\f$ (the sub-group width).
   `STEDC_RECURSION_THRESHOLD = 32` is that invariant, not a tuning constant (a leaf with \f$n \ge 33\f$ falls to `steqr_wg`, 14x
   cliff).
-- Byte-counting traffic models miss serial recurrences: check the critical path first.
-- Open: the latrd panel symv is L1-over-fetch-bound (12-16x); a single-read symv is the open 2.7x.
 
 **Ruled out: do not retry without a new idea**
 
 | Alternative | Result | Verdict |
 | --- | --- | --- |
-| Ninja | Makefile null build is already 0.07 s | no gain |
-| lld, PCH, unity builds | driver cannot emit a PCH; unity builds collide kernel names | dead |
-| `-fno-sycl-rdc`, explicit `-fsycl-device-code-split` | measured, no gain (@ref design_build_performance) | dead |
-| Cutting one edge of a header cycle | the umbrella header cuts both edges | dead |
+| Ninja, lld, PCH, unity builds, `-fno-sycl-rdc`, explicit device-code split | no gain or impossible | dead |
 | Plain `CMAKE_CXX_COMPILER_LAUNCHER=ccache` | 3/196 cross-tree hits (wrapper: 187/196) | use the wrapper |
 | CTA eigensolver above \f$n = 32\f$ | 85-211x slower | dead |
 | Block Jacobi as a speed path | 2-11x slower | accuracy-only opt-in |
@@ -460,11 +406,8 @@ and race: @ref design_rules_and_race.
 
 Hosts, cores, memory, GPUs and per-host rules: `scripts/agent/dispatch.sh` (`hosts`, `rules_of`).
 
-- 4090 box: no ROCm headers; MAGMA 2.10 Release/sm_89 at `~/magma/build-rel89`; system OpenBLAS
-  0.3.32 (passes the dgemm check). Device 0 drives the display (harmless under light graphics
-  load); device 1 is often the other user's. Check `nvidia-smi` before timing; coordinate reboots.
-- `perf` and `gdb -p` do not work there (use the UR trace); unattended-upgrades is not blacklisted
-  for `nvidia-*`, so driver mismatches recur (Known Pitfalls).
+- 4090 box: no ROCm headers. Device 0 drives the display; device 1 is often the other user's. Check
+  `nvidia-smi` before timing; coordinate reboots. `perf` and `gdb -p` do not work there.
 - threadripper02 is CPU/build only; its GPUs are hidden from agents.
 
 **New machine**, before trusting a result: `sycl-ls` shows the GPU; configure prints the right

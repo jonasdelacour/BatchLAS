@@ -20,6 +20,7 @@ set(EXTRA_SOURCES
     elementwise.cc
     slogdet.cc
     lstsq.cc
+    solve_banded.cc
     matrix_checks.cc
 )
 

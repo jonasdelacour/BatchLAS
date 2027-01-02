@@ -191,6 +191,30 @@ class Identity(Rule):
         return call(*operands, **options), cuts + [None] * self.status
 
 
+class Banded(Identity):
+    """solve_banded: one row per diagonal, so only columns are added. Cells outside a small matrix lie inside
+    the padded one."""
+
+    square = False
+
+    def __init__(self):
+        super().__init__(second=True)
+
+    def check(self, a, b, options):
+        if a[0] != options["kl"] + options["ku"] + 1:
+            return "ab needs one row for each of the l + u + 1 diagonals"
+        if b[0] != a[1]:
+            return "b does not fit ab"
+
+    def solve(self, call, a, b, options):
+        rows, cols = np.ogrid[:a.shape[0], :a.shape[1]]
+        size = a.cols[:, None, None]
+        a.array[cols + rows - options["ku"] >= size] = 0
+        a.array[:, options["ku"]][np.arange(a.shape[1]) >= a.cols[:, None]] = 1
+        cuts = (_first(b.rows), [0] * len(b.rows) if b.vector else _first(b.cols))
+        return call(a.array, b.array, **options), [cuts, None]
+
+
 class FromLU(Identity):
     """lu_solve: the added rows stay where they are, so each is its own pivot."""
 

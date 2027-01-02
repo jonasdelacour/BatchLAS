@@ -15,7 +15,7 @@ every measurement behind a routing decision).
 
 - **Releases**: what changed in each one, breaking changes included, is in the
   [changelog](../docs/changelog.md), and what 2.x keeps stable in
-  [versioning and compatibility](../docs/cpp-api.md#versioning-and-compatibility). Tests with known
+  [versioning and compatibility](../docs/guide/compatibility.md). Tests with known
   failures per toolchain are tracked in `tests/known-failures*.txt` ([CI](../docs/ci.md)).
 - **Scalar types**: `float`, `double`, `std::complex<float>`, `std::complex<double>`.
 - **SYCL implementations**: DPC++ (`intel/llvm` built with CUDA) and AdaptiveCpp 25.10
@@ -129,7 +129,7 @@ w, v, info = linalg.eigh(x + x.mT)                   # three tensors on the same
 
 The in-kernel API (`batchlas::device`: BLAS and LAPACK called from your own kernels) needs no
 build at all: `-I BatchLAS/include` plus your SYCL flags
-([header-only use](../docs/cpp-api.md#the-device-api-without-building-batchlas),
+([header-only use](../docs/guide/device-api.md),
 [examples/device/](https://github.com/jonasdelacour/BatchLAS/tree/main/examples/device)).
 
 - Toolchain, presets, CMake options, tests, benchmarks, Python, macOS:

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// docs/guide/device-api.md#device-guide-example-getrs: a user kernel that solves
+// docs/guide/device-api.md: a user kernel that solves
 // A X = B for a batch of n x n matrices, any n, by device::getrf then device::getrs in one kernel
 // (getrs's tiers share getrf's executor and local plan), on work-groups of kW items: the tier's
 // Alg l3::cfg::ForWidth<T, kW> sets it (256 or 64 here). Exit 0 when every residual
@@ -31,7 +31,6 @@ template <int kW> int run(sycl::queue& q, int n, int nrhs, int batch) {
     q.copy(ha.data(), a, ha.size()).wait();
     q.copy(hb.data(), x, hb.size()).wait();
 
-    // [device-guide-getrs] begin: the frame docs/guide/device-api.md quotes
     using GetrsRoutine = device::routine::getrs<Transpose::NoTrans>;
     using Tiers = device::tier::list<device::tier::Blocked<32, device::l3::cfg::ForWidth<T, kW>>>;  // WorkGroup<kW>
     device::with_tier<GetrsRoutine, T, Tiers>(q.get_device(), n, [&]<class Tier>(Tier) {
@@ -57,7 +56,6 @@ template <int kW> int run(sycl::queue& q, int n, int nrhs, int batch) {
          }).wait_and_throw();
         if (gws) sycl::free(gws, q);
     });
-    // [device-guide-getrs] end
 
     std::vector<T> hx(hb.size());
     std::vector<int> hinfo(batch);

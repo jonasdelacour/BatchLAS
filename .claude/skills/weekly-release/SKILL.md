@@ -35,7 +35,7 @@ this run keeps it, but this run fills in what is missing.
   batch of PRs) and judge their summaries yourself.
 - **Nothing user-visible:** no release. Report the internal PRs and stop.
 - **Breaking:** anything that breaks the promise in
-  [versioning and compatibility](../../../docs/cpp-api.md#versioning-and-compatibility) (a removed or
+  [versioning and compatibility](../../../docs/guide/compatibility.md) (a removed or
   changed covered API, an ABI break of the `.so`). That needs a major version and a new SONAME, so
   it is the user's call: no release. Report the PRs, why they break, and the draft notes for a
   major release.

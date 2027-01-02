@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// docs/guide/device-api.md#device-guide-example-syev: a user kernel that computes the
+// docs/guide/device-api.md: a user kernel that computes the
 // eigenvalues (ascending) and eigenvectors of a batch of n x n symmetric matrices with
 // device::syev, any n: Cta<N> runs one matrix per SgpPartition<N> (32 / N per work-group),
 // Blocked<32, l3::cfg::ForWidth<T, kW>> one per WorkGroup<kW> (256 or 64 here). Exit 0 when every max |A v - w v| / (n max|A|) and

@@ -7,7 +7,7 @@ All notable changes to BatchLAS are recorded here. The format follows
 [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). From 1.0.0 the major version is
 the library's `SOVERSION`, and `find_package(BatchLAS 1.x)` accepts any 1.y install
 (`SameMajorVersion`). What the promise covers is in
-[versioning and compatibility](cpp-api.md#versioning-and-compatibility); how a release is cut is in
+[versioning and compatibility](guide/compatibility.md); how a release is cut is in
 [releasing](developer/releasing.md). Numbers like `#258` are pull requests on
 [github.com/jonasdelacour/BatchLAS](https://github.com/jonasdelacour/BatchLAS/pulls?q=is%3Apr);
 short hexadecimal ids are commits of the 1.0 release branch.
@@ -51,6 +51,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
   symmetric, square matrices in a batch, as in NumPy but without eigenvectors (@ref algo_geev, #329).
 - `linalg::lstsq` and Python's `linalg.lstsq(a, b)` solve a batch of least squares problems, such as many
   small fits, for matrices of full rank.
+- `linalg::solve_banded` and Python's `linalg.solve_banded((l, u), ab, b)` solve a batch of tridiagonal or other
+  band systems from their diagonals, as in SciPy.
 - `linalg::slogdet` and Python's `linalg.slogdet(a)` return the sign and the logarithm of every determinant in
   a batch, as in NumPy.
 - Python: `linalg.qr(a)` returns `Q` and `R` of every matrix in a batch, for NumPy and for GPU arrays.
@@ -208,7 +210,7 @@ version, so ask for 2.0 and rebuild everything that links BatchLAS. The entries 
 
 ### Added {#changelog-2-0-0-added}
 
-- Host-side device API diagnostics ([guide](guide/device-api.md#device-guide-diagnostics)):
+- Host-side device API diagnostics ([guide](guide/device-api.md#device-guide-look-up)):
   `device::tier_name`, `explain_tier`, `describe_info`, `check_info` and `check_info_or_throw`
   (`<batchlas/device/diagnose.hh>`) say which tier with_tier picks and why, and what an `info`
   value means; `device::l3::can_launch` and `l3::require_launch`
@@ -428,7 +430,7 @@ pre-release commit (version 0.1.0) will notice.
   signatures.
 - The semantic-versioning promise for the device API covers the members of those child groups
   except the low-level group
-  ([versioning and compatibility](cpp-api.md#versioning-and-compatibility)).
+  ([versioning and compatibility](guide/compatibility.md)).
 - Every device header has a Doxygen file brief and lists its members in its group: the core,
   launch and operand headers (`device.hh`, `core`, `arith`, `exec`, `grid`, `operand`, `interop`,
   `view`, `scalar`, `reduce`, `sg_partition`, `tier`, `launch`, `workspace`); BLAS levels 1 to 3,

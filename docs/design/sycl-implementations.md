@@ -12,29 +12,16 @@ JIT-compiled at first launch); a third configuration is acpp with its Metal back
 
 ### Build: one cache variable, two detect modules {#sycl-impl-build}
 
-- `BATCHLAS_SYCL_IMPL = AUTO | DPCPP | ACPP` (`cmake/BatchLASOptions.cmake`). AUTO picks ACPP when
-  the compiler is `acpp`/`syclcc`/`syclcc-clang` or `--acpp-version` names AdaptiveCpp. `ACPP` with
-  another compiler swaps in `acpp` from `PATH`, `/opt/adaptivecpp/bin` or `~/opt/adaptivecpp/bin`
-  (`cmake/BatchLASCompilerBootstrap.cmake`). The result is cached as `BATCHLAS_SYCL_IMPL_RESOLVED`,
-  which `compare_failures.py --build-dir` reads to pick the ledger.
-- `CMakeLists.txt` includes `cmake/BatchLASSyclAcpp.cmake` for ACPP, `cmake/BatchLASDetectSYCL.cmake`
-  for DPCPP. The acpp module reuses the DPC++ one for its functions only and sets every variable the
-  build reads: `--acpp-targets=${BATCHLAS_ACPP_TARGETS}` on the same INTERFACE option libraries (no
-  `-fsycl*`), devices from `acpp-info` (else the installed runtime backends), and in every TU
-  `-include src/sycl/annexg_complex.hh` (A1) and `-ffp-contract` (A11).
-- Device-link options (`BATCHLAS_SYCL_LINK_JOBS`, FTZ, `native_cpu`) are DPC++ only. On acpp
-  `BATCHLAS_CPU_TARGET` takes only `auto` or `none` (@ref design_cpu_target_detection).
-- `backend_config.h` carries `BATCHLAS_SYCL_IMPL_DPCPP` / `_ACPP`. acpp runtime names appear only in
-  `src/sycl/impl.hh` and `include/batchlas/device/detail/sscp_target.hh`.
-- A consumer must use the same implementation (`BatchLASConfig.cmake` records `BatchLAS_SYCL_IMPL`);
-  an acpp install ships `include/batchlas/acpp/annexg_complex.hh` and `-include`s it through
-  `BatchLAS_SYCL_COMPILE_OPTIONS`.
+- `BATCHLAS_SYCL_IMPL = AUTO | DPCPP | ACPP`. AUTO picks ACPP when the compiler is AdaptiveCpp's. The result is cached as
+  `BATCHLAS_SYCL_IMPL_RESOLVED`.
+- `cmake/BatchLASSyclAcpp.cmake` sets up ACPP, `cmake/BatchLASDetectSYCL.cmake` DPC++. On acpp every TU gets
+  `-include src/sycl/annexg_complex.hh` (A1) and `-ffp-contract` (A11), and `BATCHLAS_CPU_TARGET` takes only `auto` or `none`.
+- A consumer must use the same implementation (`BatchLASConfig.cmake` records `BatchLAS_SYCL_IMPL`).
 
 ### Runtime: one interop seam {#sycl-impl-runtime-interop-seam}
 
-`src/sycl/impl.hh` (`batchlas::impl`) holds every implementation difference above the kernel level;
-on DPC++ each helper is the plain DPC++ call, except `run_native`, which submits `f` with
-`ext_codeplay_enqueue_native_command` so that it cannot overtake a pending `host_task`.
+`src/sycl/impl.hh` (`batchlas::impl`) holds every implementation difference above the kernel level; on DPC++ each helper is the plain
+DPC++ call.
 
 | Helper | acpp |
 | --- | --- |
@@ -49,53 +36,29 @@ on DPC++ each helper is the plain DPC++ call, except `run_native`, which submits
 | `on_async_errors`, `throw_async_errors`, `throw_launch_errors`, `wait_and_throw` | the error sink ([asynchronous errors](#sycl-impl-asynchronous-errors)) |
 | `check_group_count`, `check_global_range` | CUDA grid-limit check; on Metal the \f$2^{32} - 1\f$ global-range check |
 
-Kernel-level differences live in `include/batchlas/device/detail/sscp_target.hh`, `include/batchlas/device/detail/kernel_attrs.hh`,
-`src/sycl/local_mem.hh` and `include/batchlas/util/group-collectives.hh`; DPC++-only intrinsics and
-PTX `asm` are `#if`-guarded in `sg_partition/` and `src/ops/gemm/kernels/`. Every vendor call runs as
-`impl::run_native<impl::Native::Cuda>(*ctx, [=](auto s){ handle.setStream(s); ... })`.
+Every vendor call runs as `impl::run_native<impl::Native::Cuda>(*ctx, [=](auto s){ handle.setStream(s); ... })`.
 
 ### Device: target dispatch at JIT time {#sycl-impl-device-target-dispatch}
 
-- `sycl_impl::on_ptx()`, `on_metal()`, `target_arch()` (`include/batchlas/device/detail/sscp_target.hh`): `constexpr` from
-  `__SYCL_DEVICE_ONLY__`/`__NVPTX__`/`__SYCL_CUDA_ARCH__` on DPC++; on acpp generic, which compiles
-  one IR for every target and defines neither macro, JIT-reflection queries inside
-  `__acpp_if_target_sscp`, and the JIT deletes the dead branch.
-- **Trap:** a target intrinsic or inline `asm` must also sit inside `__acpp_if_target_sscp(...)`;
-  `on_ptx()` alone does not keep it out of the x86 host object, where instruction selection rejects it.
-- `sg_partition`'s `SscpBackend` (`backend_sscp.hh`) reuses `NvptxBackend` on PTX; its `__nvvm_*`
-  names are asm labels on the LLVM intrinsics, so they keep `convergent`. Other targets take
-  `GenericBackend`.
-- `include/batchlas/device/detail/kernel_attrs.hh`: on acpp `BATCHLAS_REQD_SG_SIZE` and `BATCHLAS_LAUNCH_BOUNDS` are empty
-  and `BATCHLAS_UNROLL_FULL` is `clang loop unroll(full)` (SSCP unrolls a bare `#pragma unroll` only
-  partially). `Device::supports_sub_group_size(n)` is true only for the device's single sub-group
-  size, so `can_run`s that need sg 32 refuse other devices.
+- `sycl_impl::on_ptx()`, `on_metal()`, `target_arch()` are `constexpr` on DPC++. On acpp, which compiles one IR for every target, they are
+  JIT-reflection queries and the JIT deletes the dead branch.
+- **Trap:** a target intrinsic or inline `asm` must also sit inside `__acpp_if_target_sscp(...)`; `on_ptx()` alone does not keep it out of the
+  x86 host object.
+- On acpp `BATCHLAS_REQD_SG_SIZE` and `BATCHLAS_LAUNCH_BOUNDS` are empty. `Device::supports_sub_group_size(n)` is true only for the device's
+  single sub-group size, so `can_run`s that need sg 32 refuse other devices.
 
 ### Multipass CUDA: --acpp-targets=cuda:sm_XX {#sycl-impl-cuda-aot}
 
 acpp's ahead-of-time CUDA flow: a host pass plus an NVPTX device pass by acpp's clang (LLVM 20), no JIT.
 
-- **Toolkit.** Clang 20 rejects CUDA 13 headers: the flow needs CUDA 12.x (`BATCHLAS_ACPP_CUDA_PATH`,
-  configure fails on 13.x), whose vendor libraries are linked. `--acpp-cuda-path` stays in
-  BatchLAS's own TUs (with `--acpp-no-warn-legacy-flows` when the driver knows it);
-  `BatchLAS_SYCL_COMPILE_OPTIONS` and `batchlas.pc` name no toolkit path, so a consumer's acpp
-  picks its own toolkit. Configure ignores a `$CUDACXX` outside the chosen toolkit, seeds
-  `CUDAToolkit_ROOT` from acpp's `default-cuda-path`, and fails when FindCUDAToolkit's toolkit is not
-  the one acpp compiles against (stale cache in an old tree).
+- **Toolkit.** Clang 20 rejects CUDA 13 headers: the flow needs CUDA 12.x (`BATCHLAS_ACPP_CUDA_PATH`), and configure fails when
+  FindCUDAToolkit's toolkit is not the one acpp compiles against.
 - **No GPU at configure:** an explicit `cuda:sm_XX` builds the CUDA backend from `librt-backend-cuda`.
 - **No `SYCL_EXTERNAL`:** device code may not name a `__host__`-only function.
-- **Target dispatch:** `on_ptx()` is true and `target_arch()` is `__CUDA_ARCH__ / 10` in the device
-  pass; `redux` keys on `BATCHLAS_NVPTX_ARCH`.
-- **Work-group reduce.** `portable::reduce_over_group` takes `detail::wg_reduce_floating` in the CUDA
-  and HIP device passes too (`kExactWgReducePass`) only because acpp's multipass reduce, exact in
-  probes, reads as racy (static scratch returned after the last barrier,
-  `generic/hiplike/group_functions.hpp:36-71`); `GroupCollectivesTest.PortableWorkGroupDoubleSumIsExact`
-  guards the replacement.
-- **Contraction:** `BATCHLAS_FP_CONTRACT` (default `on`) over the driver's `fast`
-  ([build guide](../guide/build.md#guide_build_fp_contract)).
-- **Tests** (sm_89): failures are ledgered by cause in `tests/known-failures-acpp-cuda.txt`. The
-  getrf register-panel leaf is capped at 256 rows on acpp
-  ([Defect 22](known-defects.md#getrf-register-panel-unlaunched-on-acpp-multipass)). No CPU target
-  exists in this flow; `device_calls_tests` and `acpp_jit_tests` are not registered.
+- **Work-group reduce.** `portable::reduce_over_group` takes `detail::wg_reduce_floating` here too, because acpp's multipass reduce reads as
+  racy.
+- **Tests:** failures are ledgered by cause in `tests/known-failures-acpp-cuda.txt`. The getrf register-panel leaf is capped at 256 rows
+  ([Defect 22](known-defects.md#getrf-register-panel-unlaunched-on-acpp-multipass)).
 
 ### Local memory: the launch budget {#sycl-impl-slm-budget}
 
@@ -105,24 +68,12 @@ acpp's ahead-of-time CUDA flow: a host pass plus an NVPTX device pass by acpp's 
 | Launches above 48 KiB | opted in by the runtime | fail, `CU:1` | opted in by the interposer |
 | Budget (less the 4 KiB reserve) | 97,280 B | 45,056 B | 97,280 B |
 
-- **One seam.** `impl::local_mem_bytes` (`src/sycl/local_mem.hh`) is the only reader of
-  `local_mem_size`; `DeviceProperty::LOCAL_MEM_SIZE` and `select::Device::slm_budget` go through it.
-- **Every `can_run` that can exceed 48 KiB reads the budget**, so DPC++ routes do not move. Above
-  48 KiB: gemm `reg:m=128:n=64:k=32` (49,920 B, `RegCfg::slm_bytes()`), herk `gram` (65,536 B,
-  `gram_slm_bytes`), gesvd `jacobi` \f$C = 64\f$ (71,752 B, `gesvd_jacobi_max_dim`), `syev_cta_fused` with
-  an explicit multiplier (54,272 B).
-- **The CTA multiplier clamp counts whole steps** (`resident::cta_fit_wg_multiplier`): one step is
-  \f$\mathrm{lcm}(P, 32)\f$ lanes, and the kernels throw `unsupported` when one step does not fit. A clamp by
-  problem count over-admitted by up to \f$32/P\f$ and aborted on DPC++
-  ("Excessive allocation of local memory").
-- Tests whose premise is the 99 KiB opt-in skip on `test_utils::kSlmCappedAt48KiB`.
-- **Opt-in variant.** `-DBATCHLAS_ACPP_SLM_OPTIN=ON` (acpp + CUDA only) builds
-  `libbatchlas_acpp_slm_optin.so` (`src/sycl/acpp_slm_optin.cc`), which interposes `cuLaunchKernel`,
-  sets `MAX_DYNAMIC_SHARED_SIZE_BYTES` once per function above 48 KiB and reports the opt-in maximum.
-  A recorded A/B variant, not the default.
-- **Upstream** (v25.10.0): `src/runtime/cuda/cuda_queue.cpp:187-201` launches without the attribute;
-  `cuda_hardware_manager.cpp:418-419` reports `sharedMemPerBlock`. The host device reports `SIZE_MAX`,
-  so `describe` clamps the budget to `int64_t`.
+- **One seam.** `impl::local_mem_bytes` (`src/sycl/local_mem.hh`) is the only reader of `local_mem_size`.
+- **Every `can_run` that can exceed 48 KiB reads the budget.** Above 48 KiB: gemm `reg:m=128:n=64:k=32`, herk `gram`, gesvd `jacobi`
+  \f$C = 64\f$, `syev_cta_fused` with an explicit multiplier.
+- **The CTA multiplier clamp counts whole steps** (`resident::cta_fit_wg_multiplier`): one step is \f$\mathrm{lcm}(P, 32)\f$ lanes. A clamp by
+  problem count aborted on DPC++ ("Excessive allocation of local memory").
+- **Opt-in variant.** `-DBATCHLAS_ACPP_SLM_OPTIN=ON` (acpp + CUDA only) interposes `cuLaunchKernel` to ask for more. Not the default.
 
 ### Asynchronous errors and launch failures {#sycl-impl-asynchronous-errors}
 
@@ -136,35 +87,21 @@ acpp's ahead-of-time CUDA flow: a host pass plus an NVPTX device pass by acpp's 
 So a rethrowing handler on acpp turns any unconsumed error into `std::terminate` at the next
 `sycl::queue` destructor, copies included.
 
-- **Handler (acpp).** `impl::on_async_errors` parks errors in a leaked process-wide sink and never
-  throws; `impl::throw_async_errors(q)` rethrows the first. DPC++ keeps the rethrowing handler.
-- **Where errors surface.** `QueueImpl::submit_and_record` calls `impl::throw_launch_errors` after
-  the submit, so a failed launch throws from the launching call as on DPC++; `Queue::wait()`,
-  `wait_and_throw()` and `impl::wait_and_throw(event, q)` throw what a wait registered.
-- **Multipass CUDA/HIP.** acpp launches through clang's CUDA stub, which never reads
-  `cudaGetLastError`, so a failed launch reaches neither the list nor the submit.
-  `impl::take_native_launch_error` peeks the launching thread's last error in `throw_async_errors`
-  (hence after every submit and in every wait) and clears it once reported.
-- **Grid limit.** `impl::check_group_count` refuses an over-limit `nd_range` before launch with
-  DPC++'s `errc::nd_range` message, in `QueueImpl::parallel_for(nd_range)` and the five command-group
-  tile launchers (syrk gram/triangular, syr2k, trmm, `expand_mirrored`).
-- **Empty `nd_range`.** Every launch goes through `impl::parallel_for(handler, ...)` or
-  `QueueImpl::parallel_for`, which skip an empty one on both runtimes and keep its event ordered
-  after earlier work: a no-op custom operation on acpp, `ext_oneapi_barrier()` on DPC++.
-- **Vendor calls** submit untraced, so they never appear in `BATCHLAS_KERNEL_TRACE`, as on DPC++.
-  Tests: `util_device_queue_tests` `QueueAsyncErrors.*`.
-- **Upstream** (v25.10.0): `sycl/queue.hpp:288-290` (`~queue`), `glue/error.hpp:145` (global list),
-  `queue.hpp:371-374` (`wait`), `sycl/handler.hpp:379` (no empty-range guard on `nd_range`),
-  `sycl/event.hpp:36-40` (dropped handler, so `event::wait_and_throw()` throws `std::bad_function_call`).
+- **Handler (acpp).** `impl::on_async_errors` parks errors in a leaked process-wide sink and never throws; `impl::throw_async_errors(q)`
+  rethrows the first. DPC++ keeps the rethrowing handler.
+- **Where errors surface.** `QueueImpl::submit_and_record` calls `impl::throw_launch_errors` after the submit, so a failed launch throws from
+  the launching call as on DPC++; `Queue::wait()` and `wait_and_throw()` throw what a wait registered.
+- **Multipass CUDA/HIP.** acpp never reads `cudaGetLastError`, so `impl::take_native_launch_error` peeks it after every submit.
+- **Grid limit.** `impl::check_group_count` refuses an over-limit `nd_range` before launch.
+- **Empty `nd_range`.** Every launch goes through `impl::parallel_for(handler, ...)` or `QueueImpl::parallel_for`, which skip an empty one and
+  keep its event ordered after earlier work.
+- **Vendor calls** submit untraced, so they never appear in `BATCHLAS_KERNEL_TRACE`.
 
 ### Group algorithms: the portable wrappers {#sycl-impl-group-algorithms}
 
-`include/batchlas/util/group-collectives.hh` (`batchlas::portable::`): under DPC++ each name is a
-using-declaration of the `sycl::` function (md5-identical objects); under acpp it replaces a broken one.
-One DPC++ exception: `group_broadcast` is a wrapper. On a SPIR work-group it ORs the source's bits
-over the group, because DPC++'s CPU device under `reqd_sub_group_size(32)` reaches only lanes 0..15
-of each sub-group (the Blocked device syev's sytrd went wrong from \f$n = 18\f$). NVPTX and AMDGCN
-forward unchanged. Guard: `GroupCollectivesTest.PortableWorkGroupBroadcastReachesEveryItem`.
+`include/batchlas/util/group-collectives.hh` (`batchlas::portable::`): under DPC++ each name is the `sycl::` function; under acpp it
+replaces a broken one. One DPC++ exception: `group_broadcast` ORs the source's bits over the group on SPIR, because DPC++'s CPU device
+under `reqd_sub_group_size(32)` reaches only lanes 0..15 of each sub-group.
 
 | acpp 25.10 defect (SSCP) | Effect | Replacement |
 | --- | --- | --- |
@@ -173,9 +110,7 @@ forward unchanged. Guard: `GroupCollectivesTest.PortableWorkGroupBroadcastReache
 | In-place `joint_exclusive_scan` overwrites unread input across chunks; one element drops `init` | stedc lost eigenvalues for merges \f$> 129\f$ | chunked scan carrying the running total |
 | Host `joint_reduce` without `init` on `const T*` does not compile | — | overload keeping SYCL's item-to-element mapping |
 
-Every floating `reduce_over_group`/`joint_reduce`/`joint_exclusive_scan` in `src/` goes through
-`portable::`. Guards: `GroupCollectivesTest.PortableGroupReductionsAreExact`,
-`StedcDeflationScan.PortableJointExclusiveScanInPlaceAcrossChunks`.
+Every floating `reduce_over_group`/`joint_reduce`/`joint_exclusive_scan` in `src/` goes through `portable::`.
 
 ## Compile-level differences: portable spellings {#sycl-impl-compile-differences}
 
@@ -190,9 +125,6 @@ DPC++ extensions or acpp gaps with a spelling legal in both. Use the portable fo
 | C8 | group reduce of `std::complex` | reduce `real` and `imag` separately |
 | C10 | oneDPL random | `src/util/philox.hh` |
 | C12 | `[[sycl::reqd_sub_group_size]]`, `[[intel::...]]` launch bounds | `BATCHLAS_REQD_SG_SIZE`, `BATCHLAS_LAUNCH_BOUNDS` |
-
-Rule: `src/`, `tests/`, `benchmarks/` and `tools/` compile under both compilers
-([CI coverage](#sycl-impl-phases)), and a seam change leaves the DPC++ route diff empty.
 
 ## Implementation differences at run time {#sycl-impl-runtime-differences}
 
@@ -215,105 +147,55 @@ Rule: `src/`, `tests/`, `benchmarks/` and `tools/` compile under both compilers
 
 ## Correctness A/B {#sycl-impl-correctness-ab}
 
-- Each tree has its own self-contained ledger (`tests/known-failures{,-acpp,-acpp-cuda,-acpp-metal}.txt`);
-  `compare_failures.py --sycl-impl` / `--build-dir` picks it.
-- **"acpp supported"** means the acpp tree's failing set is the DPC++ set on the same box plus acpp
-  ledger entries, each with a cause from [runtime differences](#sycl-impl-runtime-differences).
-- **Accuracy:** `steqr_accuracy`, `eigensolver_accuracy` and `orthogonality_accuracy` run in both
-  trees on identical seeds with FP flags matched (A11); `scripts/impl_diff.py` reports per-cell
-  residual ratios.
-- **Route parity:** `scripts/route_diff.sh` across the trees; a difference is A2 or a bug.
+Each tree has its own ledger (`tests/known-failures{,-acpp,-acpp-cuda,-acpp-metal}.txt`); `compare_failures.py --sycl-impl` / `--build-dir`
+picks it. An acpp tree is good when its failing set is the DPC++ set on the same box plus ledger entries with a cause from
+[runtime differences](#sycl-impl-runtime-differences). `scripts/impl_diff.py` compares accuracy, `scripts/route_diff.sh` routes.
 
 ### The JIT-ed PTX check {#sycl-impl-jit-ptx-check}
 
-`scripts/check_acpp_jit.py`, ctest `acpp_jit_tests` (an acpp tree with the CUDA backend; exit 77
-when no PTX appears) is the acpp counterpart of the DPC++-only `device_calls_tests`.
-
-- acpp caches the PTX it hands the driver in `<ACPP_APPDB_DIR>/apps/<app>-<hash>/jit-cache/*.jit`,
-  one `.entry` per file. Only launched kernels appear, so the test first runs a set of CUDA cases
-  against a fresh appdb.
-- **calls:** any `call` or `.extern .func` fails (SSCP inlines every callee); this shows A1 as
-  `-> __mulsc3`.
-- **required:** the `REQUIRED` families must be JIT-ed at least once.
-- **stack:** the register-resident families (`RESIDENT`) must have no `__local_depot`; known depots,
-  with byte ceilings, DPC++ comparison and reasons, are `STACK_KNOWN` in the script.
-
-The JIT's `'+ptx88' is not a recognized feature` warning is harmless (LLVM 20 emits `.version 8.7`).
+`scripts/check_acpp_jit.py` (ctest `acpp_jit_tests`) is the acpp counterpart of the DPC++-only `device_calls_tests`. acpp caches the PTX it
+hands the driver, and only for launched kernels, so the test first runs a set of CUDA cases. Any `call` or `.extern .func` fails; the
+`REQUIRED` families must be JIT-ed at least once; the register-resident families must have no `__local_depot` beyond `STACK_KNOWN`.
 
 ## Performance A/B protocol {#sycl-impl-performance-ab}
 
-On top of @ref dev_agent_guide §10:
-
-- **JIT.** A per-campaign `ACPP_APPDB_DIR`, cleared on driver or acpp change; throwaway passes until
-  the "new binaries JIT-compiled" warning stops. Pin and record `ACPP_ADAPTIVITY_LEVEL` (report 1;
-  level 2 specializes invariant arguments after ~1024 launches, so it is a separate arm).
-- **Launch path.** In-order queues, `ACPP_RT_SCHEDULER=direct`; compare at saturation only.
-- **Provenance.** benchviz records `sycl_impl` and the `ACPP_*` knobs per build and sets them unless
-  the environment does; `store.py` warns on an acpp fp contract other than `on`; `benchviz ab`
-  interleaves two builds.
-- **Tables** are keyed by device, not implementation ([alternatives](#sycl-impl-decisions)).
+On top of @ref dev_agent_guide §10: a per-campaign `ACPP_APPDB_DIR`; throwaway passes until the "new binaries JIT-compiled" warning
+stops; a recorded `ACPP_ADAPTIVITY_LEVEL`; in-order queues with `ACPP_RT_SCHEDULER=direct`; saturation only.
 
 ## CI coverage of the acpp build {#sycl-impl-phases}
 
-- Hosted job `acpp-compile` ([CI](../ci.md#the-acpp-compile-job), `.github/ci/build_adaptivecpp.sh`)
-  builds AdaptiveCpp 25.10 (cached) and compiles every target with `--acpp-targets=generic`, CUDA
-  off, so it turns red when a DPC++-only construct leaks in. It then runs the tests on the CPU against
-  `tests/known-failures-acpp-cpu.txt`.
-- The full acpp gate is local: an `acpp-tests` tree against its ledger, plus `acpp_jit_tests`.
+The hosted job `acpp-compile` ([CI](../ci.md#the-acpp-compile-job)) builds AdaptiveCpp and every target with CUDA off, then runs the tests on
+the CPU against `tests/known-failures-acpp-cpu.txt`. The GPU gate is local.
 
 ## Rejected alternatives {#sycl-impl-decisions}
 
-| Alternative | Result | Verdict |
-| --- | --- | --- |
-| `-fcx-limited-range` instead of Annex G definitions (A1) | fixes the link, changes NaN/Inf results | rejected |
-| Opt in above 48 KiB by default (A2) | pinned cells 0.99-1.20 vs 1.22-2.66 without | kept as `BATCHLAS_ACPP_SLM_OPTIN`, not default |
-| Drop vendor libraries from the acpp build | `run_native` vendor cells 1.00 at \f$\ge 1\f$ ms | rejected |
-| Per-implementation tuning tables | Auto takes the same route in all 90 cells ([perf](../perf/sycl-implementations.md#sycl-impl-ab-per-implementation-tables)) | not added; revisit with a newer acpp LLVM |
+- `-fcx-limited-range` instead of Annex G definitions (A1): fixes the link, changes NaN/Inf results.
+- Opting in above 48 KiB by default (A2): kept as `BATCHLAS_ACPP_SLM_OPTIN`.
+- Dropping the vendor libraries from the acpp build: their cells run at parity.
 
 ## AdaptiveCpp Metal {#sycl-impl-metal}
 
-The Apple GPU through AdaptiveCpp's Metal backend (AdaptiveCpp `develop` `9ec394ef` plus local
-patches, M5 Max): vendor-free, no device fp64, and every table it reads was measured on NVIDIA.
-Recipe and traps: [macOS build](../guide/build.md#macos-apple-gpu-through-adaptivecpp-metal),
-@ref dev_agent_guide "Known Pitfalls". Each switch below is a configure result false elsewhere
-(`BATCHLAS_HAS_SYCL_BACKEND`, `BATCHLAS_DEVICE_NO_VECTOR_TYPES`) or a runtime test false off Metal
-(`impl::is_metal`, `sycl_impl::on_metal()`). The local AdaptiveCpp patches, each with its reproducer
-and what it broke in BatchLAS, are in `scripts/macos/adaptivecpp-patches/README.md`.
+The Apple GPU through AdaptiveCpp's Metal backend: vendor-free, no device fp64. Recipe and traps:
+[macOS build](../guide/build.md#macos-apple-gpu-through-adaptivecpp-metal). The local AdaptiveCpp patches are in
+`scripts/macos/adaptivecpp-patches/README.md`.
 
 ### Metal: the SSCP-to-MSL pipeline and configure {#sycl-impl-metal-pipeline}
 
-- At each kernel's first launch `llvm-to-metal` lowers the generic IR to MSL and
-  `newLibraryWithSource` compiles it; errors surface at that launch.
-- **Configure.** A `Metal` GPU in `acpp-info` sets `BATCHLAS_DETECTED_APPLE_GPU`, arch
-  `apple_gpu_<arch>` and, unless `BATCHLAS_ENABLE_METAL=OFF`, `BATCHLAS_HAS_SYCL_BACKEND` and
-  `BATCHLAS_DEVICE_NO_VECTOR_TYPES`. The OpenMP device is mandatory (double and verification run
-  there): no `BATCHLAS_HAS_CPU_TARGET` is a configure error.
+At each kernel's first launch the generic IR becomes MSL and `newLibraryWithSource` compiles it, so errors surface at that launch. A
+`Metal` GPU in `acpp-info` sets `BATCHLAS_HAS_SYCL_BACKEND` unless `BATCHLAS_ENABLE_METAL=OFF`. The OpenMP device is mandatory: double and
+verification run there.
 
 ### Metal: Backend::SYCL and the no-fp64 policy {#sycl-impl-metal-fp64-policy}
 
 MSL has no `double`, so a double kernel cannot be JIT-compiled for the GPU.
 
-- **`Backend::SYCL`** (`include/batchlas/blas/enums.hh`): native kernels on a GPU with no vendor
-  library; `Queue::backend()` resolves an Apple GPU to it, and `select::native_gpu_backend<B>` is
-  CUDA or SYCL, so every native GPU family runs here too.
-- **Instantiation.** `Backend::SYCL` gets float and complex<float>, plus double only under
-  `BATCHLAS_HAS_DEVICE_FP64` (off on Metal), so a stray `<SYCL, double>` is a link error.
-- **The refusal.** The deducing entry points go through `detail::with_backend_gated<NeedsFp64>`
-  (`queue-dispatch.hh`): when any container argument holds double or complex<double>
-  (`detail::needs_fp64_v`; scalars do not count), the SYCL branch is compiled out and throws
-  `batchlas::unsupported` naming the op and the fix (a CPU `Queue`). `with_backend_for<T>` is the
-  same gate; plain `with_backend` has none.
-- **No silent reroute.** Double runs on a CPU `Queue` (NETLIB: OpenBLAS plus the OpenMP device).
-  `Queue::set_backend(NETLIB)` on the Apple GPU throws, since NETLIB still launches native kernels on
-  the queue's device.
-- **No internal double on Metal:** complex<float> `lartg` rounds in float on Metal; queue-less
-  `Matrix` helpers use `Device::default_device_for<T>()`; `batchlas::verify` checks on a CPU queue
-  ([verification](verification.md#verification-no-fp64-device)). Tests: `backend_dispatch_tests`
-  `NoDeviceFp64.*`.
-- **`ACPP_ADAPTIVITY_LEVEL=0` is refused:** level 0 JITs a TU's
-  kernels together, host double ones included, so every float launch in the TU fails. `Queue`
-  constructors throw `unsupported` on an Apple GPU at level 0 (`require_metal_adaptivity`,
-  `src/util/queue-impl.cc`; test `backend_dispatch_tests_adaptivity0`).
+- **`Backend::SYCL`**: native kernels on a GPU with no vendor library. It gets float and complex<float>, plus double only under
+  `BATCHLAS_HAS_DEVICE_FP64` (off on Metal).
+- **The refusal.** When any container argument holds double or complex<double>, the SYCL branch throws `batchlas::unsupported` naming the
+  op and the fix (a CPU `Queue`). Nothing reroutes silently, and `Queue::set_backend(NETLIB)` on the Apple GPU throws.
+- **No internal double on Metal:** queue-less `Matrix` helpers use `Device::default_device_for<T>()`; `batchlas::verify` checks on a CPU
+  queue ([verification](verification.md#verification-no-fp64-device)).
+- **`ACPP_ADAPTIVITY_LEVEL=0` is refused:** level 0 JITs a TU's kernels together, host double ones included, so every float launch fails.
 
 ### Metal: launch limits {#sycl-impl-metal-launch-limits}
 
@@ -329,22 +211,15 @@ Measured on the M5 Max with patch 0003.
 | Co-residency | not promised; atomics relaxed only | the latrd grid-barrier path is off on Metal ([sytrd](../perf/sytrd.md#sytrd-the-latrd-grid-kernel-and-its-co-residency-cap)) |
 | Sub-groups per work-group (safe) | 1 | the unrecognised-GPU default (a hypothesis) |
 
-Guards: `resident_capacity_tests` launches at and one granule past the budget, 65,537 groups per
-dimension and \f$2^{32} - 1024\f$ work-items. `select::describe` hard-codes 8 and \f$2^{32} - 1\f$ (it cannot include
-`src/sycl/`); these tests hold the copies equal.
+`resident_capacity_tests` launches at and past the budget, and holds the copies in `select::describe` equal.
 
 ### Metal: coarse-grained events and error delivery {#sycl-impl-metal-coarse-events}
 
-- **Coarse events by default.** `QueueImpl::make_queue_properties` adds
-  `AdaptiveCpp_coarse_grained_events` on Metal unless profiling is on or
-  `BATCHLAS_METAL_FLUSH_EACH_OP` is set; otherwise AdaptiveCpp commits one command buffer per op.
-  Such an event completes with the whole queue (never early, no timestamps). Flushing each op cost
-  1.33-1.72x on back-to-back small potrf/gemm calls, neutral with a host wait per call (2026-10-13).
-- **`~QueueImpl` always drains on Metal**: coarse events leave the command buffer open, so a derived
-  queue's work could outlive the caller's wait. Other builds drain only when the arena holds blocks.
-- **Errors are asynchronous**: a command-buffer failure surfaces at `Queue::wait()` or the next
-  `impl::throw_launch_errors`, and under coarse events may cover many ops
-  (`BATCHLAS_METAL_FLUSH_EACH_OP=1` attributes it).
+- **Coarse events by default**, unless profiling is on or `BATCHLAS_METAL_FLUSH_EACH_OP` is set: otherwise AdaptiveCpp commits one command
+  buffer per op, 1.33-1.72x slower on small back-to-back calls. Such an event completes with the whole queue.
+- **`~QueueImpl` always drains on Metal.**
+- **Errors are asynchronous**: a command-buffer failure surfaces at `Queue::wait()` and may cover many ops;
+  `BATCHLAS_METAL_FLUSH_EACH_OP=1` attributes it.
 
 ### Metal: device-code rules {#sycl-impl-metal-device-code-rules}
 

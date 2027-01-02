@@ -259,7 +259,7 @@ void Queue::require_device_accessible(const void* ptr, const char* what) const {
     msg += impl::is_cuda(impl::backend_of(impl_->get_device()))
                ? ", or\n    cudaMalloc/cudaMallocManaged on CUDA.\n"
                : ".\n";
-    msg += "See 'Where the memory has to live: the USM contract' in docs/cpp-api.md.";
+    msg += "See 'Memory that is already on the GPU' in docs/cpp-api.md.";
     throw batchlas::invalid_argument(msg);
 }
 

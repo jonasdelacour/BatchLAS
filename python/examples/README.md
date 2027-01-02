@@ -118,6 +118,7 @@ or `bl.linalg`). Unlike the top-level functions:
 | `solve_triangular(a, b, lower=, trans=, unit_diagonal=, side=, alpha=)` | array; `trans` also SciPy's 0/1/2 |
 | `cholesky(a, lower=)` | `CholeskyResult(factor, info)` |
 | `solve(a, b, trans=)`, `solve_spd(a, b, lower=)` | `SolveResult(x, info)`; a vector `b` (`b.ndim == a.ndim - 1`) is a column |
+| `solve_banded((l, u), ab, b)` | `SolveResult(x, info)`; `ab` holds the diagonals of `a`, one per row, as in SciPy; `(1, 1)` is tridiagonal |
 | `lu_solve(factors, b, trans=)`, `cho_solve(factor, b, lower=)` | array; solves with what `lu(a)` or `cholesky(a)` returned, for many solves with the same `a` |
 | `lstsq(a, b)` | `LstsqResult(x, residuals, info)`; least squares for `a` of full rank, `info` reports the others |
 | `matrix_function(a, "sqrt", lower=)` | `MatrixFunctionResult(value, info)`; also `"inv_sqrt"`, `"exp"`, `"inverse"`; Hermitian `a` |

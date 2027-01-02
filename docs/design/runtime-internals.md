@@ -2,11 +2,7 @@
 
 > **Status:** current · checked 2026-10-29
 
-The private runtime under `src/` that every entry point runs through: the `Queue` implementation,
-the workspace arena, the settings loader, the per-item `info` span, matrix layout checks,
-instantiation macros, symbol visibility, and the object-library cut.
-Caller-facing contracts are in `<batchlas/settings.hh>`, `<batchlas/util/workspace.hh>` and
-`<batchlas/util/sycl-device-queue.hh>`.
+The private runtime under `src/` that every entry point runs through.
 
 ## Symbol visibility for private headers {#runtime-internals-symbol-visibility-for-private-headers}
 
@@ -22,58 +18,39 @@ on public declarations (@ref design_symbol_visibility).
 - **`BATCHLAS_QUEUE_EXPORTED_INLINE`** (`src/queue.hh`) is `[[gnu::used]] inline` (plain `inline` in
   the device pass), so out-of-line `Queue`/`Event` members are emitted even when nothing in the tree
   calls them.
-- **`template struct BATCHLAS_API UnifiedVector<std::byte>;`** (`src/util/sycl-util-impl.cc`): an
-  instantiation takes the minimum visibility of its arguments, and libstdc++ gives `std::byte` none.
-  Without the attribute the members stop being exported; the only symptom is a consumer link error.
-- **Include spelling.** `batchlas_add_source_root` puts the repository root on in-tree targets'
-  PRIVATE `-I` line, so private headers are `<src/...>`. Never add `-I${PROJECT_SOURCE_DIR}/src`:
-  `<util/...>` would then alias a private header (`check_no_unprefixed_includes.py`); a public header
-  spelling `<src/...>` fails `check_public_headers.py`.
+- **`template struct BATCHLAS_API UnifiedVector<std::byte>;`**: an instantiation takes the minimum visibility of its arguments, and libstdc++
+  gives `std::byte` none. Without the attribute a consumer fails to link.
+- **Include spelling.** Private headers are `<src/...>`. Never add `-I${PROJECT_SOURCE_DIR}/src`, and never spell `<src/...>` in a public header.
 
 ## Namespace placement of out-of-line definitions {#runtime-internals-namespace-placement-of-out-of-line-definitions}
 
 `src/util/queue-impl.cc`, `src/util/sycl-util-impl.cc` and `src/queue.hh` stay in `namespace
 batchlas` to the end of the file; the global shim in `<batchlas/util/sycl-device-queue.hh>` only
-introduces the names. At global scope an out-of-line `QueueImpl` defines an unrelated type, an
-explicit instantiation by unqualified-id hits the wrong template, and the `UnifiedVector`/`Span`
-`operator<<` (in-class friend templates) leaves consumers with an undefined reference while the
-library build passes. The `std::array` `operator<<` in `sycl-util-impl.cc` is found by ordinary
-lookup only, not ADL. Two things stay global on purpose: the anonymous namespace of kernel-name tags
-at the top of `queue-impl.cc` (moving it renames every kernel) and `batchlas_throw_queue_wrong_thread`.
+introduces the names. At global scope an out-of-line `QueueImpl` defines an unrelated type, and the `UnifiedVector`/`Span` `operator<<` leaves
+consumers with an undefined reference while the library build passes. Two things stay global on purpose: the kernel-name tags at the top
+of `queue-impl.cc` (moving them renames every kernel) and `batchlas_throw_queue_wrong_thread`.
 
 ## Explicit instantiation macros {#runtime-internals-explicit-instantiation-macros}
 
 `src/util/template-instantiations.hh`: `BATCHLAS_INSTANTIATE(SIG, FN, ...)` expands to
 `template SIG FN<...>;`, where `SIG` is a function type from the `sig` namespace beside each
-declaration in `include/batchlas/blas/functions/`. Each entry point is an overload set, so
-`decltype(FN<...>)` is ill-formed; function types carry no default arguments, so spell out every
-parameter. `BATCHLAS_INSTANTIATE_OP`, `_BACKEND_OP` (the `backend::*_vendor` symbols) and
-`_FORMAT_OP` (sparse) wrap it; `BATCHLAS_FOR_EACH_{REAL,COMPLEX,SCALAR}_TYPE_1`,
-`_DEVICE_*_TYPE_1` (doubles only under `BATCHLAS_IF_DEVICE_FP64`) and
-`BATCHLAS_FOR_EACH_ENABLED_BACKEND_1` (absent backends expand to nothing) are the loops.
-`Backend::MKL` is reserved and has no arm.
+declaration in `include/batchlas/blas/functions/`. Each entry point is an overload set, so `decltype(FN<...>)` is ill-formed; function types
+carry no default arguments, so spell out every parameter. `BATCHLAS_FOR_EACH_*` are the loops over types and enabled backends.
 
-**No `BATCHLAS_API` inside the macro.** g++ 13 rejects an attribute on an explicit instantiation,
-and it is unnecessary: the instantiation inherits the visibility of the annotated primary
-declaration (`Backend` and `MatrixFormat` carry `BATCHLAS_API`), and only the declaration reaches
-consumers.
+**No `BATCHLAS_API` inside the macro.** g++ 13 rejects an attribute on an explicit instantiation, and the instantiation inherits the
+visibility of the annotated primary declaration.
 
 ## Vendor TUs instantiate only vendor symbols {#runtime-internals-vendor-tus-instantiate-only-vendor-symbols}
 
 The vendor TUs in `src/backends/` instantiate only `backend::*_vendor` symbols. Public entry points
-and their `*_buffer_size()` are instantiated in `src/ops/<op>/<op>.cc`, compiled in every build,
-with the vendor call `if constexpr`-gated (@ref design_flat_selection). A public-op row in a vendor
-TU would be a duplicate symbol, and a vendor-free build would lose the op.
+and their `*_buffer_size()` are instantiated in `src/ops/<op>/<op>.cc`, compiled in every build. A public-op row in a vendor TU would be a
+duplicate symbol, and a vendor-free build would lose the op.
 
 - `sig::trsm_vendor` puts `alpha` last, as cuBLAS does; public `trsm` takes it third.
-- `rocsolver.cc` defines a `gesvd_vendor` stub that throws `batchlas::unsupported`, so ROCm fails at
-  the call, not at link. Netlib `gesvd_vendor` keeps a synchronous `ctx.wait()`: LAPACKE needs `A` on
-  the host.
-- `rocblas.cc` has no `symm`, `hemm`, `herk` or `her2k`. ROCm 6.3's `rocblas_[sdcz]trmm` is the
-  14-argument out-of-place form (`B` input, `C` output).
-- **`for_each_batch_item`** (`src/backends/batch_launch.hh`) loops the unbatched cuBLAS/rocBLAS
-  level-3 calls. A batch `<= 1` (including empty) launches once against the caller's view, not
-  `view[0]`; the count comes from the first view.
+- `rocsolver.cc` defines a `gesvd_vendor` stub that throws `batchlas::unsupported`. Netlib `gesvd_vendor` keeps a synchronous `ctx.wait()`: LAPACKE
+  needs `A` on the host.
+- `rocblas.cc` has no `symm`, `hemm`, `herk` or `her2k`.
+- **`for_each_batch_item`** (`src/backends/batch_launch.hh`) loops the unbatched cuBLAS/rocBLAS level-3 calls.
 
 ## Per-queue workspace arena {#runtime-internals-the-per-queue-workspace-arena}
 
@@ -83,34 +60,19 @@ TU would be a duplicate symbol, and a vendor-free build would lose the op.
 - **Append-only blocks.** Blocks never move under a live lease. A borrow that does not fit opens a
   USM-shared block of \f$\max(\text{request},\, 2 \times \text{last block},\, 64\ \text{KiB})\f$;
   released bytes are rewound, not freed.
-- **Release order.** Only the innermost outstanding loan moves the cursor; an out-of-order return is
-  marked and reclaimed when the loans above it return. A non-empty live-loan stack means a lease is
-  outstanding. Sequence numbers are never reused. `diagnose_out_of_order` is false only for
-  `WorkspaceLease` move-assignment, which acquires before releasing.
-- **Drain on out-of-order queues.** A release that reclaims (`release_reclaims`) waits on the
-  queue, since reclaimed bytes could go to kernels running beside readers. `release()` cannot throw;
-  errors surface at the next `wait`. Work on a derived in-order queue (`Queue(base, true)`) is not
+- **Release order.** Only the innermost outstanding loan moves the cursor; an out-of-order return is marked and reclaimed when the loans
+  above it return.
+- **Drain on out-of-order queues.** A release that reclaims waits on the queue. Work on a derived in-order queue (`Queue(base, true)`) is not
   covered: `select::on_in_order_queue` drivers make `base` wait on its last event on return.
-- **Freeing.** `trim()` refuses while a lease is outstanding; `trim()` and `~QueueImpl` drain before
-  freeing (`~QueueImpl` only when it has blocks, except on Metal, where coarse events leave the
-  command buffer open). Moving a `Queue` from under a live lease is a caller bug.
-- **`Queue::operator=(Queue&&)`** destroys the destination's `QueueImpl` without `~Queue`, so
-  per-queue state belongs in `QueueImpl`, never a side table keyed on `impl_`.
+- **Freeing.** `trim()` refuses while a lease is outstanding; `trim()` and `~QueueImpl` drain before freeing.
+- **`Queue::operator=(Queue&&)`** destroys the destination's `QueueImpl` without `~Queue`, so per-queue state belongs in `QueueImpl`.
 
 ## Queue thread ownership and the last-event holder {#runtime-internals-queue-thread-ownership-and-the-last-event-holder}
 
 A `Queue` is single-threaded by contract. `QueueThreadOwner` (`src/queue.hh`) records the building
 thread and checks it in `acquire()` and `trim()` (not `release()`, which is `noexcept`), throwing
-`batchlas::api_misuse`. It is not a mutex: serialised calls from two threads would still interleave
-leases. `Queue::attach_to_current_thread()` moves ownership and throws while a lease is outstanding.
-
-- **`LastEvent`** is a guarded holder for the last submitted event: two threads on one unsynchronised
-  `std::optional<sycl::event>` abort with `UR_RESULT_ERROR_INVALID_EVENT`.
-- **Profiling** is opt-in: `settings().diagnostics.profiling` is the OR of `BATCHLAS_QUEUE_PROFILING`
-  and `BATCHLAS_BENCH_PROFILING`.
-- **`BATCHLAS_LAUNCH_BOUNDS`** (`include/batchlas/device/detail/kernel_attrs.hh`) is empty except on DPC++ NVPTX: on SPIR-V
-  it emits `KernelAttributesINTEL`, which icpx 2026.0's CPU AOT rejects ("unsupported capability
-  5892").
+`batchlas::api_misuse`. It is not a mutex. `Queue::attach_to_current_thread()` moves ownership and throws while a lease is outstanding.
+`LastEvent` is a guarded holder for the last submitted event: two threads on one unsynchronised `std::optional<sycl::event>` abort.
 
 ## Settings loader {#runtime-internals-the-settings-loader}
 
@@ -118,24 +80,12 @@ leases. `Queue::attach_to_current_thread()` moves ownership and throws while a l
 @ref design_environment).
 
 - **Same parser as the call site.** A bespoke parser stays at its site; the field is an `EnvValue`.
-  The syevx and LOBPCG knobs keep `atoi` (they accept `0`); `BATCHLAS_KERNEL_TRACE_PATH`, then
-  `BATCHLAS_TRACE_PATH`, first non-empty wins; `BATCHLAS_DUMP_BANDR1_DIR=` yields an empty root.
-- **Synthesised route variables** `"BATCHLAS_" + upper(op) + "_ROUTE"` for each op in
-  `RoutingSettings::ops`, so a string-literal grep misses them; an op absent from that list silently
-  has no environment pin (`pin_text` in `src/select/select.cc`).
-- **`configure()` closes at the first Queue** (`note_queue_constructed()` in the three root
-  constructors; the flag is atomic): `*_buffer_size()` reads routing, so a later change would let two
-  calls disagree on scratch size.
-- **Unsafe gate.** Warns once per variable per process (`reload_settings()` runs on every
-  `ScopedEnvVar`) and refuses only the unsafe direction. The pointer-check skip treats any non-empty
-  value not starting with `0` as skip; it is not `env_truthy`. `-DBATCHLAS_ALLOW_UNSAFE_ENV=ON`
-  compiles the gate out.
-- **Warnings** are one stderr line `batchlas: <text>` from `detail::warn`; `warn_once(tag, text)`
-  dedups per process and `reset_warnings()` clears the tags for tests.
-- **Reload** applies only exported variables (`set_if_present`) on top of the last `configure()`.
-  Starting from defaults would discard `configure()` on any `ScopedEnvVar`; ignoring the environment
-  would make A/B tests compare an arm with itself (`tests/settings_tests.cc`). An exported variable
-  beats `configure()`.
+- **Synthesised route variables** `"BATCHLAS_" + upper(op) + "_ROUTE"` for each op in `RoutingSettings::ops`: an op absent from that list silently
+  has no environment pin.
+- **`configure()` closes at the first Queue**: `*_buffer_size()` reads routing, so a later change would let two calls disagree on scratch size.
+- **Unsafe gate.** Warns once per variable per process and refuses only the unsafe direction. `-DBATCHLAS_ALLOW_UNSAFE_ENV=ON` compiles the gate
+  out.
+- **Reload** applies only exported variables on top of the last `configure()`; an exported variable beats `configure()`.
 
 ## Per-item info span contract {#runtime-internals-the-per-item-info-span-contract}
 
@@ -150,60 +100,40 @@ ops, @ref design_vendor_independence.
   caller invoked clears once (`info_clear`). Two clears with a producer between them lose a failure,
   so `stedc` calls its leaves through `steqr_dispatch` (raises, does not clear) and folds per-leaf
   status in with `info_item()` (leaf \f$j\f$ belongs to item \f$\lfloor j / 2^L \rfloor\f$).
-- **Single-writer stores** (`info_store`, `info_from_flags`) are for tiers that alone write each
-  item: `bdsqr`, `syevx_lobpcg`, `syevx_filtered`, `syev_cta_fused`, `syev_jacobi_cta`,
-  `gesvdj_cta`. `one_means_converged` covers `syevx_lobpcg`/`syevx_filtered`, whose flags are
-  inverted.
-- **Vendor status arrays.** `detail::info_target` (`src/linalg-impl.hh`) uses the caller's span or
-  pool scratch, so a span only removes a pool draw. Netlib LAPACKE status goes through
-  `call_backend_nh_r`; `call_backend_nh` stays separate because its `void` CBLAS users break an
-  `auto` return.
+- **Single-writer stores** (`info_store`, `info_from_flags`) are for tiers that alone write each item.
+- **Vendor status arrays.** `detail::info_target` uses the caller's span or pool scratch.
 
 ## Matrix layout checks {#runtime-internals-matrix-layout-checks}
 
 `src/matrix.cc` throws `batchlas::invalid_argument` on bad layout metadata (@ref design_matrix_model).
 
-- **`Matrix`**: `ld >= rows`, `stride >= ld*cols`. **`MatrixView(data, rows, cols, ld, stride,
-  batch)`** checks `ld >= rows` only; its argument order differs from `Matrix(rows, cols, batch, ld,
-  stride)`, and the message names the intended spelling. Null data, zero extents and `stride` are not
-  checked: shape-only stand-ins like `(nullptr, 0, 0, 1, 1, batch)` size workspaces. Whether a live
-  site still violates `stride >= ld*cols` is open.
+- **`Matrix`**: `ld >= rows`, `stride >= ld*cols`. **`MatrixView(data, rows, cols, ld, stride, batch)`** checks `ld >= rows` only; its argument order
+  differs from `Matrix(rows, cols, batch, ld, stride)`. Shape-only stand-ins like `(nullptr, 0, 0, 1, 1, batch)` size workspaces.
 - **Row-major pitch is a parameter**, never inferred from `ld`. The default (pitch `cols`) is accepted
-  only when packed is the only layout the item can hold; guessing read a padded `8 x 6` buffer at the
-  wrong pitch, 42 of 48 elements wrong and all in bounds.
+  only when packed is the only layout the item can hold.
 - **`triangularize(Uplo::Upper)` keeps the upper triangle** (extracting `R` from `geqrf`).
 - **Dense to CSR** zeroes the whole offsets array, so `row_offsets()[b*(rows+1)]` is defined; `max_nnz`
   is the batch maximum.
 
 ## Host BLAS dgemm health check {#runtime-internals-the-host-blas-dgemm-health-check}
 
-OpenBLAS 0.3.20's Cooperlake `dgemm` is wrong by \f$O(1)\f$ to \f$O(100)\f$ on recent Intel parts (Known
-Pitfalls in @ref dev_agent_guide). `cmake/BatchLASBlasHealthCheck.cmake` records the repairing
-`OPENBLAS_CORETYPE` as `BATCHLAS_REQUIRED_OPENBLAS_CORETYPE`; `src/backends/host_blas_health.hh`
-probes a strided sample at \f$n \in \{128, 200, 512\}\f$ (64 and 256 happen to be correct) on first
-double use. It never calls `setenv()`: OpenBLAS reads the variable in a library constructor.
-`BATCHLAS_BLAS_HEALTH=off|warn|error` (default `warn`); `off` is refused by the unsafe gate.
+OpenBLAS 0.3.20's Cooperlake `dgemm` is wrong by \f$O(1)\f$ to \f$O(100)\f$ on recent Intel parts (Known Pitfalls in @ref dev_agent_guide).
+`src/backends/host_blas_health.hh` probes it on first double use. It never calls `setenv()`: OpenBLAS reads the variable in a library
+constructor. `BATCHLAS_BLAS_HEALTH=off|warn|error` (default `warn`).
 
 ## Host batches on every core {#runtime-internals-host-batches}
 
 `for_each_host_item` (`src/backends/host_batch.hh`) runs the LAPACKE and CBLAS calls of the `NETLIB`
-backend, one per matrix. A plain loop used one core, or let the BLAS start threads for matrices far too
-small for them. Each thread now takes whole matrices with one BLAS thread each. What it decides, and from what:
+backend, one per matrix. Each thread takes whole matrices with one BLAS thread each.
 
-- **How many threads**: as many as the BLAS would use, so `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and
-  `openblas_set_num_threads` hold here too, and 1 brings the plain loop back. The controls are looked up at run
-  time through the library that holds `cblas_sgemm`, because Python loads it outside the global scope.
-- **Long items** (over \f$3 \cdot 10^6\f$ multiplications) are shared at once. Products need four rounds
-  of matrices for that, because a BLAS runs one large product on all cores about as well; factorizations
-  need four, or more than half as many matrices as threads over \f$2 \cdot 10^8\f$ multiplications.
-- **Short items** start in a plain loop for 30 us, which shows what the rest will take. Under 300 us no
-  thread is started, and \f$k\f$ threads are chosen to keep \f$k\f$ starts plus \f$1/k\f$ of the work shortest.
-- **When sharing loses**: OpenBLAS takes one lock of the whole process in every `potrf` and `getrf`, so tiny ones can be
-  slower on four cores than on one. The threads stop once they finish fewer items than the loop would have,
-  and that kind of call is left alone for a while. Nothing is stored between runs.
+- **How many threads**: as many as the BLAS would use, so `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and `openblas_set_num_threads` hold here too, and
+  1 brings the plain loop back.
+- **Long items** are shared at once. **Short items** start in a plain loop for 30 us, which shows what the rest will take; under 300 us no
+  thread is started.
+- **When sharing loses** (OpenBLAS takes one lock of the whole process in every `potrf` and `getrf`), the threads stop and that kind of call
+  is left alone for a while. Nothing is stored between runs.
 
-Threads are started for each call: a pool would not survive `fork()` in Python, and one that sleeps between calls saved
-little. A second caller at the same time gets the plain loop. Guard: `host_batch_tests`.
+Threads are started for each call: a pool would not survive `fork()` in Python. A second caller at the same time gets the plain loop.
 
 ## Build-time structure of the library {#runtime-internals-build-time-structure}
 
