@@ -319,6 +319,7 @@ TYPED_TEST(PotrfMask, BlockedFamiliesLeaveInactiveItemsUntouched) {
     if (!this->natives()) GTEST_SKIP() << "the blocked families run on a GPU or a vendor-free host";
     this->template check<ops::potrf::PotrfChoice>({Op::potrf, "blocked", 100, 0, 24, Uplo::Lower, 0, false, 8});
     this->template check<ops::potrf::PotrfChoice>({Op::potrf, "blocked", 72, 0, 21, Uplo::Upper, 0, false, 5});
+    this->template check<ops::potrf::PotrfChoice>({Op::potrf, "tiled", 75, 0, 24, Uplo::Lower});
     this->template check<ops::potri::PotriChoice>({Op::potri, "blocked:nb=64", 150, 0, 24, Uplo::Lower, 0, false, 8});
     this->template check<ops::potri::PotriChoice>({Op::potri, "blocked:nb=64", 100, 0, 21, Uplo::Upper, 0, false, 5});
 }

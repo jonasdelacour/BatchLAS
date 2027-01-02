@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // potrf (flat-kernel-selection.md §4.3, R1): select::run takes the first kernel in the op's rules (or
-// race) that can_run() admits. Kernel bodies live in kernels/potrf_{tiny,cta,lpanel,blocked}.cc.
+// race) that can_run() admits. Kernel bodies live in kernels/potrf_{tiny,cta,lpanel,blocked,tiled}.cc.
 
 #include <batchlas/backend_config.h>
 
@@ -59,6 +59,10 @@ bool can_run(const PotrfChoice& c, const select::Device& d, const MatrixView<Sca
             return native &&
                    ops::potrf::potrf_cta_max_n_for_slm<Scalar>(budget) >= 1;
         },
+        [&](Tiled) {
+            return native && uplo == Uplo::Lower &&
+                   ops::potrf::potrf_tiled_fits<Scalar>(budget, d.max_wg, A.rows(), A.batch_size());
+        },
         [&](Vendor) { return d.has_vendor && !A.is_heterogeneous() && !masked; },
     }, c);
 }
@@ -84,6 +88,7 @@ Event launch(Queue& q, const PotrfChoice& c, const MatrixView<Scalar, MatrixForm
                     return trsm<B, Scalar>(c, a, b, alpha, s, u, t, dg);
                 });
         },
+        [&](Tiled) { return ops::potrf::potrf_tiled_dispatch<Scalar>(q, A, uplo, ws, info); },
         [&](Vendor) -> Event {
             if constexpr (select::has_library<B>(spec.vendor))
                 return backend::potrf_vendor<B, Scalar>(q, A, uplo, ws, info);
@@ -100,6 +105,7 @@ std::size_t workspace(Queue& q, const PotrfChoice& c, const MatrixView<Scalar, M
         [&](Cta) { return ops::potrf::potrf_cta_buffer_size<Scalar>(q, A); },
         [&](const Lpanel&) { return ops::potrf::potrf_lpanel_buffer_size<Scalar>(q, A); },
         [&](Blocked) { return ops::potrf::potrf_blocked_buffer_size<Scalar>(q, A, uplo); },
+        [&](Tiled) { return ops::potrf::potrf_tiled_buffer_size<Scalar>(q, A); },
         [&](Vendor) -> std::size_t {
             if constexpr (select::has_library<B>(spec.vendor))
                 return backend::potrf_vendor_buffer_size<B, Scalar>(q, A, uplo);

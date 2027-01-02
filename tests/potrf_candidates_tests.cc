@@ -229,6 +229,7 @@ protected:
                                                                      resident::kMinBlocksPerSm, l->panel)
                          : 0;
         if (std::holds_alternative<pc::Blocked>(c)) return kUnbounded;
+        if (std::holds_alternative<pc::Tiled>(c)) return lower ? kUnbounded : 0;
         return batchlas::select::solver_vendor_available<B> ? kUnbounded : 0;
     }
 
@@ -296,6 +297,9 @@ protected:
                     return ops::potrf::potrf_lpanel_dispatch<T>(q, A, uplo, w, info, resident::kMinBlocksPerSm,
                                                                 f.panel);
                 });
+            } else if constexpr (std::is_same_v<F, pc::Tiled>) {
+                go(ops::potrf::potrf_tiled_buffer_size<T>(q, A),
+                   [&](Span<std::byte> w) { return ops::potrf::potrf_tiled_dispatch<T>(q, A, uplo, w, info); });
             } else if constexpr (std::is_same_v<F, pc::Blocked>) {
                 go(ops::potrf::potrf_blocked_buffer_size<T>(q, A, uplo), [&](Span<std::byte> w) {
                     return ops::potrf::potrf_blocked_dispatch<T>(
@@ -580,7 +584,7 @@ TYPED_TEST(PotrfCandidates, CanRunFalsePinsThrow) {
     static constexpr Backend B = TestFixture::B;
     const int tiny = this->limit(C{pc::Tiny{}}, Uplo::Lower);
     struct Case { C c; Uplo uplo; int n; };
-    std::vector<Case> cases{{pc::Lpanel{8}, Uplo::Upper, 40},
+    std::vector<Case> cases{{pc::Lpanel{8}, Uplo::Upper, 40}, {pc::Tiled{}, Uplo::Upper, 40},
                             {pc::Tiny{}, Uplo::Lower, tiny + 1}, {pc::Tiny{}, Uplo::Upper, tiny + 1}};
     for (const auto& k : cases) {
         Matrix<T, MatrixFormat::Dense> A(k.n, k.n, 1);
@@ -593,6 +597,37 @@ TYPED_TEST(PotrfCandidates, CanRunFalsePinsThrow) {
                 << this->name(k.c, k.uplo, k.n) << ": " << e.what();
         }
     }
+}
+
+// Tiled, n = 100 in 32-wide blocks: info is the matrix's own first failing column, in the first block, at
+// a block's edges and in the short last one; a failed item stays finite and its neighbours are factored.
+TYPED_TEST(PotrfCandidates, TiledReportsTheFirstFailingColumn) {
+    using T = typename TestFixture::T;
+    using R = typename TestFixture::R;
+    const int n = 100;
+    const std::vector<int> bad{-1, 0, 7, 31, -1, 32, 63, 64, 99, -1};
+    auto p = make_prob<T>(n, static_cast<int>(bad.size()), Uplo::Lower, 71u);
+    for (int b = 0; b < p.batch; ++b)
+        for (int c : {bad[b], bad[b] < 0 ? -1 : n - 1})  // a second bad pivot must not replace the first
+            if (c >= 0) p.buf[p.at(c, c, b)] = MatrixView<T, MatrixFormat::Dense>::make(R(-3), R(0));
+    const auto info = this->run_pinned(C{pc::Tiled{}}, p);
+    for (int b = 0; b < p.batch; ++b) {
+        EXPECT_EQ(info[b], bad[b] + 1) << "b=" << b;
+        for (int j = 0; j < n; ++j)
+            for (int i = j; i < n; ++i) ASSERT_TRUE(std::isfinite(std::abs(p.buf[p.at(i, j, b)]))) << b << " " << i << " " << j;
+    }
+    EXPECT_VERIFY(T, verify::Check::factorization, n, residual(*this->ctx, p)) << "the first and last item";
+}
+
+// The launch ceiling of tiled: work-items in SYCL's int range, 128 to a tile.
+TEST(PotrfTiled, FitsTheIntRange) {
+    using ops::potrf::potrf_tiled_fits;
+    const int most = INT_MAX / 128;
+    EXPECT_TRUE(potrf_tiled_fits<float>(1 << 15, 1024, 64, most));
+    EXPECT_FALSE(potrf_tiled_fits<float>(1 << 15, 1024, 64, most + 1));
+    EXPECT_FALSE(potrf_tiled_fits<float>(1 << 15, 1024, 65, most)) << "three tiles each";
+    EXPECT_FALSE(potrf_tiled_fits<float>(1 << 15, 64, 64, 1)) << "work-group";
+    EXPECT_FALSE(potrf_tiled_fits<std::complex<double>>(1 << 13, 1024, 64, 1)) << "local memory";
 }
 
 // §5.3: spellings (case-folded, trimmed, positional) and the class words select their choice.

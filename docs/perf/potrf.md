@@ -7,9 +7,9 @@ ceiling and constant. How a kernel is chosen: @ref design_rules_and_race.
 
 ## Selection {#selection-since-flat-kernel-selection-phase-2}
 
-Candidates (`src/ops/potrf/choice.hh`): `tiny`, `cta`, `lpanel:panel=8`, `lpanel:panel=16` (float only), `blocked`, `vendor`. `can_run()` is
+Candidates (`src/ops/potrf/choice.hh`): `tiny`, `cta`, `lpanel:panel=8`, `lpanel:panel=16` (float only), `blocked`, `tiled`, `vendor`. `can_run()` is
 correctness only: every native family needs no batch mask, a GPU with 32-wide sub-groups and a homogeneous batch;
-`lpanel` is Lower only. Upper on `tiny` and `cta` is a load/store transform (\f$S_{ic} = \overline{A_{ci}}\f$).
+`lpanel` and `tiled` are Lower only. Upper on `tiny` and `cta` is a load/store transform (\f$S_{ic} = \overline{A_{ci}}\f$).
 
 `BATCHLAS_POTRF_NB` and `BATCHLAS_POTRF_W` tune the blocked driver; selection never reads them.
 
@@ -292,6 +292,26 @@ the scale. Guard: `PanelStoresArePublishedAtSaturatingBatch` (batch 1024; 512 is
 Red: deleting `B3`, dropping `dev_conj` when staging `sB` (complex only), dropping `ok &&` from the failure test. Green: deleting `B6`
 ([open debt 4](#potrf-open-debts)), and giving a dead packed slot `n = 0` instead of `store = false`. A NaN poison cannot see a
 write computed from the NaN it read: use a finite sentinel and bit-equality.
+
+## The tiled tier {#potrf-the-tiled-tier}
+
+`src/ops/potrf/kernels/potrf_tiled.cc`, for one or a few large matrices, where `blocked` spends its time launching: two launches per
+32 columns, each over many work-groups. *Solve* takes 32 rows of the panel to a group; *update* takes one 32 x 32 tile of the
+trailing triangle to a group, and the first tile's group then factors it. Inside a group every item factors the 8 x 8 corner for
+itself instead of waiting for each pivot. After a failed pivot the item's later launches return at once.
+
+Measured on an RTX 4090 with a prototype of the same kernels (ms, one matrix, 2027-01-02; the other columns are from a separate run):
+
+| n | float `tiled` | best before | cuSOLVER | cfloat `tiled` | best before | cuSOLVER |
+|---|---|---|---|---|---|---|
+| 128 | 0.055 | 0.068 | 0.032 | 0.065 | 0.141 | 0.037 |
+| 256 | 0.115 | 0.205 | 0.056 | 0.139 | 0.472 | 0.066 |
+| 512 | 0.236 | 0.560 | 0.104 | 0.285 | 1.01 | 0.127 |
+| 1024 | 0.484 | 1.38 | 0.232 | 0.570 | 2.91 | 0.292 |
+| 2048 | 1.08 | 3.71 | 0.513 | 1.55 | 9.61 | 0.701 |
+
+With 4 matrices it beats cuSOLVER at each of these orders (0.56 to 0.95 of its time). Blocks of 64 columns were slower from
+\f$n = 100\f$ on, up to 1.5 times.
 
 ## The fused potrs solve {#the-fused-potrs-solve}
 
