@@ -432,6 +432,23 @@ double svd_residual(F A0, int m, int n, const Mats<Scalar>& U, const Mats<Scalar
         }
     return static_cast<double>(std::sqrt(num) / std::max(std::sqrt(den), std::numeric_limits<long double>::min()));
 }
+// U without V^H: max |(W W^H - S^2)(p, q)| / s_0^2 for W = U^H A0 over the leading k columns of U.
+template <class Scalar, class Real, class F> double left_residual(F A0, int m, int n, const Mats<Scalar>& U, const std::vector<Real>& s, int ss, int b) {
+    const int k = std::min(m, n);
+    std::vector<LC> w(std::size_t(k) * n);
+    for (int p = 0; p < k; ++p)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < m; ++i) w[std::size_t(p) * n + j] += std::conj(lc(U.at(b, i, p))) * lc(A0(i, j));
+    const auto sv = [&](int p) { return static_cast<long double>(s[std::size_t(b) * ss + p]); };
+    long double worst = 0;
+    for (int p = 0; p < k; ++p)
+        for (int q = 0; q < k; ++q) {
+            LC x = p == q ? LC(-sv(p) * sv(p)) : LC(0);
+            for (int j = 0; j < n; ++j) x += w[std::size_t(p) * n + j] * std::conj(w[std::size_t(q) * n + j]);
+            worst = std::fmax(worst, std::abs(x));
+        }
+    return static_cast<double>(worst / std::max(sv(0) * sv(0), std::numeric_limits<long double>::min()));
+}
 // Singular values (ascending, long double) of item b's upper bidiagonal (d at inc 2, stride sd; e
 // at stride se): bisection on the Golub-Kahan tridiagonal (zero diagonal, off-diagonal d0 e0 d1
 // ..), whose n largest eigenvalues they are; Sturm counts, so no rotation can mask a difference.
@@ -874,20 +891,20 @@ template <class Tier, SvdVectors JU, SvdVectors JVT, Backend B, class T> void ch
             sv_err = batchlas::verify::nanmax(sv_err, double(std::fabs((long double)gs[std::size_t(b) * ss + i] - hs[std::size_t(b) * k + i]) /
                                                              std::max<long double>(hs[std::size_t(b) * k], std::numeric_limits<long double>::min())));
     EXPECT_VERIFY(T, Check::values, std::max(m, n), sv_err);
-    if constexpr (JU != SvdVectors::None && JVT != SvdVectors::None) {
-        EXPECT_EQ(pads_changed(U, gu) + pads_changed(Vh, gv), 0) << "U / V^H pads";
-        EXPECT_EQ(period_diffs(gu) + period_diffs(gv), 0) << "U / V^H of an item differs from its representative";
-        double res = 0, orth = 0;
-        for (int b = 0; b < kPeriod; ++b) {
-            res = batchlas::verify::nanmax(res, svd_residual([&](int i, int j) { return A.at(b, i, j); }, m, n, gu, gv, gs, ss, b));
-            orth = batchlas::verify::nanmax(orth, std::max(unitary_defect(gu, b, true), unitary_defect(gv, b, false)));
-        }
-        EXPECT_VERIFY(T, Check::factorization, std::max(m, n), res);
-        EXPECT_VERIFY(T, Check::orthogonality, std::max(m, n), orth);
-    } else {
-        EXPECT_EQ(std::memcmp(gu.h.data(), U.h.data(), U.h.size() * sizeof(T)), 0) << "a None U is not touched";
-        EXPECT_EQ(std::memcmp(gv.h.data(), Vh.h.data(), Vh.h.size() * sizeof(T)), 0) << "a None V^H is not touched";
+    constexpr bool wu = JU != SvdVectors::None, wv = JVT != SvdVectors::None;
+    EXPECT_EQ(wu ? pads_changed(U, gu) : std::memcmp(gu.h.data(), U.h.data(), U.h.size() * sizeof(T)), 0) << "U pads, or all of a None U";
+    EXPECT_EQ(wv ? pads_changed(Vh, gv) : std::memcmp(gv.h.data(), Vh.h.data(), Vh.h.size() * sizeof(T)), 0) << "V^H pads, or all of a None V^H";
+    EXPECT_EQ((wu ? period_diffs(gu) : 0) + (wv ? period_diffs(gv) : 0), 0) << "U / V^H of an item differs from its representative";
+    const auto a0 = [&](int b) { return [&A, b](int i, int j) { return A.at(b, i, j); }; };
+    double res = 0, orth = 0;
+    for (int b = 0; b < kPeriod; ++b) {
+        if constexpr (wu) orth = batchlas::verify::nanmax(orth, unitary_defect(gu, b, true));
+        if constexpr (wv) orth = batchlas::verify::nanmax(orth, unitary_defect(gv, b, false));
+        if constexpr (wu && wv) res = batchlas::verify::nanmax(res, svd_residual(a0(b), m, n, gu, gv, gs, ss, b));
+        else if constexpr (wu) res = batchlas::verify::nanmax(res, left_residual(a0(b), m, n, gu, gs, ss, b));
     }
+    EXPECT_VERIFY(T, Check::factorization, std::max(m, n), res);
+    EXPECT_VERIFY(T, Check::orthogonality, std::max(m, n), orth);
 }
 
 TYPED_TEST(DeviceApiSvd, GesvdBlockedMatchesThePinnedHostBlockedRoute) {
