@@ -300,17 +300,20 @@ write computed from the NaN it read: use a finite sentinel and bit-equality.
 trailing triangle to a group, and the first tile's group then factors it. Inside a group every item factors the 8 x 8 corner for
 itself instead of waiting for each pivot. After a failed pivot the item's later launches return at once.
 
-Measured on an RTX 4090 with a prototype of the same kernels (ms, one matrix, 2027-01-02; the other columns are from a separate run):
+Measured on an RTX 4090 (ms, one matrix, lower triangle, 2027-01-02):
 
-| n | float `tiled` | best before | cuSOLVER | cfloat `tiled` | best before | cuSOLVER |
+| n | float `tiled` | other native | cuSOLVER | cfloat `tiled` | other native | cuSOLVER |
 |---|---|---|---|---|---|---|
-| 128 | 0.055 | 0.068 | 0.032 | 0.065 | 0.141 | 0.037 |
-| 256 | 0.115 | 0.205 | 0.056 | 0.139 | 0.472 | 0.066 |
-| 512 | 0.236 | 0.560 | 0.104 | 0.285 | 1.01 | 0.127 |
-| 1024 | 0.484 | 1.38 | 0.232 | 0.570 | 2.91 | 0.292 |
-| 2048 | 1.08 | 3.71 | 0.513 | 1.55 | 9.61 | 0.701 |
+| 64 | 0.026 | 0.036 | 0.022 | 0.028 | 0.049 | 0.023 |
+| 128 | 0.053 | 0.069 | 0.033 | 0.061 | 0.144 | 0.038 |
+| 256 | 0.110 | 0.208 | 0.058 | 0.127 | 0.486 | 0.068 |
+| 512 | 0.223 | 0.565 | 0.109 | 0.261 | 1.02 | 0.130 |
+| 1024 | 0.455 | 1.40 | 0.246 | 0.555 | 2.93 | 0.295 |
+| 2048 | 1.11 | 3.73 | 0.514 | 1.53 | 9.60 | 0.706 |
+| 4096 | 4.35 | 12.0 | 1.46 | 7.11 | 35.0 | 2.64 |
 
-With 4 matrices it beats cuSOLVER at each of these orders (0.56 to 0.95 of its time). Blocks of 64 columns were slower from
+With 4 matrices it takes 0.56 to 0.93 of cuSOLVER's time from \f$n = 64\f$ to 2048. It stops paying when the batch alone fills the GPU:
+with 256 float matrices `lpanel` or `blocked` is faster from \f$n = 100\f$, up to 1.9 times. Blocks of 64 columns were slower from
 \f$n = 100\f$ on, up to 1.5 times.
 
 ## The fused potrs solve {#the-fused-potrs-solve}
