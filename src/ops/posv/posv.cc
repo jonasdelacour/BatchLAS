@@ -10,6 +10,7 @@
 #include <batchlas/blas/functions/potrf.hh>
 #include <batchlas/blas/functions/trsm.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/posv/choice.hh>
 #include <src/ops/potrs/potrs.hh>
@@ -67,7 +68,11 @@ Event launch(Queue& q, const PosvChoice& c, const MatrixView<Scalar, MatrixForma
     const Span<const std::uint8_t> mask = detail::call_mask("posv", A, Bm);
     const auto Am = A.with_batch_mask(mask), Bx = Bm.with_batch_mask(mask);
     return std::visit(overloaded{
-        [&](Tiny) { return ops::posv::posv_tiny_dispatch<Scalar>(q, A, Bm, uplo, ws, info); },
+        [&](Tiny) {
+            return detail::report_broken<Scalar>(q, Am, uplo, info, [&](Queue& in_order) {
+                return ops::posv::posv_tiny_dispatch<Scalar>(in_order, A, Bm, uplo, ws, info);
+            });
+        },
         [&](Cta) {
             // The public potrf, then BOTH triangular solves in one kernel: two nrhs = 1 trsm
             // launches stream L twice at a fraction of the bandwidth one fused pass gets.

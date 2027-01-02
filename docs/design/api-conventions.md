@@ -91,7 +91,9 @@ A deleted overload taking `detail::EmptyBracesAreAmbiguous` makes the bare `{}` 
 ## api conventions: per-item info spans
 
 A trailing `Span<int32_t> info` receives one `int32` per batch item: `0` for success, and for
-`potrf` a value `> 0` is the leading minor at which positive definiteness failed. It is the
+`potrf` a value `> 0` is the leading minor at which positive definiteness failed. `-1` means that the
+matrix holds a NaN or an infinity: `detail::report_broken` looks at the input, because several kernels
+return ordinary numbers for it. It is the
 caller's USM, written in place. An empty span means "no status wanted"; a non-empty span shorter than the batch is rejected. Every
 `linalg` factorisation and solve requests `info` and returns it in the result.
 

@@ -14,6 +14,7 @@
 #include <batchlas/blas/functions/getrf.hh>
 #include <batchlas/blas/functions/trsm.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/getrf/choice.hh>
 #include <src/select/select.hh>
@@ -138,7 +139,11 @@ Event getrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Span<i
     return select::run<B, Scalar>(
         ops::getrf::spec, ctx, key, ops::getrf::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::getrf::can_run<B, Scalar>(c, d, A); }, shape, key,
-        [&](const auto& c) { return ops::getrf::launch<B, Scalar>(ctx, c, A, pivots, workspace, info); },
+        [&](const auto& c) {
+            return detail::report_broken<Scalar>(ctx, A, std::nullopt, info, [&](Queue& q) {
+                return ops::getrf::launch<B, Scalar>(q, c, A, pivots, workspace, info);
+            });
+        },
         fits);
 }
 

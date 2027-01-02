@@ -94,8 +94,8 @@ inline void getrf_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 ///                           contents undefined on return
 /// @param[out]    info       per-item LAPACK status, one int32 per batch item: 0 on
 ///                           success, \f$i > 0\f$ if \f$U_{ii}\f$ is exactly zero (1-based; the
-///                           factorization completed but \f$U\f$ is singular). Empty span =
-///                           not requested.
+///                           factorization completed but \f$U\f$ is singular), -1 if A holds a
+///                           NaN or an infinity. Empty span = not requested.
 /// @return event of the last enqueued kernel
 /// @pre `A.rows() == A.cols()` (checked by the option overloads only)
 /// @pre `pivots.size() >= A.rows() * A.batch_size()` (checked by the option overloads only)

@@ -68,7 +68,7 @@ Event sygvd_merge_info(Queue& ctx, int n, Span<const int32_t> potrf_info, Span<i
         batchlas::impl::parallel_for<SygvdMergeInfoKernel>(h, sycl::range<1>(info.size()), [=](sycl::item<1> it) {
             if (mask && !mask[it.get_id(0)]) return;  // I3
             const int32_t f = fail[it.get_id(0)];
-            if (f != 0) out[it.get_id(0)] = n + f;
+            if (f != 0) out[it.get_id(0)] = f > 0 ? n + f : f;
         });
     });
     return ctx.get_event();

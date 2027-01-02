@@ -105,9 +105,17 @@ def test_corrupt_csr_raises(field, index, value):
         bl.spmm(corrupt(good, field, index, value), np.eye(6))
 
 
-# A device without 32-wide sub-groups refuses these in a late stage, after earlier kernels were
-# launched on the call's buffers. Freeing those too early showed as a crash at some later point, so
-# the oracle is the exit code of a process that repeats the call.
+@pytest.mark.parametrize("op", ["syev_blocked", "syev_two_stage", "gesvd_blocked"])
+def test_a_device_that_cannot_run_a_solver_is_refused_in_its_name(op):
+    try:
+        getattr(bl, op)(np.eye(40)[None])
+    except bl.UnsupportedError as refused:
+        assert str(refused).startswith(f"{op}: the device has no 32-wide sub-groups")
+
+
+# A device without 32-wide sub-groups refuses these. They used to get half-way first, and freeing the
+# call's buffers under the running kernels showed as a crash at some later point, so the oracle is the
+# exit code of a process that repeats the call.
 @pytest.mark.parametrize("op", ["syev_two_stage", "gesvd_blocked"])
 def test_a_failing_call_does_not_free_buffers_in_use(op):
     code = f"""

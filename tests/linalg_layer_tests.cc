@@ -1404,6 +1404,109 @@ TYPED_TEST(LinalgTyped, InfoMarksAnItemWithANaNOrInfinity) {
     }
 }
 
+// The plain calls overwrite A, so they look at it first. On an out-of-order queue, with padding.
+TYPED_TEST(LinalgTyped, PlainCallsMarkAnItemWithANaNOrInfinity) {
+    using T = TypeParam;
+    Queue q(this->q.device(), this->q.backend(), /*in_order=*/false);
+    const int batch = 3, bad = 1;
+    using L = std::numeric_limits<Real<T>>;
+    for (const auto [n, value] : {std::pair{4, L::quiet_NaN()}, {40, L::quiet_NaN()}, {4, L::infinity()}, {40, L::infinity()}}) {
+        const auto spd = make<T>(this->q, n, n, batch, Fill::spd, 98);
+        const auto copy = [&, n = n, value = value](bool broken) {
+            auto A = padded<T>(this->q, spd);
+            if (broken) elem<T>(A, n - 1, 0, bad) = T(value);
+            return A;
+        };
+        const auto expect = [&, n = n, value = value](const char* op, auto&& call) {
+            for (bool broken : {false, true}) {
+                auto A = copy(broken);
+                UnifiedVector<int32_t> info(batch, 77);
+                call(A, info.to_span());
+                q.wait();
+                for (int b = 0; b < batch; ++b)
+                    EXPECT_EQ(info[b], broken && b == bad ? -1 : 0) << op << ", n " << n << ", " << value << ", item " << b;
+            }
+        };
+        UnifiedVector<int64_t> pivots(n * batch);
+        UnifiedVector<Real<T>> w(n * batch);
+        auto B = make<T>(this->q, n, 2, batch, Fill::general, 99), F = copy(false);
+        const Matrix<T, MatrixFormat::Dense> none(0, 0, batch);
+        expect("potrf", [&](auto& A, auto info) { (void)potrf(q, A, PotrfOptions{.info = info}); });
+        expect("getrf", [&](auto& A, auto info) { (void)getrf(q, A, pivots.to_span(), info); });
+        expect("sytrf", [&](auto& A, auto info) { (void)sytrf(q, A, pivots.to_span(), {.info = info}); });
+        expect("gesv", [&](auto& A, auto info) { (void)gesv(q, A, B, pivots.to_span(), {.info = info}); });
+        expect("posv", [&](auto& A, auto info) { (void)posv(q, A, B, {.info = info}); });
+        expect("sysv", [&](auto& A, auto info) { (void)sysv(q, A, B, pivots.to_span(), {.info = info}); });
+        for (const JobType jobz : {JobType::EigenVectors, JobType::NoEigenVectors})
+            expect("syev", [&](auto& A, auto info) { (void)syev(q, A, w.to_span(), {.jobz = jobz, .info = info}); });
+        expect("syfn", [&](auto& A, auto info) {
+            (void)syfn(q, A, F, SyfnFunction<Real<T>>::sqrt(), {.info = info});
+        });
+        expect("sygvd, A", [&](auto& A, auto info) {
+            auto fine = copy(false);
+            (void)sygvd(q, A, fine, w.to_span(), {.info = info});
+            q.wait();
+        });
+        expect("sygvd, B", [&](auto& A, auto info) {
+            auto fine = copy(false);
+            (void)sygvd(q, fine, A, w.to_span(), {.info = info});
+            q.wait();
+        });
+        expect("gesvd", [&, n = n](auto& A, auto info) {
+            auto U = copy(false), Vh = copy(false);
+            auto ws = q.workspace(gesvd_buffer_size(q, A.view(), w.to_span(), U.view(), Vh.view(), SvdVectors::All, SvdVectors::All));
+            (void)gesvd(q, A.view(), w.to_span(), U.view(), Vh.view(), SvdVectors::All, SvdVectors::All, ws.span(), info);
+            q.wait();
+        });
+    }
+}
+
+// The item that the mask switches off keeps its status, whatever it holds.
+TYPED_TEST(LinalgTyped, PlainCallsLeaveTheStatusOfAMaskedBrokenItemAlone) {
+    using T = TypeParam;
+    auto& q = this->q;
+    const int n = 6, batch = 3, off = 1;
+    auto A = make<T>(q, n, n, batch, Fill::spd, 98);
+    for (int b : {off, 2}) elem<T>(A, n - 1, 0, b) = T(std::numeric_limits<Real<T>>::quiet_NaN());
+    const masked_contract::DeviceMask mask(q, {1, 0, 1});
+    UnifiedVector<Real<T>> w(n * batch);
+    UnifiedVector<int32_t> info(batch, 77);
+    (void)syev(q, A.view().with_batch_mask(mask.span()), w.to_span(), {.info = info.to_span()});
+    q.wait();
+    EXPECT_EQ(std::vector<int32_t>(info.begin(), info.end()), (std::vector<int32_t>{0, 77, -1}));
+}
+
+// The refusal comes first: A, which the reduction would overwrite, is as it was.
+TYPED_TEST(LinalgTyped, NamedSolversRefuseAnUnsuitableDeviceBeforeTheStart) {
+    using T = TypeParam;
+    auto& q = this->q;
+    if (q.device().supports_sub_group_size(32)) GTEST_SKIP() << "the device has 32-wide sub-groups";
+    const int n = 40, batch = 2;
+    const auto before = make<T>(q, n, n, batch, Fill::spd, 98);
+    auto A = make<T>(q, n, n, batch, Fill::spd, 98), U = make<T>(q, n, n, batch, Fill::spd, 98), Vh = U.clone();
+    UnifiedVector<Real<T>> w(n * batch);
+    UnifiedVector<std::byte> ws(std::size_t(1) << 24);
+    const auto refuses = [&](const std::string& name, auto&& call) {
+        try {
+            call();
+            ADD_FAILURE() << name << " ran";
+        } catch (const batchlas::unsupported& e) {
+            EXPECT_EQ(std::string(e.what()).substr(0, name.size() + 1), name + ":") << e.what();
+        }
+        q.wait();
+        for (int b = 0; b < batch; ++b)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) ASSERT_EQ(elem<T>(A, i, j, b), elem<T>(before, i, j, b)) << name;
+    };
+    constexpr auto B = Backend::NETLIB;
+    const auto V = JobType::EigenVectors;
+    refuses("syev_blocked", [&] { (void)syev_blocked<B, T>(q, A, w.to_span(), V, Uplo::Lower, ws.to_span()); });
+    refuses("syev_two_stage", [&] { (void)syev_two_stage<B, T>(q, A, w.to_span(), V, Uplo::Lower, ws.to_span()); });
+    refuses("gesvd_blocked", [&] {
+        (void)gesvd_blocked<B, T>(q, A, w.to_span(), U, Vh, SvdVectors::All, SvdVectors::All, ws.to_span());
+    });
+}
+
 // LAPACK's bdsqr loops for ever on an infinity.
 TYPED_TEST(LinalgTyped, SvdOfAnInfiniteItemEndsAndLeavesTheOthersAlone) {
     using T = TypeParam;

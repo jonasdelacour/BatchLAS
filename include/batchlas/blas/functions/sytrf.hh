@@ -124,7 +124,8 @@ inline void sytrs_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>&
 ///                            undefined on return
 /// @param[out]    info        per-item status: 0 on success, \f$i > 0\f$ if \f$D_{i,i}\f$ (1-based) is
 ///                            exactly zero; the factorization completes, but that item's \f$D\f$ is
-///                            singular. Empty span = not requested.
+///                            singular. -1 if the @p uplo triangle holds a NaN or an infinity. Empty
+///                            span = not requested.
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if sytrf_validate_params() rejects the call
 /// @throws batchlas::NoRouteError if no native kernel can run the shape and the vendor library was not built in

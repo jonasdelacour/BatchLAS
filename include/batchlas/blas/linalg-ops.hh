@@ -581,7 +581,6 @@ inline Cholesky<Scalar> cholesky(Queue& ctx,
         const auto Fv = detail::result(q, F, mask);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Fv, A);
         (void)potrf(q, Fv, PotrfOptions{.uplo = uplo, .info = info.to_span()});
-        (void)flag_broken(q, A, info.to_span(), uplo);
         // Vendor Upper potrf overwrites the other triangle; zero it for a clean factor.
         return triangular_mask_into<Scalar>(q, Fv, Fv, uplo, 0);
     });
@@ -610,7 +609,6 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigvalsh(Queue& ctx,
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, work_v, A);
         (void)work_v.hermitize(q, uplo);
         (void)syev(q, work_v, W.to_span(), {.jobz = JobType::NoEigenVectors, .uplo = uplo, .info = info.to_span()});
-        (void)flag_broken(q, A, info.to_span(), uplo);
         q.wait();  // ~Matrix frees `work` without waiting
         return q.get_event();
     });
@@ -678,8 +676,7 @@ inline Eigh<Scalar> eigh(Queue& ctx,
         (void)Vv.hermitize(q, uplo);
         auto lease = q.workspace(
             syev_buffer_size(q, Vv, W.to_span(), JobType::EigenVectors, uplo));
-        (void)syev(q, Vv, W.to_span(), JobType::EigenVectors, uplo, lease.span(), info.to_span());
-        return flag_broken(q, A, info.to_span(), uplo);
+        return syev(q, Vv, W.to_span(), JobType::EigenVectors, uplo, lease.span(), info.to_span());
     });
     return Eigh<Scalar>{std::move(W), std::move(V), std::move(info)};
 }
@@ -710,10 +707,6 @@ inline UnifiedVector<typename base_type<Scalar>::type> eigh_generalized(
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Vv, A);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Fv, B);
         (void)sygvd(q, Vv, Fv, W.to_span(), {.itype = itype, .jobz = jobz, .uplo = uplo, .info = info});
-        if (!info.empty()) {
-            (void)flag_broken(q, A.with_batch_mask(mask), info, uplo);
-            (void)flag_broken(q, B.with_batch_mask(mask), info, uplo);
-        }
         q.wait();  // ~Matrix frees `factor` without waiting
         return q.get_event();
     });
@@ -802,8 +795,7 @@ inline MatrixFunction<Scalar> matrix_function(Queue& ctx,
     auto F = detail::like(A);
     auto info = detail::per_item<int32_t>(static_cast<size_t>(A.batch_size()), mask);
     (void)detail::ordered(ctx, [&](Queue& q) {
-        (void)syfn(q, A, detail::result(q, F, mask), fn, {.uplo = uplo, .info = info.to_span()});
-        return flag_broken(q, A, info.to_span(), uplo);
+        return syfn(q, A, detail::result(q, F, mask), fn, {.uplo = uplo, .info = info.to_span()});
     });
     return MatrixFunction<Scalar>{std::move(F), std::move(info)};
 }
@@ -859,9 +851,8 @@ inline EighSubset<Scalar> eigh_subset(Queue& ctx,
             vectors ? result(q, r.vectors, mask) : MatrixView<Scalar, MatrixFormat::Dense>();
         auto lease = q.workspace(syevx_buffer_size(q, A, r.values.to_span(), r.count.to_span(),
                                                    static_cast<size_t>(k), jobz, V, subset));
-        (void)syevx(q, A, r.values.to_span(), r.count.to_span(), static_cast<size_t>(k),
-                    lease.span(), jobz, V, subset, r.info.to_span());
-        return flag_broken(q, A, r.info.to_span(), Uplo::Lower);
+        return syevx(q, A, r.values.to_span(), r.count.to_span(), static_cast<size_t>(k),
+                     lease.span(), jobz, V, subset, r.info.to_span());
     });
     return r;
 }
@@ -944,7 +935,6 @@ inline Solve<Scalar> solve(Queue& ctx,
             (void)::batchlas::getrf(q, LUv, pivots, info.to_span());
             (void)getrs(q, LUv, Xv, pivots, {.trans = trans});
         }
-        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span());
         q.wait();  // ~Matrix frees `LU` without waiting
         return q.get_event();
     });
@@ -978,7 +968,6 @@ inline Solve<Scalar> solve_spd(Queue& ctx,
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, Xv, B);
         auto lease = q.workspace(posv_buffer_size(q, Fv, Xv, uplo));
         (void)posv(q, Fv, Xv, uplo, lease.span(), info.to_span());
-        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), uplo);
         q.wait();  // ~Matrix frees `F` without waiting
         return q.get_event();
     });
@@ -1013,7 +1002,6 @@ inline Solve<Scalar> solve_symmetric(Queue& ctx,
         auto pivot_bytes = q.workspace(n_pivots * sizeof(int64_t));
         Span<int64_t> pivots(reinterpret_cast<int64_t*>(pivot_bytes.data()), n_pivots);
         (void)sysv(q, Fv, Xv, pivots, {.uplo = uplo, .info = info.to_span()});
-        (void)flag_broken(q, A.with_batch_mask(mask), info.to_span(), uplo);
         q.wait();  // ~Matrix frees `F` without waiting
         return q.get_event();
     });
@@ -1084,7 +1072,6 @@ inline Inv<Scalar> inv(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>
         Span<int64_t> pivots(reinterpret_cast<int64_t*>(pivot_bytes.data()), n_pivots);
         (void)::batchlas::getrf(q, LUv, pivots, info.to_span());
         (void)getri(q, LUv, Av, pivots);
-        (void)flag_broken(q, A, info.to_span());
         q.wait();  // ~Matrix frees `LU` without waiting
         return q.get_event();
     });
@@ -1233,7 +1220,6 @@ inline Svd<Scalar> svd(Queue& ctx,
             (void)::batchlas::gesvd(q, work_v, S.to_span(), Uv, Vhv, opts.jobu, opts.jobvh,
                                     lease.span(), info.to_span());
         }
-        (void)flag_broken(q, A, info.to_span(), opts.hermitian_uplo);
         q.wait();  // ~Matrix frees `work` without waiting
         return q.get_event();
     });
@@ -1277,8 +1263,7 @@ inline Lu<Scalar> lu(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& 
     (void)detail::ordered(ctx, [&](Queue& q) {
         const auto LUv = detail::result(q, LU, mask);
         (void)MatrixView<Scalar, MatrixFormat::Dense>::copy(q, LUv, A);
-        (void)::batchlas::getrf(q, LUv, pivots.to_span(), info.to_span());
-        return flag_broken(q, A, info.to_span());
+        return ::batchlas::getrf(q, LUv, pivots.to_span(), info.to_span());
     });
     return Lu<Scalar>{std::move(LU), std::move(pivots), std::move(info)};
 }

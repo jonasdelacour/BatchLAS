@@ -381,6 +381,7 @@ Event sytrd_sy2sb(Queue& ctx,
 
     // Quick return: just copy the band.
     if (n <= 0) return ctx.get_event();
+    if (kd_i > 0 && n > kd_i) wy::require_sub_groups(ctx, "sytrd_sy2sb");
 
     (void)zero_ab<Scalar>(ctx, ab_out, mask_p);
 

@@ -8,6 +8,7 @@
 #include <batchlas/blas/functions/potrf.hh>
 #include <batchlas/blas/functions/trsm.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/potrf/choice.hh>
 #include <src/select/select.hh>
@@ -125,7 +126,11 @@ Event potrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo u
     return select::run<B, Scalar>(
         ops::potrf::spec, ctx, ops::potrf::key_of(A, uplo), ops::potrf::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::potrf::can_run<Scalar>(c, d, A, uplo); }, shape, {},
-        [&](const auto& c) { return ops::potrf::launch<B, Scalar>(ctx, c, A, uplo, workspace, info); },
+        [&](const auto& c) {
+            return detail::report_broken<Scalar>(ctx, A, uplo, info, [&](Queue& q) {
+                return ops::potrf::launch<B, Scalar>(q, c, A, uplo, workspace, info);
+            });
+        },
         fits);
 }
 

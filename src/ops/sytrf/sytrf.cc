@@ -7,6 +7,7 @@
 #include <batchlas/blas/functions/gemm.hh>
 #include <batchlas/blas/functions/sytrf.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/sytrf/choice.hh>
 #include <src/ops/sytrf/sytrf_native.hh>
@@ -109,7 +110,11 @@ Event sytrf(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo u
     return select::run<B, Scalar>(
         ops::sytrf::spec, ctx, key, ops::sytrf::candidates<Scalar>(),
         [&](const auto& c, const auto& d) { return ops::sytrf::can_run<B, Scalar>(c, d, A); }, shape, key,
-        [&](const auto& c) { return ops::sytrf::launch<B, Scalar>(ctx, c, A, uplo, pivots, work_space, info); },
+        [&](const auto& c) {
+            return detail::report_broken<Scalar>(ctx, A, uplo, info, [&](Queue& q) {
+                return ops::sytrf::launch<B, Scalar>(q, c, A, uplo, pivots, work_space, info);
+            });
+        },
         fits);
 }
 

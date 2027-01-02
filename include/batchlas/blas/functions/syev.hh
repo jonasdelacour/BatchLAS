@@ -67,8 +67,9 @@ template <typename Scalar> using syev_vendor_buffer_size = syev_buffer_size<Scal
 ///                             contents undefined on return
 /// @param[out]    info         per-item convergence status: 0 converged, \f$> 0\f$ LAPACK-like (the
 ///                             number of off-diagonals that failed to converge, or 1 where the tier
-///                             only tracks failure). An EMPTY span means "not requested" and costs
-///                             nothing; syev_buffer_size() is the same either way.
+///                             only tracks failure), -1 if the @p uplo triangle holds a NaN or an
+///                             infinity. An EMPTY span means "not requested" and costs nothing;
+///                             syev_buffer_size() is the same either way.
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if `descrA` is not square
 /// @throws batchlas::workspace_error if the workspace span is smaller than the chosen kernel needs

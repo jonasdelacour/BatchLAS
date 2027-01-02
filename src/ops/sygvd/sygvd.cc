@@ -10,6 +10,7 @@
 #include <batchlas/blas/functions/sygst.hh>
 #include <batchlas/blas/functions/sygvd.hh>
 
+#include <src/kernels/common/broken_input.hh>
 #include <src/kernels/common/info_span.hh>
 #include <src/ops/sygvd/choice.hh>
 #include <src/ops/sygvd/sygvd_native.hh>
@@ -72,8 +73,14 @@ Event launch(Queue& q, const SygvdChoice& c, const Args<Scalar>& a, Span<std::by
     return std::visit(overloaded{
         [&](Compose) { return compose<B, Scalar>(q, a, ws, info); },
         [&](Vendor) -> Event {
-            if constexpr (vendor_linked<B>)
-                return backend::sygvd_vendor<B, Scalar>(q, a.A, a.B, a.w, a.itype, a.jobz, a.uplo, ws, info);
+            if constexpr (vendor_linked<B>) {
+                const auto mask = detail::call_mask("sygvd", a.A, a.B);
+                return detail::report_broken<Scalar>(q, a.A.with_batch_mask(mask), a.uplo, info, [&](Queue& q1) {
+                    return detail::report_broken<Scalar>(q1, a.B.with_batch_mask(mask), a.uplo, info, [&](Queue& q2) {
+                        return backend::sygvd_vendor<B, Scalar>(q2, a.A, a.B, a.w, a.itype, a.jobz, a.uplo, ws, info);
+                    });
+                });
+            }
             else select::no_vendor<B, Scalar>(spec);
         },
     }, c);

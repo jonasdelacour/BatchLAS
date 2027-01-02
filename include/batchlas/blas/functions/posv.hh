@@ -102,7 +102,8 @@ inline void posv_validate_params(const MatrixView<Scalar, MatrixFormat::Dense>& 
 ///                        contents undefined on return
 /// @param[out] info       per-item status as for potrf(), one `int32_t` per item: 0 on success,
 ///                        \f$i > 0\f$ if the leading minor of order \f$i\f$ is not positive
-///                        definite (that item's X is meaningless). Empty span = not requested.
+///                        definite, -1 if A holds a NaN or an infinity (that item's X is then
+///                        meaningless). Empty span = not requested.
 /// @return event of the last enqueued kernel
 /// @throws batchlas::invalid_argument if posv_validate_params() rejects the call
 /// @ingroup api_factorizations

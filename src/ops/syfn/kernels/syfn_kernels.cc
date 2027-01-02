@@ -62,7 +62,7 @@ void launch_info(Queue& q, const MV<Scalar>& V, Span<float_t<Scalar>> W, SyfnKin
         const int64_t b = int64_t(id[0]);
         if (mask && !mask[b]) return;  // I3
         if (sp && sp[b] != 0) {
-            ip[b] = int32_t(n) + sp[b];
+            ip[b] = sp[b] > 0 ? int32_t(n) + sp[b] : sp[b];
             return;
         }
         int32_t bad = 0;

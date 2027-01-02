@@ -112,7 +112,8 @@ BATCHLAS_API size_t potrf_buffer_size(Queue& ctx,
 ///                           bytes; contents undefined on return
 /// @param[out]    info       per-item LAPACK status, one int32 per batch item: 0 on
 ///                           success, \f$i > 0\f$ if the leading minor of order \f$i\f$ is
-///                           not positive definite (that item's factor is incomplete).
+///                           not positive definite (that item's factor is incomplete),
+///                           -1 if the @p uplo triangle holds a NaN or an infinity.
 ///                           An empty span means "not requested".
 /// @return event of the last enqueued kernel
 /// @pre `descrA.rows() == descrA.cols()`
