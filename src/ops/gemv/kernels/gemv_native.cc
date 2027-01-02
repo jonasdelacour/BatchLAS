@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Native batched GEMV: five kernel bodies, the work-group ladder they share, and
+// Native batched GEMV: six kernel bodies, the work-group ladder they share, and
 // the capability flags. src/ops/gemv/gemv_native.hh holds the layout premise.
 // The bodies are device LA op sequences (partial dot, lane fold, fused epilogue)
 // that keep the hand code's fma chain, int64 index arithmetic and shuffle trees:
@@ -80,6 +80,7 @@ struct GemvOperands {
 template <typename Scalar> class GemvDirectNKernel;
 template <typename Scalar> class GemvDirectTKernel;
 template <typename Scalar> class GemvCtaTKernel;
+template <typename Scalar> class GemvSplitNKernel;
 template <typename Scalar, int W> class GemvSegNKernel;
 template <typename Scalar, int W> class GemvSegTKernel;
 
@@ -287,6 +288,61 @@ Event gemv_seg_notrans(Queue& ctx,
                 acc = device::shift_reduce<W>(sg, acc, [](D u, D w) { return device::Arith<D>::add(u, w); }, device::Dyn{seg});  // lanes i + seg*t onto lane i
                 if (lane < seg)
                     device::store_epi<device::epi::MacChain, Fma>(device::MaybeZero{op.alpha, alpha_zero}, acc, device::MaybeZero{op.beta, beta_zero}, yb(i));
+            });
+    });
+
+    return ctx.get_event();
+}
+
+// BODY 6 -- `split`, transA == NoTrans, FEW LONG ROWS. Body 1 walks a row's n columns on one
+// work-item, so a single wide matrix takes as long as n dependent steps. Here a work-group takes 32
+// rows and `parts` blocks of columns: 32 neighbouring items read one column, the blocks' partial
+// sums meet in local memory, and the first 32 items add them and write y.
+template <typename Scalar>
+Event gemv_split_notrans(Queue& ctx,
+                         const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                         const VectorView<Scalar>& X,
+                         const VectorView<Scalar>& Y,
+                         Scalar alpha, Scalar beta, const std::uint8_t* mask) {
+    using D = typename DevMap<Scalar>::type;
+    constexpr int kRows = kGemvSplitRows;
+
+    const int max_wg = static_cast<int>(ctx.device().get_property(DeviceProperty::MAX_WORK_GROUP_SIZE));
+    const int parts = gemv_split_parts(max_wg, A.cols());
+    const int cols = (A.cols() + parts - 1) / parts;
+    const int tiles = (A.rows() + kRows - 1) / kRows;
+    const std::size_t wg = static_cast<std::size_t>(kRows) * parts;
+    const std::size_t groups = static_cast<std::size_t>(tiles) * A.batch_size();
+
+    ctx->submit([&](sycl::handler& h) {
+        const GemvOperands<Scalar> op(A, X, Y, alpha, beta);
+        const bool alpha_zero = (alpha == Scalar(0)), beta_zero = (beta == Scalar(0));
+        const sycl::local_accessor<D, 1> sums(sycl::range<1>(wg), h);
+
+        batchlas::impl::parallel_for<GemvSplitNKernel<Scalar>>(h,
+            sycl::nd_range<1>(sycl::range<1>(groups * wg), sycl::range<1>(wg)),
+            [=](sycl::nd_item<1> it) {
+                const int64_t g = static_cast<int64_t>(it.get_group_linear_id());
+                const int64_t b = g / tiles;
+                if (mask != nullptr && mask[b] == 0) return;  // the whole group's item: no barrier is missed
+                const int lid = static_cast<int>(it.get_local_linear_id());
+                const int part = lid / kRows;
+                const int i = static_cast<int>(g - b * tiles) * kRows + lid % kRows;
+                const bool live = i < op.m;
+
+                D acc{};
+                if (!alpha_zero && live) {
+                    const auto Ai = op.row(b, i);
+                    const auto xb = op.xvec(b, op.n);
+                    const int end = sycl::min(op.n, (part + 1) * cols);
+                    for (int j = part * cols; j < end; ++j) device::FmaArith<D>::mac(acc, Ai(j), xb(j));
+                }
+                sums[lid] = acc;
+                it.barrier(sycl::access::fence_space::local_space);
+                if (part != 0 || !live) return;
+                for (int p = 1; p < parts; ++p) acc = device::Arith<D>::add(acc, sums[p * kRows + lid]);
+                const auto yb = op.yvec(b, op.m);
+                device::store_epi<device::epi::MacChain, Fma>(device::MaybeZero{op.alpha, alpha_zero}, acc, device::MaybeZero{op.beta, beta_zero}, yb(i));
             });
     });
 
@@ -588,7 +644,23 @@ Event gemv_native_cta(Queue& ctx,
                                   transA == Transpose::ConjTrans, mask);
 }
 
+template <typename Scalar>
+Event gemv_native_split(Queue& ctx,
+                        const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                        const VectorView<Scalar>& X,
+                        const VectorView<Scalar>& Y,
+                        Scalar alpha, Scalar beta, Transpose transA) {
+    if (transA != Transpose::NoTrans)
+        throw batchlas::unsupported("gemv: the split kernel serves only transA = NoTrans");
+    if (gemv_quick_return(A.rows(), A.cols(), alpha, beta)) return ctx.get_event();
+    const std::uint8_t* const mask = batchlas::detail::mask_ptr(batchlas::detail::call_mask("gemv", A, X, Y));
+    return gemv_split_notrans<Scalar>(ctx, A, X, Y, alpha, beta, mask);
+}
+
 #define BATCHLAS_GEMV_NATIVE_INSTANTIATE(fp)                                   \
+    template Event gemv_native_split<fp>(                                      \
+        Queue&, const MatrixView<fp, MatrixFormat::Dense>&,                    \
+        const VectorView<fp>&, const VectorView<fp>&, fp, fp, Transpose);      \
     template Event gemv_native_direct<fp>(                                     \
         Queue&, const MatrixView<fp, MatrixFormat::Dense>&,                    \
         const VectorView<fp>&, const VectorView<fp>&, fp, fp, Transpose);      \
