@@ -1,0 +1,74 @@
+name: Trial of the nightly package and GPU test
+'on':
+  push:
+    branches:
+    - claude/project-thread-lpvmjw
+permissions:
+  contents: read
+jobs:
+  nightly-package:
+    name: Nightly conda package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      skip: ${{ steps.published.outputs.skip }}
+    env:
+      RATTLER_BUILD_VERSION: 0.82.0
+      RATTLER_BUILD_SHA256: bb190b3d366f064586f18efcaac4c06bed9d1a5b34a413706972e0561f410431
+    steps:
+    - name: Is this commit the published nightly already
+      id: published
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: "skip=false\nif gh release view nightly --json body --jq .body 2>/dev/null\
+        \ | grep -q \"$GITHUB_SHA\"; then\n  skip=true\n  echo \"::notice title=Nightly\
+        \ release skipped::$GITHUB_SHA is the published nightly already.\"\nfi\necho\
+        \ \"skip=$skip\" >> \"$GITHUB_OUTPUT\"\n"
+    - uses: actions/checkout@v4
+      if: steps.published.outputs.skip != 'true'
+    - name: Install pinned rattler-build ${{ env.RATTLER_BUILD_VERSION }}
+      if: steps.published.outputs.skip != 'true'
+      run: "set -eu\ncurl -fsSL -o \"$RUNNER_TEMP/rattler-build\" \\\n  \"https://github.com/prefix-dev/rattler-build/releases/download/v$RATTLER_BUILD_VERSION/rattler-build-x86_64-unknown-linux-musl\"\
+        \necho \"$RATTLER_BUILD_SHA256  $RUNNER_TEMP/rattler-build\" | sha256sum -c\
+        \ -\nchmod +x \"$RUNNER_TEMP/rattler-build\"\n"
+    - name: Build the package and run its tests
+      if: steps.published.outputs.skip != 'true'
+      run: '"$RUNNER_TEMP/rattler-build" build --recipe packaging/conda -c conda-forge
+        --build-num "$(date -u +%Y%m%d)" --output-dir "$RUNNER_TEMP/batchlas-nightly"'
+    - name: Pack it as a conda channel
+      if: steps.published.outputs.skip != 'true'
+      run: tar -cf "$RUNNER_TEMP/batchlas-nightly-linux-64.tar" -C "$RUNNER_TEMP"
+        batchlas-nightly/linux-64 batchlas-nightly/noarch
+    - uses: actions/upload-artifact@v4
+      if: steps.published.outputs.skip != 'true'
+      with:
+        name: nightly-package
+        path: ${{ runner.temp }}/batchlas-nightly-linux-64.tar
+        if-no-files-found: error
+        retention-days: 7
+  nightly-gpu-test:
+    name: Nightly conda package on the GPU
+    needs: nightly-package
+    runs-on:
+    - self-hosted
+    - linux
+    - x64
+    - cuda
+    timeout-minutes: 240
+    env:
+      MICROMAMBA_VERSION: 2.10.0-1
+      MICROMAMBA_SHA256: 73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: nightly-package
+        path: ${{ runner.temp }}/nightly
+    - name: Install the package in a fresh environment and run the Python tests
+      run: "set -eu\nmkdir -p \"$RUNNER_TEMP/bin\" \"$RUNNER_TEMP/tmp\" \"$RUNNER_TEMP/scratch\"\
+        \ncurl -fsSL -o \"$RUNNER_TEMP/bin/micromamba\" \\\n  \"https://github.com/mamba-org/micromamba-releases/releases/download/$MICROMAMBA_VERSION/micromamba-linux-64\"\
+        \necho \"$MICROMAMBA_SHA256  $RUNNER_TEMP/bin/micromamba\" | sha256sum -c\
+        \ -\nchmod +x \"$RUNNER_TEMP/bin/micromamba\"\nexport PATH=\"$RUNNER_TEMP/bin:$PATH\"\
+        \ TMPDIR=\"$RUNNER_TEMP/tmp\"\n.github/ci/package_gpu_test.sh \"$RUNNER_TEMP/nightly/batchlas-nightly-linux-64.tar\"\
+        \ \"$RUNNER_TEMP/scratch\"\n"
