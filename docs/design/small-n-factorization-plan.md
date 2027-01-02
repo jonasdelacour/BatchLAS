@@ -28,28 +28,11 @@ that allows 1-2 resident work-groups per SM, and below \f$n \approx 32\f$ it was
   (`gesv` has no transpose), else `getrf` then `getrs` (`include/batchlas/blas/linalg-ops.hh`).
 - **D3** cdouble tops out at \f$N = 16\f$ in the tiny tier ([why](../perf/lu.md#d3-why-cdouble-stops-at-n16)).
 
-## Small-n: open items
+## Small-n: open items and dead ends
 
-- `lpanel` is Lower only (`potrf_lpanel.cc` throws on Upper).
-- P0 baseline: 6 of 20 planned CSVs exist (`benchmarks/results/factor_baseline_*`,
-  `benchmarks/factor_bench.cc`).
-- gesv: the fused-versus-two-launch kill test
-  (\f$\ge 1.15\times\f$ at \f$n = 32\f$, \f$\mathit{nrhs} = 1\f$) and the end-to-end `linalg::solve` A/B are not run.
-- geqrf (P5): `GeqrfPanelRegKernel` is built for double only (`cols = 16`; the other types add
-  39.6-60.5 s of ptxas each). The fused reflector apply, `orgqr_fused` and `ormqr_fused` are not built;
-  kill clause: the fused apply slower than WY-with-fused-leaf at every \f$n \ge 64\f$. Below nb (32 except
-  double's 16) the blocked loop never reaches `larft`, and larft plus `pack_v` are 6.5-22% at
-  saturating batch, so size any larft work against that.
-- getrf (P4): the recursive \f$\mathit{nb} = 128\f$ panel is not built; decide or record a kill.
-
-## Small-n: rejected alternatives
-
-| Alternative | Result | Verdict |
-|---|---|---|
-| potrf NB=16 in the SLM-resident kernel | 156-206 registers, 2x slower | dead |
-| Packed sub-group getrf with the matrix in SLM | no win | dead |
-| Launch-count fusion alone | \f$\le 3\%\f$ | dead |
-| geqrf \f$\mathit{nb} = 128\f$ | no win | dead |
+- `lpanel` is Lower only. `orgqr_fused` and `ormqr_fused` are not built, nor is the recursive \f$\mathit{nb} = 128\f$ getrf panel.
+- Dead: potrf NB=16 in the local-memory kernel (2x slower, 156-206 registers), packed sub-group getrf with the matrix in local memory, fusing
+  launches alone (\f$\le 3\%\f$), geqrf \f$\mathit{nb} = 128\f$.
 
 ## Comment-density gate and its waivers {#small-n-comment-density-burn-down}
 

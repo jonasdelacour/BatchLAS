@@ -101,4 +101,4 @@ and fails unless `find_package` refuses all three: 1.99 is what AnyNewerVersion 
 2.1 and 3.0 catch a hand-written version file that accepts too much. Before that it runs the same
 requests against CMake's own ExactVersion and AnyNewerVersion files, so a probe that no longer tells
 the modes apart fails the test
-([versioning and compatibility](../../docs/cpp-api.md#versioning-and-compatibility)).
+([versioning and compatibility](../../docs/guide/compatibility.md)).

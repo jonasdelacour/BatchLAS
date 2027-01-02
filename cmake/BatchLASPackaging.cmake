@@ -120,7 +120,7 @@ function(batchlas_install_package)
         INSTALL_DESTINATION "${BATCHLAS_INSTALL_CMAKEDIR}"
     )
     # SameMajorVersion: from 1.0 the major number carries the API/ABI promise
-    # (docs/cpp-api.md, "Versioning and compatibility"), so find_package(BatchLAS
+    # (docs/guide/compatibility.md), so find_package(BatchLAS
     # 2.0) accepts any 2.x at or above 2.0 and refuses 1.x and 3.x - the same line
     # the SONAME draws (.so.2, see batchlas_configure_component). 0.x was
     # ExactVersion because SemVer promises nothing across 0.x minors.

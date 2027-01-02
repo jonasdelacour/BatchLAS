@@ -6,8 +6,7 @@
 ///
 /// Header-only use (`-I <checkout>/include`, nothing configured or linked) gets defaults from the
 /// SYCL implementation's own headers. Each macro can be overridden with `-D`; Metal needs
-/// `-DBATCHLAS_DEVICE_NO_VECTOR_TYPES=1`. Details: docs/cpp-api.md, "The device API without
-/// building BatchLAS".
+/// `-DBATCHLAS_DEVICE_NO_VECTOR_TYPES=1`. Guide: docs/guide/device-api.md.
 /// @ingroup api_config
 
 // The install exports no -std (acpp rejects a second one), so say what is missing here.

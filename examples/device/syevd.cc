@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// docs/guide/device-api.md#device-guide-example-syevd: a user kernel that computes the
+// docs/guide/device-api.md: a user kernel that computes the
 // eigenvalues (ascending) and eigenvectors of a batch of n x n symmetric matrices with
 // device::syevd (divide and conquer), one matrix per WorkGroup<256>. Exit 0 when every
 // max |A v - w v| / (n max|A|) and max |V^T V - I| / n are small, w ascends and every info is 0,

@@ -17,9 +17,11 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <tuple>
 #include <vector>
 
 using namespace batchlas;
@@ -67,15 +69,36 @@ Matrix<float, MatrixFormat::Dense> spd(int n, int batch) {
                                             Span<float> S,
                                             const Dense& U,
                                             const Dense& Vh) {
-    // "The short version"
+    // "Copy this"
     {
-        const int n = 8, batch = 4;
-        Matrix<float> As(n, n, batch), Bs(n, n, batch), Cs(n, n, batch);
-        (void)As.fill_random(ctx, /*hermitian=*/false, /*seed=*/1);
-        (void)Bs.fill_random(ctx, /*hermitian=*/false, /*seed=*/2);
-        (void)gemm(ctx, As, Bs, Cs, {.alpha = 2.0f});
+        const int n = 8, batch = 8;
+        Matrix<float> As(n, n, batch), Bs(n, 1, batch);
+        As.fill_random_spd(ctx).wait();
+        Bs.fill_random(ctx).wait();
+        auto s = linalg::solve(ctx, As, Bs);
         ctx.wait();
-        [[maybe_unused]] float c00 = Cs(0, 0, 0);
+        std::printf("x[0] of matrix 7: %g, status %d\n", s.x(0, 0, 7), s.info[7]);
+    }
+
+    // "Keep control of memory", and the members named by "Change one line"
+    {
+        UnifiedVector<int32_t> info(A.batch_size());
+        (void)gemm(ctx, A, B, C, {.alpha = 2.0f});
+        (void)syev(ctx, A, W);
+        (void)potrf(ctx, A, {.info = info});
+        (void)getrf(ctx, B, pivots);
+        auto svd = linalg::svd(ctx, A);
+        auto qr = linalg::qr(ctx, A);
+        auto fit = linalg::lstsq(ctx, A, B);
+        auto inverse = linalg::inv(ctx, A);
+        auto values = linalg::eigvals(ctx, A);
+        (void)std::tie(svd.U, svd.values, svd.Vh, svd.info, qr.q, qr.r, fit.x, fit.residuals, fit.info, inverse.inverse,
+                       inverse.info, values);
+        try {
+            ctx.wait_and_throw();
+        } catch (const batchlas::exception& e) {
+            std::printf("%s\n", e.message());
+        }
     }
 
     // "The short template spelling"

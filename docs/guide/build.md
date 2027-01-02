@@ -271,10 +271,28 @@ If the computer has an NVIDIA card but no working driver, `import batchlas` warn
 Without a card it is silent; `ACPP_DEBUG_LEVEL=2` shows the warnings of AdaptiveCpp again.
 C++ projects use the compiler it brings: `-DCMAKE_CXX_COMPILER="$CONDA_PREFIX/bin/acpp"`.
 
-## Install traps
+## Using an installed BatchLAS {#guide_build_use}
 
-Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](../cpp-api.md);
-@ref consumer_example is a runnable outside project.
+With CMake: [the C++ page](../cpp-api.md) has the recipe, and @ref consumer_example is a runnable project.
+Without CMake, pkg-config gives the compiler and every flag:
+
+```bash
+export PKG_CONFIG_PATH=<prefix>/lib/pkgconfig
+$(pkg-config --variable=cxx batchlas) -std=c++20 main.cc $(pkg-config --cflags --libs batchlas) -o my_app
+```
+
+- **Compiler:** use the one that built BatchLAS, for the whole project.
+  `-DBATCHLAS_REQUIRE_MATCHING_COMPILER=ON` turns a mismatch into an error. Files that write no kernels may
+  use another clang 16 or later; `g++` compiles and then fails to link.
+- **C++ standard:** set C++20 or later yourself, once.
+- **DPC++** needs its `lib` folder in `LD_LIBRARY_PATH` to find devices. AdaptiveCpp needs nothing.
+- **Your own kernels** need your compiler's SYCL flags. The package names BatchLAS's in
+  `BatchLAS_SYCL_COMPILE_OPTIONS`, `BatchLAS_SYCL_LINK_OPTIONS` and `BatchLAS_SYCL_BACKEND_OPTIONS`;
+  pkg-config includes them.
+- **Complex kernels under AdaptiveCpp** need `-include <prefix>/include/batchlas/acpp/annexg_complex.hh`
+  (`src/sycl/annexg_complex.hh` in a checkout).
+
+## Install traps
 
 - **The install is AOT-pinned to the GPU it was built for.** On another generation it fails with
   `No kernel named ... was found`; rebuild with `-DBATCHLAS_NVIDIA_ARCH=sm_XX`.
@@ -286,7 +304,7 @@ Consumer CMake recipe, the same-compiler rule and `-fsycl` flags: [the C++ API](
   another package.
 - **The SONAME is the major version.** 2.x libraries are `.so.2` (`.2.dylib`) and
   `find_package(BatchLAS 2.0)` accepts any 2.x; what the number promises is in
-  [versioning and compatibility](../cpp-api.md#versioning-and-compatibility). Link
+  [versions and compatibility](compatibility.md). Link
   `BatchLAS::batchlas`; `find_package(BatchLAS CONFIG REQUIRED COMPONENTS ...)` is not supported.
 
 ## Repository layout

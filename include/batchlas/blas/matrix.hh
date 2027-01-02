@@ -1977,7 +1977,7 @@ protected:
 /// active extents no larger than the allocated rows() \f$\times\f$ cols().
 /// @tparam Scalar      scalar type (`float`, `double`, `std::complex<float>`, `std::complex<double>`)
 /// @tparam MType  MatrixFormat::Dense (default) or MatrixFormat::CSR
-/// @see @ref design_matrix_model, and the user guide's data-layout section in @ref md_docs_2cpp-api
+/// @see @ref design_matrix_model, and @ref md_docs_2cpp-api
 /// @ingroup api_matrix
 // BATCHLAS_API sits on the class template, not on the explicit instantiations: only it
 // reaches the member-template instantiations, and g++ rejects it on an instantiation.
@@ -2224,8 +2224,8 @@ public:
     /// @return a packed column-major copy
     /// @throws std::invalid_argument when the pitch is below cols(), runs past the
     ///         allocation, straddles the next item, or is 0 on a non-packed matrix
-    /// @see @ref md_docs_2cpp-api, section "Row-major source data"
-    // evidence: docs/cpp-api.md#row-major-source-data
+    /// @see @ref design_matrix_model
+    // evidence: docs/design/matrix-model.md#matrix-model-column-major-storage
     template <typename U = Scalar, MatrixFormat M = MType>
         requires DenseMatrixFormat<M>
     Matrix<Scalar, MType> to_column_major(const Queue& ctx, int row_pitch = 0) const;

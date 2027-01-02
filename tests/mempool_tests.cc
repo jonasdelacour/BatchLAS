@@ -1141,7 +1141,7 @@ TEST_F(BumpAllocatorTest, ManySmallAllocations) {
 // A Queue owns an unsynchronised bump arena and a cached last-event; sharing
 // one across threads used to corrupt both silently. The contract is now
 // enforced with a thread-id compare, and these two tests are what keep it
-// enforced. See docs/cpp-api.md "Synchronisation and threading".
+// enforced. See docs/cpp-api.md "Devices and threads".
 // ---------------------------------------------------------------------------
 TEST(QueueThreadAffinityTest, WorkspaceFromAnotherThreadThrows) {
     Queue q;
