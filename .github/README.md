@@ -1,5 +1,8 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/jonasdelacour/BatchLAS/main/BatchLAS_logo_transparent.png" alt="BatchLAS Logo" width="200">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jonasdelacour/BatchLAS/main/docs/theme/logo/name-dark.svg">
+    <img src="https://raw.githubusercontent.com/jonasdelacour/BatchLAS/main/docs/theme/logo/name-light.svg" alt="BatchLAS" width="320">
+  </picture>
 </div>
 
 # BatchLAS

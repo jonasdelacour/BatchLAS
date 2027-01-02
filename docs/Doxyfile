@@ -13,7 +13,8 @@ DOXYFILE_ENCODING      = UTF-8
 PROJECT_NAME           = BatchLAS
 PROJECT_NUMBER         = $(BATCHLAS_VERSION)
 PROJECT_BRIEF          = "Batched dense and sparse linear algebra for SYCL"
-PROJECT_LOGO           = BatchLAS_logo_transparent.png
+PROJECT_LOGO           = docs/theme/logo/logo.svg
+PROJECT_ICON           = docs/theme/logo/favicon.svg
 OUTPUT_DIRECTORY       = $(BATCHLAS_DOCS_OUT)
 CREATE_SUBDIRS         = NO
 
@@ -100,6 +101,8 @@ INPUT                  = docs/pages/index.md \
                          $(BATCHLAS_DOCS_GENERATED)
 INPUT_ENCODING         = UTF-8
 FILE_PATTERNS          = *.hh *.h *.md *.dox
+# Doxygen knows no <picture>, which gives the README logo its dark version on GitHub.
+FILTER_PATTERNS        = "*/.github/README.md=sed -E '/<.?(picture|source)/d'"
 RECURSIVE              = YES
 EXCLUDE                = docs/theme \
                          docs/tools
@@ -141,7 +144,8 @@ HTML_OUTPUT            = html
 HTML_HEADER            = docs/theme/header.html
 HTML_EXTRA_STYLESHEET  = docs/theme/doxygen-awesome/doxygen-awesome.css \
                          docs/theme/batchlas.css
-HTML_EXTRA_FILES       = docs/theme/doxygen-awesome/doxygen-awesome-darkmode-toggle.js \
+HTML_EXTRA_FILES       = docs/theme/logo/icon.png \
+                         docs/theme/doxygen-awesome/doxygen-awesome-darkmode-toggle.js \
                          docs/theme/doxygen-awesome/doxygen-awesome-fragment-copy-button.js \
                          docs/theme/doxygen-awesome/doxygen-awesome-paragraph-link.js \
                          docs/theme/doxygen-awesome/doxygen-awesome-interactive-toc.js \
