@@ -75,7 +75,7 @@ body { font-family: var(--font-family); -webkit-font-smoothing: antialiased; mar
 #titlearea a.bl-brand, #titlearea a.bl-repo, #titlearea a.bl-brand *, #titlearea a.bl-repo * { color: var(--bl-bar-fg) !important; text-decoration: none !important; }
 .bl-theme-slot #MSearchBox { display: none !important; }
 .bl-brand { display: flex; align-items: center; gap: 12px; padding: 0 8px; min-width: 0; }
-.bl-brand .bl-logo { width: 32px; height: 32px; border-radius: 6px; object-fit: cover; flex: none; }
+.bl-brand .bl-logo { width: 32px; height: 32px; flex: none; }
 .bl-brand-name { font-size: 19px; font-weight: 700; letter-spacing: 0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bl-spacer { flex: 1 1 auto; }
 .bl-nav-toggle { display: none; background: none; border: 0; padding: 8px; margin: 0; color: var(--bl-bar-fg); cursor: pointer; border-radius: 50%; }
