@@ -120,9 +120,12 @@ template <class Routine, class Tier, class T> struct launch {
     /// @brief The matrix this item's executor owns.
     /// @param it the kernel's nd_item
     /// @param batch the number of matrices
-    /// @return the MatrixSlot; `live` is false on a dead slot
+    /// @return the MatrixSlot; `live` is false on a dead slot. For posv, potrs, gesv and getrs a dead
+    ///         slot names the last matrix, which it solves again when the call passes no `live`
     static BATCHLAS_DEVICE_INLINE MatrixSlot slot(const sycl::nd_item<1>& it, int batch) {
-        return matrix_slot(static_cast<int>(it.get_group_linear_id()), per_group, team(it), batch);
+        MatrixSlot s = matrix_slot(static_cast<int>(it.get_group_linear_id()), per_group, team(it), batch);
+        if constexpr (requires { tier_info<Routine, tier_type, T>::repeats_last; }) s.b = s.live ? s.b : batch - 1;
+        return s;
     }
     /// @brief This item's matrix's slices of the work-group's local buffer and of the caller's
     /// global buffer.

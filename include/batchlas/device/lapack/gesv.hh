@@ -7,7 +7,8 @@
 ///
 /// The routine is gesv(); its routine tag is routine::gesv. It is getrf() then
 /// getrs() with `Transpose::NoTrans` on one executor and one workspace (the host blocked route's
-/// composition). Its one tier is `tier::Blocked<32>` (any n).
+/// composition), in getrs()'s tiers: `tier::Reg<8>`, `tier::Reg<16>`, `tier::Reg<32>` (not for
+/// `std::complex<double>`) and `tier::Blocked<32>` (any n).
 // ?GESV's tiny-tier step: the rank-1 row update by the broadcast pivot row (two roundings, a
 // source lane, a start column), in detail until core ger_row takes them.
 
@@ -32,6 +33,14 @@ BATCHLAS_UNROLL_FULL
         if (act) x[k] = Ar::sub(x[k], Ar::mul(m, u));
     }
 }
+
+// getrf's broadcast, with a barrier after every partition's loads: see posv_reg_op's.
+template <class Px> struct BcastAfterLoads : BcastShuffle<Px> {
+    template <int NC, class Scalar>
+    BATCHLAS_DEVICE_INLINE void publish(int j, const Frag<Scalar, NC>&, int, PivotWinner) const {
+        if (j == 0) this->px.barrier();
+    }
+};
 
 }  // namespace batchlas::device::detail
 
@@ -58,16 +67,21 @@ struct tier_info<routine::gesv, tier::Blocked<NB, Alg>, Scalar> : tier_info<rout
     static constexpr WorkspaceSize buffer_size(int n, int) { return buffer_size(n); }
 };
 /// @ingroup api_device_lapack_lu
-/// @brief gesv()'s tiers for every `Scalar`: `Blocked<32>`.
-template <class Scalar> struct tiers<routine::gesv, Scalar> {
-    using type = tier::list<tier::Blocked<32>>;
-};
+/// @brief gesv()'s register tier `tier::Reg<N>`: getrs()'s.
+template <int N, bool Exact, class Scalar>
+    requires(N <= detail::reg_cap<Scalar>())
+struct tier_info<routine::gesv, tier::Reg<N, Exact>, Scalar> : tier_info<routine::getrs<Transpose::NoTrans>, tier::Reg<N, Exact>, Scalar> {};
+/// @ingroup api_device_lapack_lu
+/// @brief gesv()'s tiers for `Scalar`: getrs()'s.
+template <class Scalar> struct tiers<routine::gesv, Scalar> : tiers<routine::getrs<Transpose::NoTrans>, Scalar> {};
 
 /// @ingroup api_device_lapack_lu
 /// @brief ?GESV in a kernel: \f$A = PLU\f$ in place, then \f$X = A^{-1} B\f$ over B.
 ///
 /// As the host blocked route, the solve runs whatever info says: for info > 0, X is not
 /// meaningful (Inf / NaN from the zero pivot). No argument is checked.
+/// - `tier::Reg<N>`: `ex` a Partition<P> (P >= N); n <= N, any nrhs (the same n and nrhs for every
+///   matrix of the launch); no workspace.
 /// - `tier::Blocked<NB, Alg>`: `ex` a WorkGroup<tier_info::wg_size, 32> (256, or W for
 ///   `Alg = l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}); A n x n and B n x nrhs of
 ///   any size in global memory; ipiv in memory every item reads; `ws.local` >=
@@ -77,13 +91,13 @@ template <class Scalar> struct tiers<routine::gesv, Scalar> {
 ///
 /// @pre Collective as getrf(): every item calls with the same arguments; A and B visible to all
 /// items on entry; A, ipiv and B visible to all on return.
-/// @tparam Tier  `tier::Blocked<NB>` or `tier::upto<N>`
+/// @tparam Tier  `tier::Reg<N>`, `tier::Blocked<NB>` or `tier::upto<N>`
 /// @param[in]     ex    the executor
 /// @param[in,out] a     this matrix; overwritten with L and U
 /// @param[out]    ipiv  this matrix's n pivots, 1-based (a Vec of int or std::int64_t)
 /// @param[in,out] b     this matrix's right-hand sides; overwritten with X
 /// @param[in]     ws    this matrix's workspace slice
-/// @param[in]     live  false: a dead matrix of the launch (executor-uniform)
+/// @param[in]     live  false: a dead matrix of the launch (executor-uniform), as in potrs()
 /// @return getrf()'s info, uniform across `ex`:
 /// @retval 0  success, or `live` false
 /// @retval k  (k > 0) \f$U_{kk}\f$ is exactly zero (the first such k): X is not meaningful
@@ -92,7 +106,13 @@ BATCHLAS_DEVICE_INLINE int gesv(const Ex& ex, const MA& a, const PV& ipiv, const
     using D = detail::lu_value_t<MA>;
     using Tr = resolve_tier_t<routine::gesv, D, Tier>;
     static_assert(HasTier<routine::gesv, Tr, D>, "gesv: this tier is not offered for this scalar type");
-    const int info = getrf<Tr>(ex, a, ipiv, ws, live);
+    int info;
+    if constexpr (tier::is_reg_v<Tr>) {
+        info = detail::getrf_reg_run<Tr::n_max>(ex, ex.lid(), a, ipiv, a.cols(), live, detail::BcastAfterLoads<Ex>{{ex}}, detail::NoInfo{});
+        ex.barrier();  // the solve reads other lanes' rows of the factor
+    } else {
+        info = getrf<Tr>(ex, a, ipiv, ws, live);
+    }
     (void)getrs<Transpose::NoTrans, Tr>(ex, a, ipiv, b, ws, live);
     return info;
 }

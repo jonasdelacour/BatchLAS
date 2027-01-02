@@ -59,6 +59,7 @@ set(TEST_TARGETS
     device_lapack_lu_width_tests
     device_lapack_potrf_tests
     device_lapack_potri_tests
+    device_lapack_small-solve_tests
     device_lapack_qr_tests
     device_lapack_sb2st_tests
     device_lapack_sparse_tests
@@ -311,6 +312,7 @@ set(BATCHLAS_TEST_LABELS_blas
     krylov-ortho-ritz_kernels_tests
     device_lapack_larft-orgqr-ormqr_tests
     device_lapack_potri_tests
+    device_lapack_small-solve_tests
     syev-cta-trio_kernels_tests
     device_lapack_syevx_tests
     device_core_ops_tests

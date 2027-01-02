@@ -5,8 +5,9 @@
 /// @brief ?GETRS in a kernel: the solve \f$\mathrm{op}(A) X = B\f$ for one matrix from getrf()'s
 /// factor and pivots, X overwriting B.
 ///
-/// The routine is getrs(); its routine tag is routine::getrs. Its one tier is `tier::Blocked<32>`,
-/// with getrf()'s Blocked executor and local workspace plan.
+/// The routine is getrs(); its routine tag is routine::getrs. The tiers are `tier::Reg<8>`,
+/// `tier::Reg<16>`, `tier::Reg<32>` (not for `std::complex<double>`) and `tier::Blocked<32>`, each with
+/// getrf()'s executor and local workspace plan.
 // ?GETRS's device steps (the fused and composed host tiers run them), in detail until core
 // Level 3 / lapack_aux has SASS-identical forms of them. Everything else comes from core
 // (RtGroup, for_each_owned, lacpy, laswp, lapmr, conj_if, op_view, shift_reduce, select, arith::Fma):
@@ -23,6 +24,7 @@
 #include <batchlas/device/arith.hh>
 #include <batchlas/device/detail/kernel_attrs.hh>
 #include <batchlas/device/lapack/getrf.hh>
+#include <batchlas/device/lapack/solve_reg.hh>
 #include <batchlas/device/level3/group.hh>
 
 namespace batchlas::device::detail {
@@ -178,6 +180,39 @@ BATCHLAS_DEVICE_INLINE void solve_blocked(const Ex& ex, const MA& a_in, const PV
     }
 }
 
+// The register tier's solve: lane r holds row r of the factor (NoTrans) or its column r (Trans,
+// ConjTrans). `row` is the row of B that the interchanges bring to row r, found by undoing them.
+template <Transpose TR, int N, class Ex, class MA, class PV, class MB>
+BATCHLAS_DEVICE_INLINE void getrs_reg_solve(const Ex& ex, const MA& a, const PV& piv, const MB& b, bool live) {
+    using D = lu_value_t<MA>;
+    using A = arith_t<arith::Fma, D>;
+    const int n = a.rows(), lane = ex.lid();
+    const bool mine = live && lane < n;
+    const int p = mine ? static_cast<int>(piv(lane)) - 1 : lane;
+    int row = lane;
+BATCHLAS_UNROLL_FULL
+    for (int j = N - 1; j >= 0; --j) {
+        if (j >= n) continue;
+        const int pj = ex.bcast(p, static_cast<std::uint32_t>(j));
+        row = row == j ? pj : row == pj ? j : row;
+    }
+    const auto entry = [&](int c) BATCHLAS_DEVICE_BODY -> D {
+        if constexpr (TR == Transpose::NoTrans) return a(lane, c);
+        else if constexpr (TR == Transpose::Trans) return a(c, lane);
+        else return A::conj(a(c, lane));
+    };
+    Frag<D, N> r;
+BATCHLAS_UNROLL_FULL
+    for (int c = 0; c < N; ++c) {
+        D v = A::zero();
+        if (mine && c < n) v = entry(c);
+        r[c] = v;
+    }
+    const DivideBy<D> u{SafeRecip<D>::make(mine ? entry(lane) : A::one())};
+    if constexpr (TR == Transpose::NoTrans) solve_reg<N>(ex, r, None{}, u, b, n, row, lane, live, true);
+    else solve_reg<N>(ex, r, u, None{}, b, n, lane, row, live, true);
+}
+
 }  // namespace detail
 
 /// @ingroup api_device_lapack_lu
@@ -191,9 +226,21 @@ struct tier_info<routine::getrs<TR>, tier::Blocked<NB, Alg>, Scalar> : tier_info
     static constexpr WorkspaceSize buffer_size(int n, int) { return buffer_size(n); }
 };
 /// @ingroup api_device_lapack_lu
-/// @brief getrs()'s tiers for every `Scalar`: `Blocked<32>`.
+/// @brief getrs()'s register tier `tier::Reg<N>`: getrf()'s, one matrix of order n <= N per
+/// partition, any nrhs, no workspace.
+template <Transpose TR, int N, bool Exact, class Scalar>
+    requires(N <= detail::reg_cap<Scalar>())
+struct tier_info<routine::getrs<TR>, tier::Reg<N, Exact>, Scalar> : tier_info<routine::getrf, tier::Reg<N, Exact>, Scalar> {
+    static constexpr bool repeats_last = true;  // as potrs()'s
+    static constexpr WorkspaceSize buffer_size(int, int = 1) { return {}; }
+};
+/// @ingroup api_device_lapack_lu
+/// @brief getrs()'s tiers for `Scalar`, smallest first: `Reg<8>`, `Reg<16>`, `Reg<32>` (not for
+/// `std::complex<double>`), `Blocked<32>`.
 template <Transpose TR, class Scalar> struct tiers<routine::getrs<TR>, Scalar> {
-    using type = tier::list<tier::Blocked<32>>;
+    using type = std::conditional_t<(detail::reg_cap<Scalar>() >= 32),
+                                    tier::list<tier::Reg<8>, tier::Reg<16>, tier::Reg<32>, tier::Blocked<32>>,
+                                    tier::list<tier::Reg<8>, tier::Reg<16>, tier::Blocked<32>>>;
 };
 
 /// @ingroup api_device_lapack_lu
@@ -201,6 +248,8 @@ template <Transpose TR, class Scalar> struct tiers<routine::getrs<TR>, Scalar> {
 ///
 /// No argument is checked. A zero U(k, k) gives Inf / NaN, as LAPACK does (getrf's info reports
 /// it).
+/// - `tier::Reg<N>`: `ex` a Partition<P> (P >= N); n <= N, any nrhs (the same n and nrhs for every
+///   matrix of the launch); no workspace.
 /// - `tier::Blocked<NB, Alg>`: `ex` a WorkGroup<tier_info::wg_size, 32> (256, or W for
 ///   `Alg = l3::cfg::ForWidth<T, W>`, W in {32, 64, 128, 256}); A n x n and B n x nrhs of
 ///   any size in global memory; `ws.local` >= buffer_size<routine::getrs<TR>, Tier, T>(n) bytes,
@@ -213,13 +262,13 @@ template <Transpose TR, class Scalar> struct tiers<routine::getrs<TR>, Scalar> {
 /// @pre Collective as getrf(): every item calls with the same arguments; A, B and ipiv visible to
 /// all items on entry; B visible to all on return.
 /// @tparam TR    op(A): NoTrans, Trans or ConjTrans (the host's run-time transA)
-/// @tparam Tier  `tier::Blocked<NB>` or `tier::upto<N>`
+/// @tparam Tier  `tier::Reg<N>`, `tier::Blocked<NB>` or `tier::upto<N>`
 /// @param[in]     ex    the executor
 /// @param[in]     a     getrf's L and U of this matrix
 /// @param[in]     ipiv  getrf's n pivots, 1-based (a Vec of int or std::int64_t, such as the host getrf's span)
 /// @param[in,out] b     this matrix's right-hand sides; overwritten with X
 /// @param[in]     ws    this matrix's workspace slice
-/// @param[in]     live  false: a dead matrix of the launch (executor-uniform)
+/// @param[in]     live  false: a dead matrix of the launch (executor-uniform), as in potrs()
 /// @retval 0  always (the host getrs has no info)
 template <Transpose TR, class Tier, class Ex, class MA, class PV, class MB>
 BATCHLAS_DEVICE_INLINE int getrs(const Ex& ex, const MA& a, const PV& ipiv, const MB& b, const Workspace& ws = {}, bool live = true) {
@@ -227,9 +276,14 @@ BATCHLAS_DEVICE_INLINE int getrs(const Ex& ex, const MA& a, const PV& ipiv, cons
     using Tr = resolve_tier_t<routine::getrs<TR>, D, Tier>;
     static_assert(HasTier<routine::getrs<TR>, Tr, D>, "getrs: this tier is not offered for this scalar type");
     static_assert(std::is_same_v<D, detail::lu_value_t<MB>>, "getrs: A and B hold one scalar type");
-    using Cfg = detail::lu_blocked_cfg_t<D, Tr>;
-    static_assert(Ex::size == Cfg::threads, "getrs: tier::Blocked runs on a WorkGroup of tier_info::wg_size items");
-    if (live) detail::solve_blocked<TR, Tr::nb, Cfg>(ex, a, ipiv, b, ws);
+    if constexpr (tier::is_reg_v<Tr>) {
+        static_assert(Tr::n_max <= Ex::size, "getrs: tier::Reg<N> needs a Partition of at least N lanes");
+        detail::getrs_reg_solve<TR, Tr::n_max>(ex, a, ipiv, b, live);
+    } else {
+        using Cfg = detail::lu_blocked_cfg_t<D, Tr>;
+        static_assert(Ex::size == Cfg::threads, "getrs: tier::Blocked runs on a WorkGroup of tier_info::wg_size items");
+        if (live) detail::solve_blocked<TR, Tr::nb, Cfg>(ex, a, ipiv, b, ws);
+    }
     return 0;
 }
 

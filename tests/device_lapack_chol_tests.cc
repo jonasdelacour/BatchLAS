@@ -700,7 +700,10 @@ TYPED_TEST(DeviceApiCholTest, ArgumentsAreMinusI) {
 template <class Routine, class Scalar> std::string pick(const batchlas::device::DeviceLimits& lim, int n) {
     std::string got = "none";
     try {
-        batchlas::device::with_tier<Routine, Scalar>(lim, n, [&]<class Tier>(Tier) { got = "blocked" + std::to_string(Tier::nb); });
+        batchlas::device::with_tier<Routine, Scalar>(lim, n, [&]<class Tier>(Tier) {
+            if constexpr (batchlas::device::tier::is_blocked_v<Tier>) got = "blocked" + std::to_string(Tier::nb);
+            else got = "reg";
+        });
     } catch (const batchlas::invalid_argument& e) {
         got = std::string(e.what()).find(std::string(Routine::name) + ": no device tier admits n=" + std::to_string(n)) != std::string::npos
                   ? "throw"
@@ -717,8 +720,8 @@ TYPED_TEST(DeviceApiCholTest, WithTierFilters) {
     const std::string nb = "blocked" + std::to_string(kNb<T>);
     const batchlas::device::DeviceLimits big{std::size_t(1) << 20, {16, 32}, 1024, true};
     for (int n : {0, 1, 4000}) {
-        EXPECT_EQ((pick<Potrs, T>(big, n)), "blocked32") << n;
-        EXPECT_EQ((pick<Posv, T>(big, n)), nb) << n;
+        EXPECT_EQ((pick<Potrs, T>(big, n)), n < 33 ? "reg" : "blocked32") << n;
+        EXPECT_EQ((pick<Posv, T>(big, n)), n < 33 ? "reg" : nb) << n;
         EXPECT_EQ((pick<Potri, T>(big, n)), "blocked32") << n;
     }
     const std::size_t potrs_local = batchlas::device::buffer_size<batchlas::device::routine::potrs<Uplo::Upper>, batchlas::device::tier::Blocked<32>, T>(1).local_bytes;

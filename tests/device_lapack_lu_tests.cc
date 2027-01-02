@@ -682,12 +682,16 @@ TYPED_TEST(DeviceApiLuTest, DeliberateBreakADeadItemIsTheOnlyMismatch) {
               std::vector<int>{dead});
 }
 
-// Host only: every LU routine past getrf offers Blocked<32> for any n >= 1, with_tier's filters
+// Host only: every LU routine past getrf offers Blocked<32> for any n
+// (getrs and gesv have register tiers up to 32, see device_lapack_small-solve_tests), with_tier's filters
 // and throws, and the plans by hand.
 template <class R> std::string picked(const batchlas::device::DeviceLimits& lim, int n) {
     std::string s;
     try {
-        batchlas::device::with_tier<R, float>(lim, n, [&]<class Tr>(Tr) { s = "Blocked<" + std::to_string(Tr::nb) + ">"; });
+        batchlas::device::with_tier<R, float>(lim, n, [&]<class Tr>(Tr) {
+            if constexpr (batchlas::device::tier::is_blocked_v<Tr>) s = "Blocked<" + std::to_string(Tr::nb) + ">";
+            else s = "Reg";
+        });
     } catch (const batchlas::invalid_argument& e) {
         s = e.what();
     }
@@ -696,7 +700,10 @@ template <class R> std::string picked(const batchlas::device::DeviceLimits& lim,
 template <class R> std::string picked_double(const batchlas::device::DeviceLimits& lim, int n) {
     std::string s;
     try {
-        batchlas::device::with_tier<R, double>(lim, n, [&]<class Tr>(Tr) { s = "Blocked<" + std::to_string(Tr::nb) + ">"; });
+        batchlas::device::with_tier<R, double>(lim, n, [&]<class Tr>(Tr) {
+            if constexpr (batchlas::device::tier::is_blocked_v<Tr>) s = "Blocked<" + std::to_string(Tr::nb) + ">";
+            else s = "Reg";
+        });
     } catch (const batchlas::invalid_argument& e) {
         s = e.what();
     }
@@ -704,13 +711,13 @@ template <class R> std::string picked_double(const batchlas::device::DeviceLimit
 }
 template <class R> void expect_any_n(const std::string& name) {
     const batchlas::device::DeviceLimits full{99 * 1024, {32}, 1024, true};
-    EXPECT_EQ(picked<R>(full, 1), "Blocked<32>") << name;
+    EXPECT_EQ(picked<R>(full, 33), "Blocked<32>") << name;
     EXPECT_EQ(picked<R>(full, 5000), "Blocked<32>") << name;
     EXPECT_EQ(picked<R>(full, 0), name + ": no device tier admits n=0");
-    EXPECT_EQ(picked<R>(batchlas::device::DeviceLimits{99 * 1024, {16}, 1024, true}, 5), name + ": no device tier admits n=5") << "sub-group 32 only";
-    EXPECT_EQ(picked<R>(batchlas::device::DeviceLimits{99 * 1024, {32}, 128, true}, 5), name + ": no device tier admits n=5") << "256 items";
-    EXPECT_EQ(picked<R>(batchlas::device::DeviceLimits{2 * 1024, {32}, 1024, true}, 5), name + ": no device tier admits n=5") << "2464 local bytes";
-    EXPECT_EQ(picked_double<R>(batchlas::device::DeviceLimits{99 * 1024, {32}, 1024, false}, 5), name + ": no device tier admits n=5") << "no fp64";
+    EXPECT_EQ(picked<R>(batchlas::device::DeviceLimits{99 * 1024, {16}, 1024, true}, 40), name + ": no device tier admits n=40") << "sub-group 32 only";
+    EXPECT_EQ(picked<R>(batchlas::device::DeviceLimits{99 * 1024, {32}, 128, true}, 40), name + ": no device tier admits n=40") << "256 items";
+    EXPECT_EQ(picked<R>(batchlas::device::DeviceLimits{2 * 1024, {32}, 1024, true}, 40), name + ": no device tier admits n=40") << "2464 local bytes";
+    EXPECT_EQ(picked_double<R>(batchlas::device::DeviceLimits{99 * 1024, {32}, 1024, false}, 40), name + ": no device tier admits n=40") << "no fp64";
 }
 
 TEST(DeviceApiLuTier, EveryRoutineOffersBlockedForAnyN) {
@@ -718,7 +725,7 @@ TEST(DeviceApiLuTier, EveryRoutineOffersBlockedForAnyN) {
     expect_any_n<batchlas::device::routine::gesv>("gesv");
     expect_any_n<batchlas::device::routine::getri>("getri");
     expect_any_n<batchlas::device::routine::inv>("inv");
-    static_assert(std::is_same_v<batchlas::device::resolve_tier_t<batchlas::device::routine::gesv, float, batchlas::device::tier::upto<7>>, Tier>);
+    static_assert(std::is_same_v<batchlas::device::resolve_tier_t<batchlas::device::routine::gesv, float, batchlas::device::tier::upto<33>>, Tier>);
 }
 
 TEST(DeviceApiLuTier, BufferSizeIsThePlanByHand) {

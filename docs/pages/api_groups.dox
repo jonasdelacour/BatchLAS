@@ -310,7 +310,8 @@ the workspace; `potri`, `trtri` and `lauum` return -2 for `A` and -3 for the wor
 | Routine | Tiers |
 | --- | --- |
 | `potrf` | `Reg<8>`, `Reg<16>`, `Reg<32>` (not complex<double>), `Cta<64>`, `Cta<128>`, `Blocked<32>` (complex<double>: 16) |
-| `potrs`, `posv`, `potri`, `trtri`, `lauum` | `Blocked<32>` (`posv` complex<double>: 16) |
+| `potrs`, `posv` | `Reg<8>`, `Reg<16>`, `Reg<32>` (not complex<double>), `Blocked<32>` (`posv` complex<double>: 16) |
+| `potri`, `trtri`, `lauum` | `Blocked<32>` |
 
 `potrf`'s `Cta` tiers run on any `WorkGroup` of a multiple of 32 items, its `Blocked` tier on 256.
 */
@@ -332,7 +333,8 @@ zero \f$U_{kk}\f$, and `getrs` always returns 0 (the host getrs has no info). In
 | Routine | Tiers |
 | --- | --- |
 | `getrf` | `Reg<8>`, `Reg<16>`, `Reg<32>` (not complex<double>), `Cta<64>`, `Cta<96>`, `Cta<128>`, `Blocked<32>` |
-| `getrs`, `gesv`, `getri`, `inv` | `Blocked<32>` |
+| `getrs`, `gesv` | `Reg<8>`, `Reg<16>`, `Reg<32>` (not complex<double>), `Blocked<32>` |
+| `getri`, `inv` | `Blocked<32>` |
 */
 
 /**

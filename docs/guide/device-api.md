@@ -32,7 +32,7 @@ What happens in it:
 | You want | `Routine`, after `device::routine::` | Call in the kernel | Sizes |
 | --- | --- | --- | --- |
 | Cholesky | `potrf<Uplo::Lower>` | `run(ex, A, ws, slot.live)` | `n` |
-| Solve, positive definite | `posv<Uplo::Lower>` | `run(ex, A, B, ws)` | `n` |
+| Solve, positive definite | `posv<Uplo::Lower>` | `run(ex, A, B, ws, slot.live)` | `n` |
 | LU | `getrf` | `run(ex, A, ipiv, ws, slot.live)` | `n` |
 | Solve, any square matrix | `gesv` | `run(ex, A, ipiv, B, ws, slot.live)` | `n` |
 | Inverse | `inv` | `run(ex, A, Ainv, ws, slot.live)` | `n` |
