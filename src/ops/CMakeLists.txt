@@ -28,6 +28,7 @@ set(EXTENSIONS_CTA_SOURCES
     # compare it against potrf_cta_body on the same matrices, and it is the blocked
     # driver's intended replacement leaf.
     potrf/kernels/potrf_lpanel.cc
+    potrf/kernels/potrf_tiled.cc
     # WP5 scaffolding, and THIS list for the same W12 reason as potrf's pair: the
     # blocked geqrf driver's panel leaf will BE the CTA device function, shared
     # through lapack/geqrf.hh, so the two sources must sit in ONE

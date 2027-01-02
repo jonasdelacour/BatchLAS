@@ -152,6 +152,11 @@ constexpr std::array posv{
 
 constexpr std::array potrf{
     Rule{"complex batch>4096", "tiny lpanel:panel=8 cta vendor"},
+    Rule{"n>48 batch<=2", "vendor tiled lpanel:panel=8 blocked"},
+    Rule{"n>24 n<=72 batch<=256", "tiled tiny lpanel:panel=8 vendor"},
+    Rule{"n>64 n<=2048 batch<=4", "tiled vendor blocked lpanel:panel=8"},
+    Rule{"n>64 batch<=64 n*n*batch<=9437184", "tiled vendor lpanel:panel=8 blocked"},
+    Rule{"n>64 batch<=16", "vendor tiled blocked lpanel:panel=8"},
     Rule{"n>64 batch<=16384", "vendor lpanel:panel=8 blocked lpanel:panel=16"},
     Rule{"n>32 bytes<=4", "cta lpanel:panel=8 blocked lpanel:panel=16"},
     Rule{"n>32 batch<=16384", "vendor cta lpanel:panel=8 blocked lpanel:panel=16"},

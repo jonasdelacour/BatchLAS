@@ -101,6 +101,9 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - `device::stedc` and `device::syevd` return 1 whenever the tridiagonal holds a NaN or an infinity.
 - Faster at odd and prime sizes on NVIDIA GPUs: eigenvectors of 105 x 105 matrices take about half the
   time. Some kernels ran one thread per work-group there, which also slowed `sygvd`, `orgqr` and `getri`.
+- Faster `potrf` of one or a few large matrices on GPUs (lower triangle): a new kernel, `tiled`. On an
+  RTX 4090 one matrix of order 512 takes about 0.4 (float) and 0.3 (complex float) of the time the other
+  native kernels take ([measurements](perf/potrf.md#potrf-the-tiled-tier)).
 - Faster `getri`, and so `inv`, for small and medium matrices on GPUs: one kernel (`fused`) inverts a
   matrix that fits in local memory. On an RTX 4090 it takes half the time of the older kernel, or less, at
   batch 128, in float up to order 107 and in complex float up to 75 (@ref perf_lu).

@@ -99,6 +99,22 @@ BATCHLAS_INTERNAL_API Event potrf_cta_dispatch(Queue& ctx,
                                                Span<int32_t> info,
                                                int min_blocks_per_sm = resident::kMinBlocksPerSm);
 
+// TILED tier (potrf_tiled.cc): LOWER ONLY, any order. `fits` holds the launch's work-group, local
+// memory and int-range terms, for can_run and the launcher alike.
+template <typename Scalar>
+BATCHLAS_INTERNAL_API bool potrf_tiled_fits(std::size_t slm_budget_bytes, int max_wg_size, int n, int batch);
+
+template <typename Scalar>
+BATCHLAS_INTERNAL_API std::size_t potrf_tiled_buffer_size(   // short info span draws scratch
+    Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A);
+
+template <typename Scalar>
+BATCHLAS_INTERNAL_API Event potrf_tiled_dispatch(Queue& ctx,
+                                                 const MatrixView<Scalar, MatrixFormat::Dense>& A,
+                                                 Uplo uplo,
+                                                 Span<std::byte> workspace,
+                                                 Span<int32_t> info);
+
 // Trailing-update GEMM, REQUIRED (empty throws): pass the public gemm.
 template <typename Scalar>
 using PotrfTrailingGemm = std::function<Event(
