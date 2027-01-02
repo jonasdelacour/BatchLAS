@@ -241,6 +241,29 @@ address.footer img { filter: grayscale(1); opacity: 0.7; }
 .bl-card p { margin: 0 0 8px; font-size: 14.4px; color: var(--bl-fg-2); }
 .bl-card .bl-card-link { font-size: 14.4px; color: var(--bl-link); }
 
+/* ------------------------------------------- speed charts (speed_charts.py) */
+html { --bl-ours: #0d9488; --bl-theirs: #868d95; }
+html.dark-mode { --bl-ours: #2bb3a4; --bl-theirs: #8b9099; }
+.bl-charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 20px 28px; margin: 0 0 24px; }
+.bl-two .bl-charts { grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); max-width: 720px; }
+figure.bl-chart { margin: 0; }
+.bl-chart figcaption { font-size: 15px; margin: 0 0 4px; }
+.bl-chart svg { display: block; width: 100%; height: auto; }
+.bl-chart svg text { font: 11px var(--font-family); fill: var(--bl-fg-2); }
+.bl-chart svg text.bl-ratio { font-size: 12px; font-weight: 700; fill: var(--bl-fg); }
+.bl-chart .bl-grid { stroke: var(--bl-line); stroke-width: 1; }
+.bl-chart .bl-hit { fill: transparent; }
+.bl-chart g:hover .bl-hit { fill: var(--bl-line); }
+.bl-chart p { min-height: 1.5em; margin: 0; font-size: 13px; color: var(--bl-fg-2); }
+path.bl-ours { fill: var(--bl-ours); }
+path.bl-theirs { fill: var(--bl-theirs); }
+.bl-key { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin: 0 6px 0 0; vertical-align: -1px; }
+.bl-key:not(:first-child) { margin-left: 18px; }
+.bl-key.bl-ours { background: var(--bl-ours); }
+.bl-key.bl-theirs { background: var(--bl-theirs); }
+.bl-numbers { margin: 16px 0; }
+.bl-numbers summary { cursor: pointer; color: var(--bl-link); }
+
 /* -------------------------------------------------------------- responsive */
 @media screen and (max-width: 1219px) {
     .bl-toc { display: none; }

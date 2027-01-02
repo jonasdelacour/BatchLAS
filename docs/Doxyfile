@@ -119,7 +119,8 @@ EXCLUDE_SYMBOLS        = batchlas::sig \
                          *EmptyBracesAreAmbiguous
 EXAMPLE_PATH           = examples \
                          tests \
-                         include
+                         include \
+                         $(BATCHLAS_DOCS_GENERATED)
 EXAMPLE_RECURSIVE      = YES
 IMAGE_PATH             = . \
                          docs
