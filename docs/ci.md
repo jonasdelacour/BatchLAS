@@ -187,6 +187,9 @@ temporaries go; logs, results and the configuration stay, and `scripts/b` builds
 | When | Its `build_trees.py run` job ended, failed, was stopped or has vanished; 3 days without use (`BATCHLAS_TREES_DAYS`); 6 hours without use, longest unused first, while all listed trees exceed 40 GB (`BATCHLAS_TREES_MAX_GB`) |
 | Who does it | Every `scripts/b`, and every `gpu-gate` job, so at least once a day on the workstation |
 
+`gpu-gate` sets `TMPDIR` to a folder in the runner's `_work/_temp`, which the runner empties before and
+after every job, so a full `/tmp` does not fail the tests and a job leaves nothing behind.
+
 `scripts/b` compresses build logs older than a day. The compiler cache has its own limit, 20 GB
 (`BATCHLAS_CCACHE_MAXSIZE`).
 
