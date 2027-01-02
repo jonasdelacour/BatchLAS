@@ -104,6 +104,8 @@ Existing code keeps compiling, with two things to check: an empty problem no lon
 - Faster `getri`, and so `inv`, for small and medium matrices on GPUs: one kernel (`fused`) inverts a
   matrix that fits in local memory. On an RTX 4090 it takes half the time of the older kernel, or less, at
   batch 128, in float up to order 107 and in complex float up to 75 (@ref perf_lu).
+- Faster `gemv` without transposition for one or a few wide matrices on GPUs: a new kernel, `split`. On an RTX 4090
+  one 1024 x 1024 matrix takes about a third (float) or a quarter (complex float) of the older kernel's time.
 - \f$n = 0\f$ is a no-op in every operation on square matrices, and a requested `info` reads 0. `gesv`,
   `posv`, `potrs`, `potri` and `trsm` threw; `sytrf`, `sysv`, `sygvd` and `syfn` left `info` unwritten;
   on the CPU `potrf`, `getrf`, `syev` and `syevx` reported a negative `info`, because LAPACK refuses a

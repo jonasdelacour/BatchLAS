@@ -7,11 +7,12 @@ Native batched `gemv`: the kernel bodies, the gates that pick one, and the measu
 
 ## Families and kernel bodies
 
-`cta` (bodies 3 and 5: transposed, GPU, 32-wide sub-groups), `direct` (bodies 1, 2 and 4: any device) and `vendor`. How one is
+`cta` (bodies 3 and 5: transposed, GPU, 32-wide sub-groups), `direct` (bodies 1, 2 and 4: any device), `split` (body 6:
+`NoTrans`, GPU) and `vendor`. How one is
 chosen: @ref design_rules_and_race. `has_sg32` comes from `sub_group_sizes`: a `reqd_sub_group_size(32)` launch on a device without 32
 aborts.
 
-### The five kernel bodies
+### The six kernel bodies {#the-five-kernel-bodies}
 
 | body | kernel | family | shape | decomposition |
 |---|---|---|---|---|
@@ -20,8 +21,10 @@ aborts.
 | 3 | `GemvCtaTKernel<T>` | `cta` | transposed, GPU, sg 32 | one 32-lane sub-group per output, `shift_group_left` ladder |
 | 4 | `GemvSegNKernel<T,W>` | `direct` | `NoTrans`, `out_len <= 16`, sg 32 | `W = 32/out_len` lanes per output |
 | 5 | `GemvSegTKernel<T,W>` | `cta` | transposed, short reduction, sg 32 | `W` outputs per sub-group, `L = 32/W` lanes each |
+| 6 | `GemvSplitNKernel<T>` | `split` | `NoTrans`, few long rows | 32 rows by up to 32 blocks of columns per work-group |
 
-The body is derived in the driver, so trace and coverage carry only the spelling. All five use zero local memory; the
+The body is derived in the driver, so trace and coverage carry only the spelling. Bodies 1 to 5 use no local memory, body 6 one
+scalar per work-item for its partial sums; the
 hand-rolled shuffle ladder beats `sycl::reduce_over_group` by 1.5–4.7× for `double` and `complex<double>`.
 
 ### The sub-route gates
@@ -62,6 +65,22 @@ bold is the last admitted rung):
 
 Forcing `W ∈ {4,8}` past each gate measures 0.983–0.996. Admitted cells gain 3.3× (`Trans`) and 2.7× (`ConjTrans`) on average.
 **Gate 3** is needed: without it 16 cells at `out_len*batch <= 4096` lose.
+
+### Where split wins {#gemv-where-split-wins}
+
+Body 1 walks a row on one work-item, so one wide matrix takes time proportional to its columns however idle the GPU is. `split` puts
+the columns on several items. RTX 4090, `NoTrans`, one matrix, microseconds for the whole call (2027-01-02):
+
+| m x n | float `direct` | `split` | cuBLAS | cfloat `direct` | `split` | cuBLAS |
+|---|---|---|---|---|---|---|
+| 64 x 64 | 6.7 | 6.4 | 8.4 | 8.0 | 6.5 | 10.2 |
+| 64 x 1024 | 23.0 | 8.2 | 10.1 | 42.5 | 9.7 | 11.3 |
+| 32 x 4096 | 72.1 | 12.7 | 14.9 | 149 | 18.8 | 12.1 |
+| 1024 x 1024 | 23.5 | 8.3 | 11.4 | 43.4 | 9.8 | 14.6 |
+| 4096 x 4096 | 76.7 | 21.4 | 25.4 | 336 | 148 | 150 |
+
+It stops paying when the rows alone fill the GPU: at 1024 x 256 it takes 0.75 of `direct`'s time at batch 4 and 1.25 at batch 16. Hence
+the rule `out*batch<=8192`.
 
 ### The body-4 gate
 

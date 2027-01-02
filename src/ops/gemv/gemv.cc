@@ -76,6 +76,7 @@ bool can_run(const GemvChoice& c, const select::Device& d, const MV<Scalar>& A, 
     return std::visit(overloaded{
         [&](Cta) { return homogeneous; },
         [&](Direct) { return homogeneous; },
+        [&](Split) { return homogeneous && gemv_split_fits(d.max_wg, A.rows(), A.cols(), A.batch_size()); },
         [&](Vendor) { return homogeneous; },
     }, c);
 }
@@ -87,6 +88,7 @@ Event launch(Queue& q, const GemvChoice& c, const MV<Scalar>& A, const VectorVie
     return std::visit(overloaded{
         [&](Cta) { return ops::gemv::gemv_native_cta<Scalar>(q, A, X, Y, alpha, beta, transA); },
         [&](Direct) { return ops::gemv::gemv_native_direct<Scalar>(q, A, X, Y, alpha, beta, transA); },
+        [&](Split) { return ops::gemv::gemv_native_split<Scalar>(q, A, X, Y, alpha, beta, transA); },
         [&](Vendor) -> Event {
             if constexpr (select::has_library<B>(spec.vendor))
                 return backend::gemv_vendor<B, Scalar>(q, A, X, Y, alpha, beta, transA);

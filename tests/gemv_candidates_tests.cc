@@ -244,6 +244,7 @@ protected:
     static bool expect_runs(const C& c, Transpose t) {
         if (std::holds_alternative<gv::Cta>(c)) return t != Transpose::NoTrans;  // the driver throws on N
         if (std::holds_alternative<gv::Direct>(c)) return true;
+        if (std::holds_alternative<gv::Split>(c)) return t == Transpose::NoTrans;  // so does this one on T and C
         return kVendor;
     }
     static bool vendor_word_falls_back(const C& c) { return std::holds_alternative<gv::Vendor>(c) && !kVendor; }
@@ -289,6 +290,8 @@ protected:
                 (void)ops::gemv::gemv_native_cta<T>(q, p.A(), p.X(), p.Y(), p.alpha, p.beta, p.s.trans);
             } else if (std::holds_alternative<gv::Direct>(c)) {
                 (void)ops::gemv::gemv_native_direct<T>(q, p.A(), p.X(), p.Y(), p.alpha, p.beta, p.s.trans);
+            } else if (std::holds_alternative<gv::Split>(c)) {
+                (void)ops::gemv::gemv_native_split<T>(q, p.A(), p.X(), p.Y(), p.alpha, p.beta, p.s.trans);
             } else {
                 if constexpr (kVendor) {
                     (void)backend::gemv_vendor<B, T>(q, p.A(), p.X(), p.Y(), p.alpha, p.beta, p.s.trans);
@@ -326,7 +329,9 @@ TYPED_TEST(GemvCandidates, PinnedCandidatesStraddleTheirLimits) {
     const int g = seg_trans_gate<T>();
     const std::vector<std::tuple<int, int, int>> shapes{  // (out, red, batch)
         {1, 1, 3},  {16, 9, 3}, {17, 9, 3}, {5, 70, 3}, {70, 5, 3},
-        {64, g, 256}, {64, g + 1, 256}, {0, 4, 3}, {4, 0, 3}};
+        {64, g, 256}, {64, g + 1, 256},
+        {32, 15, 3}, {33, 16, 3}, {45, 257, 3}, {40, 600, 3},  // split: 1, 2 and most parts, a part-full tile
+        {0, 4, 3}, {4, 0, 3}};
     int ran = 0, refused = 0;
     for (const C& c : gv::candidates<T>())
         for (Transpose t : {Transpose::NoTrans, Transpose::Trans, Transpose::ConjTrans})
@@ -392,7 +397,8 @@ TYPED_TEST(GemvCandidates, SaturatingBatchIsBitIdenticalToItsRepresentative) {
     struct Case { C c; Transpose t; int m, n; };
     const Case cases[] = {{gv::Cta{}, Transpose::Trans, 12, 40},    {gv::Cta{}, Transpose::ConjTrans, 200, 33},
                           {gv::Direct{}, Transpose::NoTrans, 12, 50}, {gv::Direct{}, Transpose::NoTrans, 70, 9},
-                          {gv::Direct{}, Transpose::Trans, 33, 17},   {gv::Vendor{}, Transpose::ConjTrans, 24, 6}};
+                          {gv::Direct{}, Transpose::Trans, 33, 17},   {gv::Split{}, Transpose::NoTrans, 45, 70},
+                          {gv::Vendor{}, Transpose::ConjTrans, 24, 6}};
     for (const auto& k : cases) {
         if (!TestFixture::expect_runs(k.c, k.t)) continue;
         Spec s{k.t, k.m, k.n, kBatch};
@@ -486,7 +492,8 @@ TYPED_TEST(GemvCandidates, CanRunFalsePinsThrow) {
     using T = typename TestFixture::T;
     static constexpr Backend B = TestFixture::B;
     struct Case { C c; Transpose t; int m, n, batch; };
-    const Case cases[] = {{gv::Cta{}, Transpose::NoTrans, 8, 5, 2}, {gv::Cta{}, Transpose::NoTrans, 1, 1, 1}};
+    const Case cases[] = {{gv::Cta{}, Transpose::NoTrans, 8, 5, 2}, {gv::Cta{}, Transpose::NoTrans, 1, 1, 1},
+                          {gv::Split{}, Transpose::Trans, 8, 5, 2}, {gv::Split{}, Transpose::ConjTrans, 5, 8, 2}};
     for (const auto& k : cases) {
         UnifiedVector<T> a(64, T(1)), x(16, T(1)), y(16, T(0));
         const MVof<T> A(a.data(), k.m, k.n, k.m, k.m * k.n, k.batch);
@@ -515,17 +522,20 @@ TEST(GemvDeviceAllows, CtaNeedsAGpuWithSubGroup32AndATransposedCall) {
         d.has_vendor = vendor;
         return d;
     };
-    struct Case { select::Device d; bool transposed; bool cta, direct, vendor; const char* what; };
+    struct Case { select::Device d; bool transposed; bool cta, direct, split, vendor; const char* what; };
     const Case cases[] = {
-        {dev(true, true, true), true, true, true, true, "gpu sg32 T"},
-        {dev(true, false, true), true, false, true, true, "gpu no-sg32 T"},
-        {dev(false, true, true), true, false, true, true, "cpu sg32 T"},
-        {dev(true, true, true), false, false, true, true, "gpu sg32 N"},
-        {dev(true, true, false), true, true, true, false, "gpu sg32 T, no vendor"},
+        {dev(true, true, true), true, true, true, false, true, "gpu sg32 T"},
+        {dev(true, false, true), true, false, true, false, true, "gpu no-sg32 T"},
+        {dev(false, true, true), true, false, true, false, true, "cpu sg32 T"},
+        {dev(true, true, true), false, false, true, true, true, "gpu sg32 N"},
+        {dev(true, false, true), false, false, true, true, true, "gpu no-sg32 N"},
+        {dev(false, true, true), false, false, true, false, true, "cpu sg32 N"},
+        {dev(true, true, false), true, true, true, false, false, "gpu sg32 T, no vendor"},
     };
     for (const auto& k : cases) {
         EXPECT_EQ(gv::device_allows(C{gv::Cta{}}, k.d, k.transposed), k.cta) << k.what;
         EXPECT_EQ(gv::device_allows(C{gv::Direct{}}, k.d, k.transposed), k.direct) << k.what;
+        EXPECT_EQ(gv::device_allows(C{gv::Split{}}, k.d, k.transposed), k.split) << k.what;
         EXPECT_EQ(gv::device_allows(C{gv::Vendor{}}, k.d, k.transposed), k.vendor) << k.what;
     }
 }
@@ -829,7 +839,7 @@ void check_masked(Queue& q, const MaskCase& k) {
     if (std::holds_alternative<gv::Cta>(k.c))
         ASSERT_EQ(ops::gemv::gemv_seg_trans_width_debug<T>(q, k.m, std::int64_t(k.n) * k.batch), k.width)
             << "the cta case does not run the body it names";
-    else if (k.t == Transpose::NoTrans)
+    else if (std::holds_alternative<gv::Direct>(k.c) && k.t == Transpose::NoTrans)
         ASSERT_EQ(k.m <= 16, k.width >= 2) << "body 4 runs exactly when out <= 16 (gemv_seg_width)";
     Spec s{k.t, k.m, k.n, k.batch};
     s.beta_zero = k.beta_zero;
@@ -855,6 +865,19 @@ void check_masked(Queue& q, const MaskCase& k) {
     masked_contract::check<C>(q, "gemv", select::to_string(k.c), mc);
 }
 
+// The launch ceiling of split: SYCL's int range, counted in work-items.
+TEST(GemvSplit, FitsTheIntRange) {
+    EXPECT_EQ(gv::gemv_split_parts(1024, 15), 1);
+    EXPECT_EQ(gv::gemv_split_parts(1024, 16), 2);
+    EXPECT_EQ(gv::gemv_split_parts(1024, 1 << 20), 32);
+    EXPECT_EQ(gv::gemv_split_parts(256, 1 << 20), 8);
+    const int most = std::numeric_limits<int>::max() / 1024;  // groups of 1024
+    EXPECT_TRUE(gv::gemv_split_fits(1024, 32, 256, most));
+    EXPECT_FALSE(gv::gemv_split_fits(1024, 32, 256, most + 1));
+    EXPECT_FALSE(gv::gemv_split_fits(1024, 33, 256, most));  // two tiles each
+    EXPECT_FALSE(gv::gemv_split_fits(16, 8, 8, 1)) << "no room for 32 rows";
+}
+
 // Every native body under its pin: body 1 (flattened, out > 16), body 4 (one sub-group per item),
 // body 2 (flattened, transposed), body 3 (one sub-group per output) and body 5 at W = 2, 4, 8 with
 // out = 3, so a sub-group's outputs straddle items and a hole sits inside it. Non-natural ld,
@@ -868,6 +891,7 @@ TYPED_TEST(GemvCandidates, MaskedBatchLeavesInactiveItemsUntouched) {
         {direct, N, 19, 7, 37, nullptr, 1, 3},         {direct, N, 19, 7, 37, nullptr, 1, 3, "Y", true},
         {direct, N, 5, 9, 37, nullptr, 4, 8},          {direct, N, 5, 9, 37, nullptr, 4, 8, "A", true},
         {direct, Cj, 7, 13, 37, nullptr, 1, 3},        {direct, Tr, 7, 13, 37, nullptr, 1, 3, "X", true},
+        {C{gv::Split{}}, N, 45, 40, 37, nullptr, 1, 1},   {C{gv::Split{}}, N, 45, 40, 37, nullptr, 1, 1, "Y", true},
         {cta, Cj, 40, 6, 37, "off", 1, 3},             {cta, Tr, 40, 6, 37, "off", 1, 3, "AXY", true},
         {cta, Cj, 12, 3, 37, "8", 8, 3},               {cta, Tr, 12, 3, 37, "8", 8, 3, "Y", true},
         {cta, Cj, 12, 3, 37, "4", 4, 3},               {cta, Tr, 12, 3, 37, "2", 2, 3, "X", true},

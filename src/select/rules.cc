@@ -51,6 +51,7 @@ constexpr std::array geev{
 };
 
 constexpr std::array gemv{
+    Rule{"trans=N red>48 out*batch<=8192", "split vendor direct"},
     Rule{"out<=4 red>48 batch<=1024", "cta direct"},
     Rule{"red<=16 out>1", "direct cta vendor"},
     Rule{"trans=N out<=2", "direct vendor"},
@@ -59,7 +60,7 @@ constexpr std::array gemv{
     Rule{"red<=96 batch<=4096 out<=384", "direct cta vendor"},
     Rule{"red>48 out>8", "vendor cta direct"},
     Rule{"red>64", "cta vendor direct"},
-    Rule{"", "direct cta vendor"},
+    Rule{"", "direct cta vendor split"},
 };
 
 constexpr std::array geqrf{
