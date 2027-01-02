@@ -256,6 +256,8 @@ protected:
         check<ops::symm::SymmChoice>("symm", sp("expand", {m, m}, {m, n}, {m, n}, true), symm_op(Side::Left, U));
         check<ops::syrk::SyrkChoice>("syrk", sp("gram", {m, k}, {1, 1}, {m, m}), syrk_op(L, N));
         check<ops::syrk::SyrkChoice>("syrk", sp("gram", {k, m}, {1, 1}, {m, m}), syrk_op(U, Tr));
+        check<ops::syrk::SyrkChoice>("syrk", sp("fold", {k, m}, {1, 1}, {m, m}, true), syrk_op(L, Tr));
+        check<ops::syr2k::Syr2kChoice>("syr2k", sp("fold", {m, k}, {m, k}, {m, m}, true), syr2k_op(U, N));
         if constexpr (!kCDouble) {
             check<ops::syrk::SyrkChoice>("syrk", sp("triangular", {m, k}, {1, 1}, {m, m}), syrk_op(U, N));
             check<ops::syr2k::Syr2kChoice>("syr2k", sp("triangular", {m, k}, {m, k}, {m, m}), syr2k_op(L, N));

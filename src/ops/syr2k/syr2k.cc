@@ -50,10 +50,10 @@ select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {
 // rocBLAS, netlib) runs each item at the top-level (n, k), a wrong answer for a heterogeneous
 // batch, so the vendor is refused one too.
 template <Backend B, typename Scalar>
-bool can_run(const Syr2kChoice& c, const select::Device& d, const MV<Scalar>& A, const MV<Scalar>& Bm,
+bool can_run(const Syr2kChoice& c, const select::Device& d, Queue& q, const MV<Scalar>& A, const MV<Scalar>& Bm,
              const MV<Scalar>& C,
              Transpose transA) {
-    // Triangular honours a batch mask; the vendor's per-item loop cannot skip an item.
+    // Triangular and Fold honour a batch mask; the vendor's per-item loop cannot skip an item.
     const bool masked = batchlas::detail::any_batch_mask(A, Bm, C);
     const std::int64_t n = C.rows(), k = inner<Scalar>(A, transA), batch = C.batch_size();
     const std::int64_t side = (n + backend::detail::kTriangularTile - 1) / backend::detail::kTriangularTile;
@@ -64,6 +64,11 @@ bool can_run(const Syr2kChoice& c, const select::Device& d, const MV<Scalar>& A,
                    d.slm_budget >= triangular_slm_bytes<Scalar>() &&
                    homogeneous && n >= 1 && k >= 1 && batch >= 1 &&
                    side * (side + 1) / 2 <= d.max_groups_yz;
+        },
+        [&](Fold) {
+            return select::native_backend<B> && select::natives_run_on(d) && homogeneous && n >= 1 && k >= 1 &&
+                   batch >= 1 && d.max_wg >= kFoldWg &&
+                   backend::detail::expansion_chunk<Scalar>(q, int(n), 1, d.max_groups_yz) >= 1;
         },
         [&](Vendor) { return vendor_wired<B, Scalar> && d.has_vendor && homogeneous && !masked; },
     }, c);
@@ -86,6 +91,13 @@ Event launch(Queue& q, const Syr2kChoice& c, const MV<Scalar>& A, const MV<Scala
                 });
             } else
                 throw batchlas::internal_error("syr2k: triangular reached for a (backend, dtype) can_run refuses");
+        },
+        [&](Fold) -> Event {
+            if constexpr (select::native_backend<B>) {
+                const Transpose t = transA == Transpose::NoTrans ? transA : Transpose::Trans;  // real ConjTrans
+                return level3::gemm_fold<B, Scalar, /*TwoSided=*/true, /*Conjugate=*/false>(q, A, Bm, C, alpha, beta, uplo, t);
+            } else
+                throw batchlas::internal_error("syr2k: fold is wired for native backends only");
         },
         [&](Vendor) -> Event {
             if constexpr (vendor_wired<B, Scalar>)
@@ -113,7 +125,7 @@ Event syr2k(Queue& ctx, const MatrixView<T, MatrixFormat::Dense>& A, const Matri
     const select::Key key = ops::syr2k::key_of<T>(A, C, transA);
     return select::run<Back, T>(
         ops::syr2k::spec, ctx, key, ops::syr2k::candidates<T>(),
-        [&](const auto& c, const auto& d) { return ops::syr2k::can_run<Back, T>(c, d, A, B, C, transA); },
+        [&](const auto& c, const auto& d) { return ops::syr2k::can_run<Back, T>(c, d, ctx, A, B, C, transA); },
         shape, key,
         [&](const auto& c) { return ops::syr2k::launch<Back, T>(ctx, c, A, B, C, alpha, beta, uplo, transA); });
 }

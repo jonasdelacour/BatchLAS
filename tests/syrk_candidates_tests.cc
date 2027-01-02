@@ -18,6 +18,7 @@
 
 #include <tests/test_utils.hh>
 
+#include <src/ops/level3/batched.hh>
 #include <src/ops/syrk/kernels/syrk_gram_tiles.hh>
 #include <src/ops/syrk/kernels/syrk_triangular_tiles.hh>
 #include <src/ops/syrk/choice.hh>
@@ -292,6 +293,7 @@ protected:
     static bool expect_runs(const C& c, const Spec& s) {
         if (std::holds_alternative<sk::Vendor>(c)) return kVendor;
         if (std::holds_alternative<sk::Gram>(c)) return s.n <= backend::detail::kGramMaxTile;
+        if (std::holds_alternative<sk::Fold>(c)) return true;  // any order whose scratch fits; these do
         return kNative && backend::detail::triangular_tile_count(s.n) <= grid_yz;
     }
     // The Vendor choice spells the class word `vendor`, which falls back to Auto where no vendor
@@ -331,6 +333,10 @@ protected:
         try {
             if (std::holds_alternative<sk::Gram>(c)) {
                 (void)backend::detail::syrk_gram_tiles<T, false>(q, A, Cm, p.alpha, p.beta, p.s.uplo, p.s.trans);
+            } else if (std::holds_alternative<sk::Fold>(c)) {
+                const Transpose t = p.s.trans == Transpose::NoTrans ? Transpose::NoTrans : Transpose::Trans;
+                (void)ops::level3::gemm_fold<B, T, /*TwoSided=*/false, /*Conjugate=*/false>(q, A, A, Cm, p.alpha, p.beta,
+                                                                                           p.s.uplo, t);
             } else if (std::holds_alternative<sk::Triangular>(c)) {
                 if constexpr (kNative) {
                     (void)backend::detail::syrk_triangular_tiles<T>(q, A, Cm, p.alpha, p.beta, p.s.uplo,
@@ -498,7 +504,7 @@ TYPED_TEST(SyrkCandidates, GridBatchCeiling) {
         EXPECT_TRUE(this->pin_accepted(c, q)) << name(c, past);
         EXPECT_TRUE(correct(*this->ctx, q)) << name(c, past);
         auto e = make_prob<T>(past);
-        if (!capped) {
+        if (!capped || std::holds_alternative<sk::Fold>(c)) {  // fold chunks inside its driver
             EXPECT_TRUE(this->direct(c, e)) << name(c, past) << ": the direct launch past CUDA's ceiling";
             continue;
         }

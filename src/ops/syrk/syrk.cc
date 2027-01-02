@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // syrk (flat-kernel-selection.md §4.3, R1; §12): select::run takes the first kernel in the op's rules (or
 // race) that can_run() admits. Gram puts all of C in one tile sized to n (n <= 128) and stages A once;
-// Triangular walks 128-wide tiles of the requested triangle only.
+// Triangular walks 128-wide tiles of the requested triangle only; Fold is one gemm over the whole n x n
+// product into scratch, folded into that triangle.
 
 #include <batchlas/backend_config.h>
 
@@ -11,6 +12,7 @@
 #include <src/ops/level3/batched.hh>
 #include <src/ops/syrk/choice.hh>
 #include <src/backends/level3_shape.hh>
+#include <src/expansion_budget.hh>
 #include <src/ops/syrk/kernels/syrk_gram_tiles.hh>
 #include <src/ops/syrk/kernels/syrk_triangular_tiles.hh>
 #include <src/select/select.hh>
@@ -52,8 +54,8 @@ select::Key key_of(const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {
 // the top-level (n, k), a wrong answer for a heterogeneous batch, so no family takes one.
 // Shapes are validated before this runs.
 template <Backend B, typename Scalar>
-bool can_run(const SyrkChoice& c, const select::Device& d, const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {
-    // Gram and Triangular honour a batch mask; the vendor's per-item loop cannot skip an item.
+bool can_run(const SyrkChoice& c, const select::Device& d, Queue& q, const MV<Scalar>& A, const MV<Scalar>& C, Transpose transA) {
+    // Every native family honours a batch mask; the vendor's per-item loop cannot skip an item.
     const bool masked = batchlas::detail::any_batch_mask(A, C);
     const std::int64_t n = C.rows(), k = inner<Scalar>(A, transA), batch = C.batch_size();
     const Transpose real_trans = transA == Transpose::NoTrans ? Transpose::NoTrans : Transpose::Trans;
@@ -70,6 +72,10 @@ bool can_run(const SyrkChoice& c, const select::Device& d, const MV<Scalar>& A, 
         [&](Triangular) {
             return native && d.max_wg >= kTriangularWg && d.slm_budget >= triangular_slm_bytes<Scalar>() &&
                    triangular_groups(n, backend::detail::kTriangularTile) <= d.max_groups_yz;
+        },
+        [&](Fold) {
+            return native && d.max_wg >= kFoldWg &&
+                   backend::detail::expansion_chunk<Scalar>(q, int(n), 1, d.max_groups_yz) >= 1;
         },
         [&](Vendor) { return vendor_wired<B, Scalar> && d.has_vendor && homogeneous && !masked; },
     }, c);
@@ -102,6 +108,13 @@ Event launch(Queue& q, const SyrkChoice& c, const MV<Scalar>& A, const MV<Scalar
             else
                 throw batchlas::internal_error("syrk: triangular is wired for native backends only");
         },
+        [&](Fold) -> Event {
+            if constexpr (select::native_backend<B>) {
+                const Transpose t = transA == Transpose::NoTrans ? transA : Transpose::Trans;  // real ConjTrans
+                return level3::gemm_fold<B, Scalar, /*TwoSided=*/false, /*Conjugate=*/false>(q, A, A, C, alpha, beta, uplo, t);
+            } else
+                throw batchlas::internal_error("syrk: fold is wired for native backends only");
+        },
         [&](Vendor) -> Event {
             if constexpr (vendor_wired<B, Scalar>)
                 return backend::syrk_vendor<B, Scalar>(q, A, C, alpha, beta, uplo, transA);
@@ -128,7 +141,7 @@ Event syrk(Queue& ctx, const MatrixView<T, MatrixFormat::Dense>& A, const Matrix
     const select::Key key = ops::syrk::key_of<T>(A, C, transA);
     return select::run<Back, T>(
         ops::syrk::spec, ctx, key, ops::syrk::candidates<T>(),
-        [&](const auto& c, const auto& d) { return ops::syrk::can_run<Back, T>(c, d, A, C, transA); }, shape, key,
+        [&](const auto& c, const auto& d) { return ops::syrk::can_run<Back, T>(c, d, ctx, A, C, transA); }, shape, key,
         [&](const auto& c) { return ops::syrk::launch<Back, T>(ctx, c, A, C, alpha, beta, uplo, transA); });
 }
 

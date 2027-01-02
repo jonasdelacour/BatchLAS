@@ -4,7 +4,7 @@
 // Shared pieces of the level-3 native families: batch chunking (a launch holds at most
 // Device::max_groups_yz items, and an expansion at most what its scratch budget admits), the
 // mirrored expansion feeding the public gemm (symm, hemm), and the gemm-plus-fold of a rank-k
-// product into one triangle (herk, her2k).
+// product into one triangle (herk, her2k, syrk, syr2k).
 // evidence: docs/perf/level3.md#level-3-scratch-expansions-and-their-ceilings
 
 #include <batchlas/blas/functions/gemm.hh>
@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 namespace batchlas::ops::level3 {
 
@@ -66,14 +67,19 @@ Event for_each_chunk(Queue& q, int batch, int chunk, F&& f) {
     return last;
 }
 
-/// Fold a dense rank-k product P into the referenced triangle of a Hermitian C:
+template <typename Scalar>
+inline constexpr bool is_complex_scalar = !std::is_same_v<Scalar, float_t<Scalar>>;
+
+/// Fold a dense rank-k product P into the referenced triangle of a Hermitian (Conjugate) or symmetric C:
 /// \f$C = P + \beta C\f$, or for TwoSided \f$C = P + P^H + \beta C\f$. \f$\alpha A B^H\f$ and \f$\bar\alpha B A^H\f$ are
 /// conjugate transposes of each other, so one gemm and a mirrored read give her2k both terms.
-/// The other triangle is neither read nor written; the diagonal is real on exit, and its
-/// imaginary part is not an input (\f$\beta\f$ is real and \f$C = C^H\f$).
-template <typename Scalar, bool TwoSided>
-Event fold_hermitian(Queue& q, const MV<Scalar>& C, const MV<Scalar>& P, float_t<Scalar> beta, Uplo uplo) {
+/// The other triangle is neither read nor written. Hermitian: the diagonal is real on exit, and its
+/// imaginary part is not an input (\f$\beta\f$ is real and \f$C = C^H\f$). Symmetric: \f$P^T\f$ for \f$P^H\f$, any \f$\beta\f$.
+template <typename Scalar, bool TwoSided, bool Conjugate>
+Event fold_triangle(Queue& q, const MV<Scalar>& C, const MV<Scalar>& P, Scalar beta, Uplo uplo) {
     using real_t = float_t<Scalar>;
+    constexpr bool kComplex = is_complex_scalar<Scalar>;
+    static_assert(kComplex || !Conjugate, "a real fold is symmetric");
     const int n = C.rows();
     const int batch = C.batch_size();
     const bool lower = uplo == Uplo::Lower;
@@ -84,7 +90,7 @@ Event fold_hermitian(Queue& q, const MV<Scalar>& C, const MV<Scalar>& P, float_t
     const std::size_t stride_c = static_cast<std::size_t>(C.stride());
     const std::size_t stride_p = static_cast<std::size_t>(P.stride());
     // C's batch mask (P is scratch): an inactive item's C is untouched (I1, no barrier here).
-    const std::uint8_t* mask = batchlas::detail::mask_ptr(batchlas::detail::call_mask("fold_hermitian", C));
+    const std::uint8_t* mask = batchlas::detail::mask_ptr(batchlas::detail::call_mask("fold_triangle", C));
 
     const auto shape = backend::detail::expand_group_shape(n);
     const sycl::range<3> global(static_cast<std::size_t>(batch),
@@ -102,15 +108,22 @@ Event fold_hermitian(Queue& q, const MV<Scalar>& C, const MV<Scalar>& P, float_t
         Scalar value = src[p_base + static_cast<std::size_t>(j) * ldp + i];
         if constexpr (TwoSided) {
             const Scalar mirrored = src[p_base + static_cast<std::size_t>(i) * ldp + j];
-            value = Scalar(value.real() + mirrored.real(), value.imag() - mirrored.imag());
+            if constexpr (Conjugate) value = Scalar(value.real() + mirrored.real(), value.imag() - mirrored.imag());
+            else value += mirrored;
         }
         Scalar* c = dst + static_cast<std::size_t>(b) * stride_c + static_cast<std::size_t>(j) * ldc + i;
-        if (beta != real_t(0)) {
+        if (beta != Scalar(0)) {
             const Scalar prev = *c;
-            value = Scalar(value.real() + beta * prev.real(),
-                           i == j ? value.imag() : value.imag() + beta * prev.imag());
+            if constexpr (Conjugate)
+                value = Scalar(value.real() + beta.real() * prev.real(),
+                               i == j ? value.imag() : value.imag() + beta.real() * prev.imag());
+            else if constexpr (kComplex)
+                value = Scalar(value.real() + (beta.real() * prev.real() - beta.imag() * prev.imag()),
+                               value.imag() + (beta.real() * prev.imag() + beta.imag() * prev.real()));
+            else value += beta * prev;
         }
-        *c = i == j ? Scalar(value.real(), real_t(0)) : value;
+        if constexpr (Conjugate) *c = i == j ? Scalar(value.real(), real_t(0)) : value;
+        else *c = value;
     });
     return q.get_event();
 }
@@ -152,14 +165,15 @@ Event expand_gemm(Queue& q, const MV<Scalar>& A, const MV<Scalar>& Bm_, const MV
 }
 
 /// herk (TwoSided = false, Bop = A) and her2k (true): one gemm of \f$\mathrm{op}(A)\,\mathrm{op}(\mathtt{Bop})^H\f$ over the whole
-/// \f$n \times n\f$ product into scratch, then fold_hermitian. The gemm cannot target C: it would write both
+/// \f$n \times n\f$ product into scratch, then fold_triangle. Conjugate = false is syrk and syr2k. The gemm cannot target C: it would write both
 /// triangles. Chunked as expand_gemm; @pre expansion_chunk >= 1.
-template <Backend B, typename Scalar, bool TwoSided>
+template <Backend B, typename Scalar, bool TwoSided, bool Conjugate = true>
 Event gemm_fold(Queue& q, const MV<Scalar>& A_, const MV<Scalar>& Bop_, const MV<Scalar>& C_, Scalar alpha,
-                float_t<Scalar> beta, Uplo uplo,
+                Scalar beta, Uplo uplo,
                 Transpose transA) {
+    constexpr const char* kName = Conjugate ? (TwoSided ? "her2k" : "herk") : (TwoSided ? "syr2k" : "syrk");
     // The gemm writes scratch and the fold sees C alone: each must carry the mask whoever brought it.
-    const auto mask = batchlas::detail::call_mask(TwoSided ? "her2k" : "herk", A_, Bop_, C_);
+    const auto mask = batchlas::detail::call_mask(kName, A_, Bop_, C_);
     const MV<Scalar> A = adopt_mask(A_, mask), Bop = adopt_mask(Bop_, mask), C = adopt_mask(C_, mask);
     const int n = C.rows(), batch = C.batch_size();
     const int ld = backend::detail::expanded_ld<Scalar>(n);
@@ -167,14 +181,16 @@ Event gemm_fold(Queue& q, const MV<Scalar>& A_, const MV<Scalar>& Bop_, const MV
     auto ws = q.workspace(backend::detail::expanded_workspace_bytes<Scalar>(q, n, chunk));
     BumpAllocator pool(ws.span());
     auto storage = pool.allocate<Scalar>(q, std::size_t(ld) * std::size_t(n) * std::size_t(chunk));
-    const Transpose transB = transA == Transpose::NoTrans ? Transpose::ConjTrans : Transpose::NoTrans;
+    const Transpose transB = transA == Transpose::NoTrans ? (Conjugate ? Transpose::ConjTrans : Transpose::Trans)
+                                                          : Transpose::NoTrans;
     return for_each_chunk(q, batch, chunk, [&](int first, int count) {
         const MV<Scalar> product(storage.data(), n, n, ld, ld * n, count);
         Event g = gemm<B, Scalar>(q, batch_range(A, first, count), batch_range(Bop, first, count), product, alpha,
                                   Scalar(0), transA, transB, ComputePrecision::Default);
         if (!q.in_order()) g.wait();  // the vendor gemm runs on the native stream
-        BATCHLAS_KERNEL_TRACE_SCOPE(TwoSided ? "her2k.fold" : "herk.fold");
-        return fold_hermitian<Scalar, TwoSided>(q, batch_range(C, first, count), product, beta, uplo);
+        BATCHLAS_KERNEL_TRACE_SCOPE(Conjugate ? (TwoSided ? "her2k.fold" : "herk.fold")
+                                              : (TwoSided ? "syr2k.fold" : "syrk.fold"));
+        return fold_triangle<Scalar, TwoSided, Conjugate>(q, batch_range(C, first, count), product, beta, uplo);
     });
 }
 

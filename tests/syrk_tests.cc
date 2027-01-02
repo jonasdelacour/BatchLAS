@@ -5,10 +5,14 @@
 #include <batchlas/util/env.hh>
 #include <batchlas/util/sycl-device-queue.hh>
 
+#include <complex>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
 
+#include <src/ops/syr2k/choice.hh>
+#include <src/ops/syrk/choice.hh>
+#include <src/select/select.hh>
 #include <tests/test_utils.hh>
 
 using namespace batchlas;
@@ -319,3 +323,51 @@ TEST(SyrkCudaCustomTest, AutoAndNativeRoutesLeaveTheOtherHalfUntouched) {
 }
 
 #endif
+
+// The fold of a complex syrk and syr2k is symmetric: no conjugate anywhere, a complex beta, a diagonal
+// that keeps its imaginary part. syr2k's reference is the one product [A B] [B A]^T.
+template <typename T>
+class SyrkFold : public ::testing::Test {};
+#if BATCHLAS_HAS_DEVICE_FP64
+using SyrkFoldTypes = ::testing::Types<std::complex<float>, std::complex<double>>;
+#else
+using SyrkFoldTypes = ::testing::Types<std::complex<float>>;
+#endif
+TYPED_TEST_SUITE(SyrkFold, SyrkFoldTypes);
+
+TYPED_TEST(SyrkFold, ComplexFoldIsSymmetricNotHermitian) {
+    using T = TypeParam;
+    using M = Matrix<T, MatrixFormat::Dense>;
+    using MV = MatrixView<T, MatrixFormat::Dense>;
+    Queue ctx;
+    if (ctx.device().type != DeviceType::GPU) GTEST_SKIP() << "fold is a GPU family";
+    const int n = 70, k = 19, batch = 3;
+    const T alpha(0.75, -0.5), beta(-0.25, 0.5);
+    for (auto trans : {Transpose::NoTrans, Transpose::Trans})
+        for (auto uplo : {Uplo::Lower, Uplo::Upper}) {
+            const bool nt = trans == Transpose::NoTrans;
+            const auto other = nt ? Transpose::Trans : Transpose::NoTrans;
+            // A and B are the two halves of AB; BA holds them swapped.
+            const int rows = nt ? n : 2 * k, cols = nt ? 2 * k : n;
+            M AB = M::Random(rows, cols, false, batch, 5), BA(rows, cols, batch);
+            for (int b = 0; b < batch; ++b)
+                for (int j = 0; j < cols; ++j)
+                    for (int i = 0; i < rows; ++i)
+                        BA(i, j, b) = nt ? AB(i, (j + k) % (2 * k), b) : AB((i + k) % (2 * k), j, b);
+            const MV A(AB.data().data(), nt ? n : k, nt ? k : n, AB.ld(), AB.stride(), batch);
+            const MV B(BA.data().data(), nt ? n : k, nt ? k : n, BA.ld(), BA.stride(), batch);
+            const M C0 = M::Random(n, n, false, batch, 9);
+            auto C1 = C0.clone(), C2 = C0.clone();
+            {
+                const select::ScopedPin<ops::syrk::SyrkChoice> p1("syrk", ops::syrk::Fold{});
+                const select::ScopedPin<ops::syr2k::Syr2kChoice> p2("syr2k", ops::syr2k::Fold{});
+                syrk(ctx, A, C1, {.alpha = alpha, .beta = beta, .uplo = uplo, .trans = trans}).wait();
+                syr2k(ctx, A, B, C2, {.alpha = alpha, .beta = beta, .uplo = uplo, .trans = trans}).wait();
+            }
+            expect_syrk_matches(ctx, A, C0, C1, uplo, trans, alpha, beta, k);
+            EXPECT_VERIFY(T, batchlas::verify::Check::blas, 2 * k,
+                          MV::gemm_backward_error(ctx, AB, trans, BA, other, C0, C2, MV::up(alpha), MV::up(beta),
+                                                  C2.all_items(), uplo))
+                << "syr2k trans=" << static_cast<int>(trans) << ", uplo=" << static_cast<int>(uplo);
+        }
+}

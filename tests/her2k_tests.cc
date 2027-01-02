@@ -252,7 +252,7 @@ TYPED_TEST(Her2kTest, OptionStructMatchesPositional) {
     }
 }
 
-// The GEMM-plus-fold: its gemm and fold_hermitian put the batch in grid z (65535 on CUDA) and run
+// The GEMM-plus-fold: its gemm and fold_triangle put the batch in grid z (65535 on CUDA) and run
 // a batch past it as slices (level3::for_each_chunk), where expansion_fits used to refuse it. With
 // fold pinned, 65535, 65536 and 2 * 65535 + 1 distinct items take it (her2k's trace line at the full
 // batch names fold, and its gemm runs at most 65535 items a slice), at padded lds and strides,

@@ -34,7 +34,7 @@ inline constexpr select::OpSpec spec{Op::her2k, select::Lib::level3, {last_resor
 
 // Rule keys: n (C's order), k (op(A)'s inner extent), batch.
 
-inline constexpr int kFoldWg = 256;  ///< fold_hermitian's work-group (expand_group_shape)
+inline constexpr int kFoldWg = 256;  ///< fold_triangle's work-group (expand_group_shape)
 inline constexpr int kTriangularWg = 256;  ///< syr2k_triangular_tiles' \f$16 \times 16\f$ work-group
 template <typename Scalar>
 constexpr std::int64_t triangular_slm_bytes() {  ///< four staged \f$8 \times 128\f$ operand tiles
