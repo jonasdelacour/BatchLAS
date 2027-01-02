@@ -23,6 +23,7 @@
 
 #include <batchlas/blas/functions/ormqr.hh>
 #include <batchlas/blas/functions/syev.hh>
+#include <batchlas/blas/functions/potri.hh>
 #include <batchlas/blas/functions/geev.hh>
 #include <batchlas/blas/functions/sytrf.hh>
 #include <batchlas/blas/functions/sygvd.hh>
@@ -891,6 +892,45 @@ size_t geev_vendor_buffer_size(Queue& /*ctx*/, const MatrixView<Scalar, MatrixFo
     BATCHLAS_INSTANTIATE_BACKEND_OP(B, fp, geev_vendor) BATCHLAS_INSTANTIATE_BACKEND_OP(B, fp, geev_vendor_buffer_size)
 BATCHLAS_FOR_EACH_SCALAR_TYPE_1(NETLIB_GEEV_OPS, Backend::NETLIB)
 #undef NETLIB_GEEV_OPS
+
+// LAPACKE ?potri per item: potri's vendor family on the host. evidence: docs/perf/potri.md#potri-selection
+template <Backend B, typename Scalar>
+Event potri_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, bool full,
+                   Span<std::byte> /*workspace*/, Span<int32_t> info_out) {
+    // I4: the mask is read inside the host task, after its producer on the in-order queue.
+    const std::uint8_t* mask = ::batchlas::detail::mask_ptr(::batchlas::detail::call_mask("potri_vendor", A));
+    auto a = A;
+    auto info = info_out;
+    return ::batchlas::detail::submit_host_task<Scalar>(ctx, "netlib.potri", [=] {
+        const int n = a.rows(), ld = a.ld();
+        const auto work = ::batchlas::detail::host_factorization<Scalar>(n, n, n / 3.0);
+        ::batchlas::detail::for_each_host_item(a.batch_size(), work, [&](int i) {
+            if (mask != nullptr && mask[i] == 0) return;
+            Scalar* const x = a[i].data_ptr();
+            const auto st = call_backend_nh_r<Scalar, BackendLibrary::LAPACKE>(
+                LAPACKE_spotri, LAPACKE_dpotri, LAPACKE_cpotri, LAPACKE_zpotri, Layout::ColMajor, uplo, n, x, ld);
+            if (!info.empty()) info[i] = static_cast<int32_t>(st);
+            if (st > 0) return;  // a zero on the factor's diagonal: the item stays as it was
+            for (int c = 0; c < n; ++c) {
+                if constexpr (is_std_complex_v<Scalar>) x[c * ld + c] = std::real(x[c * ld + c]);
+                // st < 0: LAPACKE met a NaN and did nothing.
+                for (int r = uplo == Uplo::Lower ? c : 0; st < 0 && r < (uplo == Uplo::Lower ? n : c + 1); ++r)
+                    x[c * ld + r] = std::numeric_limits<typename base_type<Scalar>::type>::quiet_NaN();
+            }
+            for (int c = 0; full && c < n; ++c)
+                for (int r = c + 1; r < n; ++r) {
+                    Scalar &lo = x[c * ld + r], &up = x[r * ld + c];
+                    Scalar &from = uplo == Uplo::Lower ? lo : up, &to = uplo == Uplo::Lower ? up : lo;
+                    if constexpr (is_std_complex_v<Scalar>) to = std::conj(from);
+                    else to = from;
+                }
+        });
+    });
+}
+
+#define NETLIB_POTRI_OPS(B, fp) BATCHLAS_INSTANTIATE_BACKEND_OP(B, fp, potri_vendor)
+BATCHLAS_FOR_EACH_SCALAR_TYPE_1(NETLIB_POTRI_OPS, Backend::NETLIB)
+#undef NETLIB_POTRI_OPS
 
 // LAPACKE ?sygst/?hegst and ?sygvd/?hegvd per item: sygst's and sygvd's vendor families on the host.
 // evidence: docs/perf/sygvd.md#sygvd-routes

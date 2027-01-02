@@ -5,8 +5,8 @@
 /// @brief Batched inverse of a Hermitian positive-definite matrix from its Cholesky factor (potri).
 /// @ingroup api_factorizations
 
-// No vendor family: cuSOLVER and rocSOLVER have no batched potri, so every route is native and
-// vendor-free. evidence: docs/perf/potri.md#potrs-and-potri
+// On a GPU every route is native: cuSOLVER and rocSOLVER have no batched potri. A CPU queue takes
+// LAPACKE ?potri when BatchLAS is built with it. evidence: docs/perf/potri.md#potrs-and-potri
 
 #include <batchlas/config.hh>
 #include <cstdint>
@@ -33,6 +33,9 @@ template <typename Scalar>
 using potri_buffer_size = size_t(Queue&,
                                  const MatrixView<Scalar, MatrixFormat::Dense>&,
                                  Uplo);
+
+template <typename Scalar>
+using potri_vendor = potri<Scalar>;
 }  // namespace sig
 
 /// @brief Validates the arguments of potri() and potri_buffer_size().
@@ -150,3 +153,23 @@ BATCHLAS_DISPATCH_ON_QUEUE(potri)
 BATCHLAS_DISPATCH_ON_QUEUE(potri_buffer_size)
 
 }  // namespace batchlas
+
+namespace batchlas::backend {
+
+/// @brief LAPACKE `?potri` per item, potri()'s `vendor` family on the host backend.
+/// @tparam B  backend
+/// @tparam Scalar  float, double, std::complex<float> or std::complex<double>
+/// @param[in] ctx          queue the work is enqueued on
+/// @param[in,out] A        batch of \f$n \times n\f$ Cholesky factors; overwritten with the inverse
+/// @param[in] uplo         triangle of A that holds the factor and receives the inverse
+/// @param[in] full         also fill the other triangle with the conjugate transpose
+/// @param[out] work_space  not used
+/// @param[out] info        per-item status as for potri(); negative for an item that holds a NaN, whose
+///                         inverse is NaN
+/// @return event of the last enqueued kernel
+/// @ingroup api_dispatch
+template <Backend B, typename Scalar>
+BATCHLAS_API Event potri_vendor(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo uplo, bool full,
+                                Span<std::byte> work_space, Span<int32_t> info);
+
+}  // namespace batchlas::backend

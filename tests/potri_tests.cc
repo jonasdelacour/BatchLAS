@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 // potri (inverse from a Cholesky factor; potrs's own cases are in potrs_tests.cc): residuals through
 // batchlas::verify, per-item info with the other items undisturbed, padded ld and stride with a
-// poisoned unreferenced triangle, and a saturating batch. The op is native and vendor-free, so no
-// oracle is a vendor library.
+// poisoned unreferenced triangle, and a saturating batch. No oracle is a vendor library.
 // evidence: docs/perf/potri.md#potrs-and-potri
 #include <gtest/gtest.h>
 
@@ -28,7 +27,9 @@
 #include <src/select/select.hh>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -124,7 +125,7 @@ namespace {
 
 using ops::potri::PotriChoice;
 
-// Every compiled candidate: cta, blocked:nb=64 and, for float only, blocked:nb=128.
+// Every compiled candidate: cta, blocked:nb=64, for float only blocked:nb=128, and vendor (LAPACKE).
 template <typename Scalar>
 std::vector<PotriChoice> potri_pins() {
     const auto c = ops::potri::candidates<Scalar>();
@@ -144,6 +145,7 @@ int cta_ceiling(Queue& q) {
 // ceiling. On 32 KiB of local memory complex<float>'s ceiling is under 64, so blocked:nb=64 cannot.
 template <Backend B, typename Scalar>
 bool pin_runs(Queue& q, const PotriChoice& c, int n) {
+    if (std::holds_alternative<ops::potri::Vendor>(c)) return B == Backend::NETLIB && select::kHasNetlib;
     const auto* b = std::get_if<ops::potri::Blocked>(&c);
     return (b ? std::min(b->nb, n) : n) <= cta_ceiling<B, Scalar>(q);
 }
@@ -390,15 +392,18 @@ TYPED_TEST(PotriTest, SaturatingBatchOfIdenticalItemsIsBitIdentical) {
     for (int n : {8, 37, 100})
         for (const PotriChoice& c : potri_pins<T>()) {
             if (!pin_runs<TestFixture::BK, T>(this->q(), c, n) || (TestFixture::BK == Backend::NETLIB && n > 37)) continue;
-            auto p = this->sys(n, 1024, Uplo::Lower, 13u + n, 1.0, /*identical=*/true);
+            // A BLAS rounds differently with one thread and with several, and a shared batch uses both.
+            const bool library = std::holds_alternative<ops::potri::Vendor>(c);
+            auto p = this->sys(n, 1024, Uplo::Lower, 13u + n, 1.0, /*identical=*/!library);
             UnifiedVector<int32_t> info;
             if (!this->factor(p, info)) continue;
             {
                 const select::ScopedPin<PotriChoice> pin("potri", c);
                 (void)this->run_potri(p, true);
             }
-            ASSERT_TRUE(ts::items_bit_identical<T>(p.a)) << "potri " << pin_name(c) << " n=" << n;
-            EXPECT_VERIFY(T, verify::Check::solve, n, this->inverse_residual(p, p.a, {0})) << "n=" << n << " " << pin_name(c);
+            if (!library) ASSERT_TRUE(ts::items_bit_identical<T>(p.a)) << "potri " << pin_name(c) << " n=" << n;
+            EXPECT_VERIFY(T, verify::Check::solve, n, this->inverse_residual(p, p.a, library ? p.a.all_items() : std::vector<int>{0}))
+                << "n=" << n << " " << pin_name(c);
         }
 }
 
@@ -408,8 +413,10 @@ TYPED_TEST(PotriTest, SaturatingBatchOfIdenticalItemsIsBitIdentical) {
 TYPED_TEST(PotriTest, BatchBeyondTheGridYLimitIsCovered) {
     using T = typename TestFixture::T;
     const int n = 2, batch = 70001;
-    for (const PotriChoice& c : {PotriChoice{ops::potri::Cta{}}, PotriChoice{ops::potri::Blocked{64}}}) {
-        auto p = this->sys(n, batch, Uplo::Upper, 4242u, 1.0, /*identical=*/true);
+    for (const PotriChoice& c : {PotriChoice{ops::potri::Cta{}}, PotriChoice{ops::potri::Blocked{64}}, PotriChoice{ops::potri::Vendor{}}}) {
+        if (!pin_runs<TestFixture::BK, T>(this->q(), c, n)) continue;
+        const bool library = std::holds_alternative<ops::potri::Vendor>(c);  // may round differently per item
+        auto p = this->sys(n, batch, Uplo::Upper, 4242u, 1.0, /*identical=*/!library);
         UnifiedVector<int32_t> info;
         if (!this->factor(p, info)) return;  // factor() recorded the failure
         UnifiedVector<int32_t> pinfo(batch, int32_t(-7));
@@ -418,8 +425,38 @@ TYPED_TEST(PotriTest, BatchBeyondTheGridYLimitIsCovered) {
             (void)this->run_potri(p, true, &pinfo);
         }
         for (int it = 0; it < batch; ++it) ASSERT_EQ(pinfo[it], 0) << "item " << it;
-        ASSERT_TRUE(ts::items_bit_identical<T>(p.a)) << pin_name(c);
-        EXPECT_VERIFY(T, verify::Check::solve, n, this->inverse_residual(p, p.a, {0})) << pin_name(c);
+        if (!library) ASSERT_TRUE(ts::items_bit_identical<T>(p.a)) << pin_name(c);
+        EXPECT_VERIFY(T, verify::Check::solve, n, this->inverse_residual(p, p.a, library ? p.a.all_items() : std::vector<int>{0})) << pin_name(c);
+    }
+}
+
+// A CPU queue takes LAPACKE where it is built in. A factor that holds a NaN gives a NaN inverse and a
+// negative info there, and the items beside it are inverted as usual.
+TYPED_TEST(PotriTest, TheHostTakesLapackAndKeepsANanInItsItem) {
+    using T = typename TestFixture::T;
+    if (TestFixture::BK != Backend::NETLIB || !select::kHasNetlib) GTEST_SKIP() << "needs LAPACKE on a CPU queue";
+    for (Uplo uplo : {Uplo::Lower, Uplo::Upper}) {
+        auto p = this->sys(9, 3, uplo, 21u);
+        UnifiedVector<int32_t> info;
+        if (!this->factor(p, info)) return;  // factor() recorded the failure
+        p.a(uplo == Uplo::Lower ? 5 : 2, uplo == Uplo::Lower ? 2 : 5, 1) = T(std::numeric_limits<double>::quiet_NaN());
+        const Matrix<T> before = p.a;
+        UnifiedVector<int32_t> pinfo(3, int32_t(-7777));
+        const auto rows = ts::reached_rows([&] {
+            const ScopedEnvVar clear("BATCHLAS_POTRI_ROUTE", nullptr);
+            (void)this->run_potri(p, false, &pinfo);
+        });
+        for (const auto& r : rows) EXPECT_EQ(r.spelling, "vendor") << r.op;
+        EXPECT_FALSE(rows.empty());
+        EXPECT_EQ(pinfo[0], 0);
+        EXPECT_LT(pinfo[1], 0);
+        EXPECT_NE(pinfo[1], -7777);
+        EXPECT_EQ(pinfo[2], 0);
+        EXPECT_TRUE(ts::unwritten_outside<T>(p.a, Live::triangle(uplo), before));
+        for (int j = 0; j < 9; ++j)
+            for (int i = uplo == Uplo::Lower ? j : 0; i < (uplo == Uplo::Lower ? 9 : j + 1); ++i)
+                EXPECT_TRUE(std::isnan(std::real(p.a(i, j, 1)))) << i << "," << j;
+        EXPECT_VERIFY(T, verify::Check::solve, 9, this->inverse_residual(p, ts::hermitian<T>(p.a, uplo), {0, 2}));
     }
 }
 

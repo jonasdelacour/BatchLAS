@@ -2,8 +2,8 @@
 // potri: the inverse from a Cholesky factor by LAPACK's algorithm, trtri then lauum, in place on A's uplo
 // triangle. select::run takes the first kernel in the op's rules (or race) that can_run() admits: cta
 // (both steps in one local-memory-resident launch) or blocked:nb (the CTA kernel on nb x nb diagonal
-// blocks, public trmm, gemm and herk/syrk between them). cuSOLVER has no batched potri, so there is no
-// vendor family. evidence: docs/perf/potri.md#potri-selection
+// blocks, public trmm, gemm and herk/syrk between them). Vendor is LAPACKE ?potri on the host (cuSOLVER
+// has none). evidence: docs/perf/potri.md#potri-selection
 
 #include <batchlas/backend_config.h>
 
@@ -15,6 +15,7 @@
 #include <src/ops/potri/choice.hh>
 #include <src/ops/potri/potri_native.hh>
 #include <src/select/select.hh>
+#include <src/select/vendor.hh>
 #include <src/util/batch_mask.hh>
 #include <src/util/template-instantiations.hh>
 
@@ -31,23 +32,27 @@ using select::overloaded;
 template <class Scalar>
 using MV = MatrixView<Scalar, MatrixFormat::Dense>;
 
+template <Backend B>
+inline constexpr bool vendor_linked = B == Backend::NETLIB && select::kHasNetlib;
+
 template <class Scalar>
 select::Key key_of(const MV<Scalar>& A) {
     return {{"n", A.rows()}, {"batch", A.batch_size()}};
 }
 
-// Correctness only: false means the launch would throw. Both families need a homogeneous batch and
+// Correctness only: false means the launch would throw. The native families need a homogeneous batch and
 // a CTA block (the whole matrix, or one nb x nb diagonal block) within cta_ceiling(q), the order
 // potri_cta itself admits on q (its local memory and the kernel's work-group limit).
-template <class Scalar>
+template <Backend B, class Scalar>
 bool can_run(const PotriChoice& c, const select::Device& d, Queue& q, const MV<Scalar>& A) {
-    // cta honours a batch mask; blocked runs its children (trmm, syrk/herk) on the masked views.
+    // cta and vendor honour a batch mask; blocked runs its children (trmm, syrk/herk) on the masked views.
     const bool homogeneous = !A.is_heterogeneous() && A.rows() >= 1 && A.batch_size() >= 1 && d.max_wg >= 1;
     if (!homogeneous) return false;
     const int n = A.rows(), ceiling = ops::potri::cta_ceiling<Scalar>(q);
     return std::visit(overloaded{
         [&](Cta) { return n <= ceiling; },
         [&](Blocked b) { return b.nb >= 1 && std::min(b.nb, n) <= ceiling; },
+        [&](Vendor) { return vendor_linked<B> && d.has_vendor; },
     }, c);
 }
 
@@ -57,6 +62,7 @@ std::size_t workspace(Queue& q, const PotriChoice& c, const MV<Scalar>& A) {
     return std::visit(overloaded{
         [&](Cta) -> std::size_t { return 0; },
         [&](Blocked b) { return blocked::workspace<Scalar>(q, A, b.nb); },
+        [&](Vendor) -> std::size_t { return 0; },
     }, c);
 }
 
@@ -69,6 +75,10 @@ Event launch(Queue& q, const PotriChoice& c, const MV<Scalar>& A, Uplo uplo, boo
         [&](Cta) { return ops::potri::potri_cta<Scalar>(q, A, uplo, ops::potri::CtaMode::Potri, A.rows(), full,
                                                         info); },
         [&](Blocked b) { return blocked::run<B, Scalar>(q, A, uplo, b.nb, full, ws, info); },
+        [&](Vendor) -> Event {
+            if constexpr (vendor_linked<B>) return backend::potri_vendor<B, Scalar>(q, A, uplo, full, ws, info);
+            else select::no_vendor<B, Scalar>(spec);
+        },
     }, c);
 }
 
@@ -99,7 +109,7 @@ Event potri(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dense>& A, Uplo u
         work_space.size(), [&](const auto& c) { return ops::potri::workspace<Scalar>(ctx, c, A); });
     return select::run<Back, Scalar>(
         ops::potri::spec, ctx, ops::potri::key_of<Scalar>(A), ops::potri::candidates<Scalar>(),
-        [&](const auto& c, const auto& d) { return ops::potri::can_run<Scalar>(c, d, ctx, A); }, shape,
+        [&](const auto& c, const auto& d) { return ops::potri::can_run<Back, Scalar>(c, d, ctx, A); }, shape,
         {{"n", A.rows()}, {"batch", A.batch_size()}},
         [&](const auto& c) {
             // blocked's children chain through A and W, so they need an in-order queue.
@@ -118,7 +128,7 @@ size_t potri_buffer_size(Queue& ctx, const MatrixView<Scalar, MatrixFormat::Dens
     ops::potri::throw_if_unservable<Scalar>(A, "potri_buffer_size");
     return select::workspace_of<Back, Scalar>(
         ops::potri::spec, ctx, ops::potri::key_of<Scalar>(A), ops::potri::candidates<Scalar>(),
-        [&](const auto& k, const auto& d) { return ops::potri::can_run<Scalar>(k, d, ctx, A); },
+        [&](const auto& k, const auto& d) { return ops::potri::can_run<Back, Scalar>(k, d, ctx, A); },
         [&](const auto& c) { return ops::potri::workspace<Scalar>(ctx, c, A); });
 }
 

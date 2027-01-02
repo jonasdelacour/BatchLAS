@@ -2,7 +2,7 @@
 #pragma once
 
 /// @file
-/// @brief potri: cta, blocked:nb.
+/// @brief potri: cta, blocked:nb, vendor.
 /// `evidence: docs/perf/potri.md#potri-selection` @ingroup api_selection_ops
 
 #include <src/select/select.hh>
@@ -25,21 +25,24 @@ struct Blocked {
     bool operator==(const Blocked&) const = default;
 };
 
-using PotriChoice = std::variant<Cta, Blocked>;
+struct Vendor : select::NoFields<"vendor"> {};  ///< backend::potri_vendor: LAPACKE ?potri per item, on the host only
 
-// Fallback order (§5.5): cta first; nb = 128 for float only; nb = 32 last, for complex only: on 32
+using PotriChoice = std::variant<Cta, Blocked, Vendor>;
+
+// Fallback order (§5.5): cta first, vendor last; nb = 128 for float only; nb = 32 for complex only: on 32
 // KiB of local memory (Apple) its CTA ceiling is under 64, and nothing else serves n above it.
 template <class Scalar>
 constexpr auto candidates() {
     if constexpr (std::is_same_v<Scalar, float>)
-        return std::array<PotriChoice, 3>{Cta{}, Blocked{64}, Blocked{128}};
+        return std::array<PotriChoice, 4>{Cta{}, Blocked{64}, Blocked{128}, Vendor{}};
     else if constexpr (std::is_same_v<Scalar, double>)
-        return std::array<PotriChoice, 2>{Cta{}, Blocked{64}};
+        return std::array<PotriChoice, 3>{Cta{}, Blocked{64}, Vendor{}};
     else
-        return std::array<PotriChoice, 3>{Cta{}, Blocked{64}, Blocked{32}};
+        return std::array<PotriChoice, 4>{Cta{}, Blocked{64}, Blocked{32}, Vendor{}};
 }
 
-inline constexpr std::array<std::string_view, 2> last_resort{"blocked", "cta"};  ///< generality order (§5.5)
-inline constexpr select::OpSpec spec{Op::potri, select::Lib::none, {last_resort}};  ///< no library
+/// The CPU (no rules) takes the library first, then the one-launch kernel.
+inline constexpr std::array<std::string_view, 3> last_resort{"vendor", "cta", "blocked"};
+inline constexpr select::OpSpec spec{Op::potri, select::Lib::solver, {last_resort}};
 
 }  // namespace batchlas::ops::potri
