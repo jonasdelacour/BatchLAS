@@ -112,9 +112,9 @@ template <class T> void run(Queue& q, const std::string& ops, const char* dt, in
                               names(ops::gemv::candidates<T>()), [&] { gemv<B, T>(q, A.view(), X, Y, T(1), T(0), N); });
                 }
     if (want("potrf"))
-        for (int n : {16, 32, 64, 100, 128, 192, 256, 384, 512, 768, 1024, 2048})
-            for (int batch : {1, 4, 16}) {
-                if (batch > max_batch) continue;
+        for (int n : {16, 32, 64, 100, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096})
+            for (int batch : {1, 4, 16, 64, 256}) {
+                if (batch > max_batch || double(n) * n * batch * sizeof(T) > 1e9) continue;
                 M A0(n, n, batch), A(n, n, batch);
                 A0.view().fill_random_spd(q, 1).wait();
                 UnifiedVector<int32_t> info(batch);
