@@ -44,6 +44,7 @@ set(BENCHMARK_TARGETS
     syev_cta_fused_benchmark
     syev_blocked_benchmark
     device_syevd_benchmark
+    device_race_benchmark
     gesvd_cta_benchmark
     gesvd_blocked_benchmark
     gesvd_vendor_benchmark
